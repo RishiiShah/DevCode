@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1004-TODO
-REVISION       : 0.3.6
+REVISION       : 0.3.7
 STATUS         : Living tracker (non-normative; specs win on conflict)
 AUTHOR         : DevCode Core Engineering Group
 OWNS           : What is open, what is partial, what comes next
@@ -161,7 +161,7 @@ Deferred definition: ATSE-1006-FUTURE.
 
 Reconciled with §2.1–§2.4 (no duplicates).
 
-Status labels: `Verified` = macOS-local tests; `Verified (local)` adds mocked or offline-only evidence. No DC item has Linux/Windows CI or live paid-provider verification unless stated.
+Status labels: `Verified` = macOS-local tests; `Verified (local)` adds mocked or offline-only evidence. No DC item has Windows CI or live paid-provider verification unless stated; Linux is covered by the container run in §3.0. Live NIM checks in §3.0 use the stored `nim` credential.
 
 Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.0.1, `rustc 1.100.0`):
 - NFR-8 = 16.91 ms
@@ -256,7 +256,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
   - Acceptance: Initial 1,200-file snapshot `<=2s` (`93.24ms` in `m37`, `124.69ms` in `m3_manifest`); incremental `<=250ms` (`9.78ms` / `10.69ms`); same-mtime edits caught via `ctime_ns`/`inode`; `touch` avoids false modifications; missing blobs recovered; Gate 1/4/8 intact.
   - Verification: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (482 pass, 0 fail, 2 ignored live).
   - Evidence: `tests/m37_snapshot_perf.rs` (3/3), `tests/m3_manifest.rs` (8/8), `tests/m8_approval.rs` (11/11), `tests/m30_gc.rs` (4/4).
-  - Not Checked: Cold OS page-cache drop (`purge`), NTFS/Windows attribute timing, Linux CI.
+  - Not Checked: Cold OS page-cache drop (`purge` needs root), NTFS/Windows attribute timing.
 
 - **ID: DC-011** | Priority: P2 | Status: Verified | Dependencies: DC-001
   - Scope: `src/model_catalog.rs`, `src/config.rs`, `src/agent/{openai_compat,anthropic,loop_runner}.rs`, `src/lib.rs`, `src/tui/app.rs`, `tests/m38_model_registry.rs`
@@ -265,7 +265,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
   - Acceptance: Known models receive no unsupported params; custom/unknown models remain configurable; catalog filters embedding/reranking/moderation rows; `/model` picker stays usable on outage via stale cache or live cache.
   - Verification: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (485 pass, 0 fail, 2 ignored), `cargo test --test m10a_live -- --ignored nim_smoke` (1 pass, 0 fail, 1 ignored).
   - Evidence: `tests/m38_model_registry.rs` (3/3), `src/lib.rs` unit tests (185/185), `tests/m10a_live.rs` (`nim_smoke` 1/1).
-  - Not Checked: Multimodal image payload routing end-to-end against live vision endpoint; Anthropic/OpenAI-compatible `nim_smoke` peers without network live suite.
+  - Not Checked: multimodal image payload against a live vision endpoint; Anthropic/OpenAI peers. Live catalog run (`nim_catalog_metadata`, 2026-12-11) returned 33 NIM rows: 1 with a context window, 0 with capability flags, so support state stays `Unknown` rather than guessed.
 
 - **ID: DC-012** | Priority: P2 | Status: Verified | Dependencies: DC-011
   - Scope: `src/agent/{model,tool,openai_compat,anthropic,code_assist,loop_runner}.rs`, `tests/m39_adapter_adaptation.rs`
@@ -276,30 +276,28 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
   - Evidence: `tests/m39_adapter_adaptation.rs` (4/4), `tests/m10a_provider.rs`, `tests/m20_anthropic.rs`, `tests/m24_*`, `tests/m25_code_assist.rs`.
   - Not Checked: Live DeepSeek API / Anthropic API / Gemini OAuth endpoints (networked fixtures mocked locally).
 
-- **ID: DC-013** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012 | Scope: `src/agent/`, config, CLI/TUI diagnostics | Implementation/Acceptance: ARCH §7.5; MVP §M4.1. Evidence: `tests/m40_network_resilience.rs` (9/9), `agent::sse::retry_after_regression` (4/4), fmt/Clippy/full tests (515 pass, 2 ignored live)/release build passed 2026-12-11; RES-016. Not Checked: paid providers, Linux/Windows, peer parity, performance; blocked socket reads retain transport timeout.
-- **ID: DC-014** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012, DC-013 | Scope/Acceptance: ARCH §7.6; MVP §M4.2. Evidence: `tests/m41_plain_stream.rs` (4/4), adapter/loop streaming tests, fmt/Clippy/full suite (524 pass, 2 ignored live)/release build passed 2026-12-11; RES-017. Not Checked: paid providers, full-screen peer dogfood, Linux/Windows, before/after performance.
+- **ID: DC-013** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012 | Scope: `src/agent/`, config, CLI/TUI diagnostics | Implementation/Acceptance: ARCH §7.5; MVP §M4.1. Evidence: `tests/m40_network_resilience.rs` (9/9), `agent::sse::retry_after_regression` (4/4), fmt/Clippy/full tests (557 pass, 2 ignored live)/release build passed 2026-12-11; Linux container full suite green; RES-016. Not Checked: paid providers, Windows, peer parity, performance; blocked socket reads retain transport timeout.
+- **ID: DC-014** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012, DC-013 | Scope/Acceptance: ARCH §7.6; MVP §M4.2. Evidence: `tests/m41_plain_stream.rs` (4/4), adapter/loop streaming tests, fmt/Clippy/full suite (557 pass, 2 ignored live)/release build passed 2026-12-11; Linux container full suite green; RES-017. Not Checked: paid providers, full-screen peer dogfood, Windows, before/after performance.
 - **ID: DC-015** | Priority: P3 | Status: In Progress | Dependencies: DC-014 | Scope: `src/tui/` | Problem: Extends U14/U15/U18. | Landed: visual redesign (workspace home, speaker hierarchy, composer, centered cards, gutters), `@` file mentions, Ctrl-R prompt history, paste handling, adaptive colors (`src/tui/theme.rs`). | Not landed: `syntect` absent from `Cargo.toml`; no `/theme` picker, `$EDITOR` launch, `!` shell mode, or U18 terminal protocols.
-- **ID: DC-016** | Priority: P3 | Status: Verified (local) | Dependencies: DC-002 | Scope: `src/conversation.rs`, `src/tui/` | Problem/Implementation: U16b/U16 tool `ok`+diffs on resume, atomic writes, `/export`, `/fork`, corrupt-session preservation. | Evidence: `tests/m42_sessions.rs` (11/11), `tests/m46_session_commands.rs` (1/1); plain `--resume` and TUI worker actions wired. | Not Checked: full-screen TUI dogfood of `/fork`; Linux/Windows.
+- **ID: DC-016** | Priority: P3 | Status: Verified (local) | Dependencies: DC-002 | Scope: `src/conversation.rs`, `src/tui/` | Problem/Implementation: U16b/U16 tool `ok`+diffs on resume, atomic writes, `/export`, `/fork`, corrupt-session preservation. | Evidence: `tests/m42_sessions.rs` (11/11), `tests/m46_session_commands.rs` (1/1); plain `--resume` and TUI worker actions wired. | Not Checked: full-screen TUI dogfood of `/fork`; Windows.
 - **ID: DC-017** | Priority: P3 | Status: In Progress | Dependencies: DC-005 | Scope: `src/approval/`, `src/tui/` | Problem: Extends U3/U4/U17 (historical tool-card nav, `/diff`, scoped allow rules). | Landed: `/diff` viewer, per-file scoped edit approval that never authorizes destructive commands (`tests/m45_scoped_approval.rs` 3/3). | Missing: expanding arbitrary historical tool cards beyond the latest `Ctrl-T`.
 - **ID: DC-018** | Priority: P3 | Status: Pending | Dependencies: DC-005 | Scope: `src/cli.rs`, `src/main.rs`, `src/lib.rs` | Problem: Headless JSON output, exit codes, structured progress, non-interactive approval safety.
 - **ID: DC-019** | Priority: P4 | Status: Pending | Dependencies: DC-009 | Scope: `src/guard/` | Problem: Extends §2.4 (Seatbelt/bwrap/Landlock isolation vs app policy, symlink/nested-proc tests). | Not landed: no `sandbox-exec`, `bwrap`, or Landlock calls in `src/`.
-- **ID: DC-020** | Priority: P4 | Status: In Progress | Dependencies: DC-016 | Scope: `src/manifest/gc.rs`, `src/credentials.rs` | Problem: Extends S1/S2/P10c (dry-run GC, concurrent GC safety, keyring default, crash tests). | Landed: `gc_dry_run`/`gc_dir_dry_run`, retention and corrupt-metadata safety (`tests/m47_gc_lifecycle.rs` 4/4). | Blocking: CLI rejects `devcode gc --dry-run`; `tests/m48_gc_cli.rs` fails.
+- **ID: DC-020** | Priority: P4 | Status: In Progress | Dependencies: DC-016 | Scope: `src/manifest/gc.rs`, `src/credentials.rs` | Problem: Extends S1/S2/P10c (dry-run GC, concurrent GC safety, keyring default, crash tests). | Landed: `gc --dry-run` CLI (`tests/m48_gc_cli.rs` 1/1), retention and corrupt-metadata safety (`tests/m47_gc_lifecycle.rs` 4/4). | Missing: concurrent-GC and crash-during-GC tests, keyring default outside CI.
 - **ID: DC-021** | Priority: P4 | Status: Pending | Dependencies: DC-019 | Scope: `Cargo.toml`, `.github/`, `install.sh` | Problem: Extends §2.4/A4 (dependency/feature audit, release size/startup, LTO, signing/CI). | Not landed: no LTO profile, no minisign in `install.sh`.
 - **ID: DC-022** | Priority: P5 | Status: In Progress | Dependencies: DC-006 | Scope: `tests/`, `docs/research/` | Problem: Reproducible `ScriptedModel`/mock benchmark suite across tasks & failure modes. | Landed: fixture-driven `tests/m43_evaluation.rs` (navigation, two-file fix, rollback cases). | Missing: peer comparison (DC-023) and published results.
 - **ID: DC-023** | Priority: P5 | Status: Pending | Dependencies: DC-022 | Scope: `docs/research/` | Problem: Controlled peer comparison (Claude Code, OpenCode, Codex CLI, Pi, Gemini CLI, Aider).
 
 ---
 
-## 3.0 Landed in Working Tree, Not Verified
+## 3.0 Verification Record
 
-Uncommitted batch after `85e28b2`; gate green on macOS.
+Gate at `eb54d36`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --no-fail-fast` green on macOS (557 pass, 0 fail, 2 ignored live).
 
-- DC-016 session UX: `tests/m42_sessions.rs` (11/11), `tests/m46_session_commands.rs` (1/1).
-- DC-017 part: `tests/m45_scoped_approval.rs` (3/3).
-- DC-020 part: `tests/m47_gc_lifecycle.rs` (4/4), `tests/m48_gc_cli.rs` (1/1).
-- DC-022 part: `tests/m43_evaluation.rs` (1/1).
-- Suite: 214 unit + 342 integration pass, 2 ignored live; `cargo fmt --check` and clippy clean.
-- Not verified: full-screen TUI dogfood (U13), Linux/Windows CI, live paid providers.
+- Platforms: Linux full suite green in `rust:1.100-bookworm` as uid 501; run as root, permission injection cannot fail, so `tests/m3_manifest.rs` Gate 4 skips when `geteuid() == 0`. CI matrix now includes `windows-latest`; that job is expected red until native support (A1/F1). CI has not yet run on this tree.
+- Live NIM (2026-12-11, stored `nim` credential): one plain prompt OK, 1 step, 859 in / 29 out, 0 edits. `/models` returned 33 rows: 1 with a context window, 0 with capability flags, so capability state stays `Unknown`. Reproduce with `cargo test --test m10a_live -- --ignored nim_catalog_metadata`.
+- Landed batch at `a087f94`: DC-016 session UX, DC-017 scoped approvals, DC-020 GC dry-run/lifecycle, DC-022 evaluation fixtures.
+- Still unverified: live Gemini/OpenAI/Anthropic/OpenRouter and multimodal routing; cold-cache GC (`purge` needs root); NTFS; full-screen TUI dogfood (U13); Windows native.
 
 ---
 

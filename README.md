@@ -24,7 +24,7 @@ Specifications live under [`docs/`](docs/) in the **ATSE-1000 series**. Each fac
 | [Requirements](docs/prd.md) | `ATSE-1001-PRD` | 0.4.4-draft | FR, NFR, gates |
 | [Codebase understanding](docs/codebaseunderstanding.md) | `ATSE-1002-CBU` | 0.3.3-draft | Retrieval, security tools |
 | [MVP plan](docs/mvp.md) | `ATSE-1005-MVP` | 0.2.3 | Per-task deliverables and acceptance |
-| [Work tracker](TODO.md) | `ATSE-1004-TODO` | 0.3.6 | Status and open work |
+| [Work tracker](TODO.md) | `ATSE-1004-TODO` | 0.3.7 | Status and open work |
 | [Future scope](docs/futurescope.md) | `ATSE-1006-FUTURE` | 0.1.0 | Deferred and excluded scope |
 | [Peer catalog](references/README.md) | `ATSE-1003-REF` | — | Peer source locations and licenses |
 
