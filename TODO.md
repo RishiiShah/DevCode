@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1004-TODO
-REVISION       : 0.3.5
+REVISION       : 0.3.6
 STATUS         : Living tracker (non-normative; specs win on conflict)
 AUTHOR         : DevCode Core Engineering Group
 OWNS           : What is open, what is partial, what comes next
@@ -63,7 +63,7 @@ Landed 2026-12-10 (RES-015 + P0 DC-001..DC-005):
 
 Gate status (2026-12-11): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --no-fail-fast` pass. Fixes: `cargo fmt` under `rustfmt 1.11.0-stable`; `devcode gc --dry-run` wired (`src/cli.rs`, `src/lib.rs`, `tests/m48_gc_cli.rs`); clippy clean (`src/conversation.rs` type alias, `src/tui/fuzzy.rs` test-gated helper, `src/tui/worker.rs` `sort_by_key`); trace timing test widened (`tests/m10f_gate.rs`); PTY prompt deadline raised to 30 s (`tests/m13_connect.rs`).
 
-1. **DC-015** remaining TUI depth: `syntect` highlighting, `/theme`, `@` mentions, `!` shell mode, history search, large pastes, resize/redraw. Visual redesign is partly present; no `syntect` or theme code exists.
+1. **DC-015** remaining TUI depth: `syntect` highlighting, `/theme` picker, `$EDITOR` prompt launch, `!` shell mode, terminal-protocol polish (U18). Landed: visual redesign, `@` mentions, Ctrl-R prompt history, paste handling, adaptive colors.
 3. **DC-017** remainder: expand any historical tool card, not only the latest `Ctrl-T`.
 4. **U13** live TUI dogfood (user runs it; needs a key).
 5. **U2a** streamed tool-argument UI; **P10a–d**; sandbox (DC-019): after the above.
@@ -128,9 +128,11 @@ Landed baseline:
   - *Missing*: streamed tool-argument UI, live keyed run.
 - [ ] **U13** Interactive full-screen TUI dogfood with a live provider (not only `App` unit tests and `--plain`). Gap from RES-013.
 - [ ] **U14** Syntax highlighting and themes (bar: Codex, OpenCode, Mistral Vibe).
-  - *Missing*: `syntect` code-fence and diff highlighting in `src/tui/markdown.rs` and `src/tui/view.rs`, italics/links/task-lists, `/theme` picker, `OSC 11` light/dark background auto-detection.
+  - *Landed*: adaptive colors (`src/tui/theme.rs`).
+  - *Missing*: `syntect` code-fence and diff highlighting in `src/tui/markdown.rs` and `src/tui/view/`, italics/links/task-lists, `/theme` picker, `OSC 11` background auto-detection.
 - [ ] **U15** Composer `@` mentions, `!` shell mode, and editor ergonomics (bar: Codex, OpenCode, Pi, Gemini CLI).
-  - *Missing*: `@` fuzzy file-mention popup, `!` shell execution mode, `$EDITOR` prompt launch, `[paste #N]` collapse, clipboard image paste, `Ctrl-R` persistent history search, optional Vim mode.
+  - *Landed*: `@` fuzzy file-mention popup, `Ctrl-R` prompt history, multiline paste.
+  - *Missing*: `!` shell execution mode, `$EDITOR` prompt launch, `[paste #N]` collapse, clipboard image paste, optional Vim mode.
 - [x] **U16a** Conversations saved per prompt to `<state>/conversations/`; `devcode -c`, `--resume [ID]`, `/resume` picker replays the transcript (ARCH §4.3; `src/conversation.rs`, `tests/m28_resume.rs`).
   - Harness state moved out of the workspace after `rm -rf` deleted `.devcode/blobs` (`tests/m27_snapshots.rs`).
 - [ ] **U16** Session and compaction UI (bar: OpenCode, Pi, Codex, Cline; `RES-005`).
@@ -158,6 +160,8 @@ Deferred definition: ATSE-1006-FUTURE.
 ### 2.5 Optimization Roadmap (DC-001..DC-023)
 
 Reconciled with §2.1–§2.4 (no duplicates).
+
+Status labels: `Verified` = macOS-local tests; `Verified (local)` adds mocked or offline-only evidence. No DC item has Linux/Windows CI or live paid-provider verification unless stated.
 
 Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.0.1, `rustc 1.100.0`):
 - NFR-8 = 16.91 ms
@@ -274,7 +278,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
 
 - **ID: DC-013** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012 | Scope: `src/agent/`, config, CLI/TUI diagnostics | Implementation/Acceptance: ARCH §7.5; MVP §M4.1. Evidence: `tests/m40_network_resilience.rs` (9/9), `agent::sse::retry_after_regression` (4/4), fmt/Clippy/full tests (515 pass, 2 ignored live)/release build passed 2026-12-11; RES-016. Not Checked: paid providers, Linux/Windows, peer parity, performance; blocked socket reads retain transport timeout.
 - **ID: DC-014** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012, DC-013 | Scope/Acceptance: ARCH §7.6; MVP §M4.2. Evidence: `tests/m41_plain_stream.rs` (4/4), adapter/loop streaming tests, fmt/Clippy/full suite (524 pass, 2 ignored live)/release build passed 2026-12-11; RES-017. Not Checked: paid providers, full-screen peer dogfood, Linux/Windows, before/after performance.
-- **ID: DC-015** | Priority: P3 | Status: In Progress | Dependencies: DC-014 | Scope: `src/tui/` | Problem: Extends U14/U15/U18 (`@` mentions, `syntect`, history search, large pastes, resize/redraw). Visual redesign in progress: workspace home, speaker hierarchy, composer, centered picker/approval cards, responsive gutters. | Not landed: `syntect` absent from `Cargo.toml`; no `/theme`, `@` mention, or `!` shell mode in `src/tui/view/composer.rs`.
+- **ID: DC-015** | Priority: P3 | Status: In Progress | Dependencies: DC-014 | Scope: `src/tui/` | Problem: Extends U14/U15/U18. | Landed: visual redesign (workspace home, speaker hierarchy, composer, centered cards, gutters), `@` file mentions, Ctrl-R prompt history, paste handling, adaptive colors (`src/tui/theme.rs`). | Not landed: `syntect` absent from `Cargo.toml`; no `/theme` picker, `$EDITOR` launch, `!` shell mode, or U18 terminal protocols.
 - **ID: DC-016** | Priority: P3 | Status: Verified (local) | Dependencies: DC-002 | Scope: `src/conversation.rs`, `src/tui/` | Problem/Implementation: U16b/U16 tool `ok`+diffs on resume, atomic writes, `/export`, `/fork`, corrupt-session preservation. | Evidence: `tests/m42_sessions.rs` (11/11), `tests/m46_session_commands.rs` (1/1); plain `--resume` and TUI worker actions wired. | Not Checked: full-screen TUI dogfood of `/fork`; Linux/Windows.
 - **ID: DC-017** | Priority: P3 | Status: In Progress | Dependencies: DC-005 | Scope: `src/approval/`, `src/tui/` | Problem: Extends U3/U4/U17 (historical tool-card nav, `/diff`, scoped allow rules). | Landed: `/diff` viewer, per-file scoped edit approval that never authorizes destructive commands (`tests/m45_scoped_approval.rs` 3/3). | Missing: expanding arbitrary historical tool cards beyond the latest `Ctrl-T`.
 - **ID: DC-018** | Priority: P3 | Status: Pending | Dependencies: DC-005 | Scope: `src/cli.rs`, `src/main.rs`, `src/lib.rs` | Problem: Headless JSON output, exit codes, structured progress, non-interactive approval safety.
