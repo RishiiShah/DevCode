@@ -13,7 +13,7 @@ RELATED        : docs/prd.md FR-3, docs/devcode.md §5.1, TODO.md T1/T2
 
 ## Question
 
-How do leading agent harnesses implement checkpointing and rollback? What can DevCode steal or reject relative to `ATE-1001-PRD` FR-3 (step-manifest rollback: pre-step byte persistence, per-step manifests, preserving staged index & untracked files, preflight conflict detection)? How do these peer findings feed the shell write policy (T2)?
+How do leading agent harnesses implement checkpointing and rollback? What can DevCode steal or reject relative to `ATSE-1001-PRD` FR-3 (step-manifest rollback: pre-step byte persistence, per-step manifests, preserving staged index & untracked files, preflight conflict detection)? How do these peer findings feed the shell write policy (T2)?
 
 ## Method and limits
 

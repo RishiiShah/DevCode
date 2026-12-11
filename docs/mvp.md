@@ -1,17 +1,17 @@
-# [ATE-1005] MVP Implementation Plan
+# [ATSE-1005] MVP Implementation Plan
 
 ```
 ================================================================================
-STANDARD       : ATE-1000 (Automated Technical Engineering Standard Series)
-DOCUMENT ID    : ATE-1005-MVP
-REVISION       : 0.2.0
+STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
+DOCUMENT ID    : ATSE-1005-MVP
+REVISION       : 0.2.3
 STATUS         : Working plan (implementers: agents; verifier: maintainer).
                  Tasks M0-M13 landed; status lives in TODO.md, not here.
 OWNS           : Per-task deliverables and acceptance (M1-M13), implementer
                  rules, dependency allowlist, report template
 SECTIONS       : 2 rules | 3 layout + deps | 4 common acceptance | 5 report |
                  6 tasks (M4 = provider adapter, M12 = key resolution)
-SPEC           : ATE-1001-PRD (FR/NFR/Gates), ATE-1000-ARCH (design)
+SPEC           : ATSE-1001-PRD (FR/NFR/Gates), ATSE-1000-ARCH (design)
 NOTES          : docs/research/*.md are informative; the specs are normative
 ================================================================================
 ```
@@ -20,7 +20,11 @@ Read only the task you are working on plus §2, §4, §5. Spec sections are cite
 
 ## 1. Goal
 
-A CLI an engineer can run on a real repository that shows the thesis: a **minimal, verified, reversible** change at **low token cost**. macOS and Linux only. Windows, `debug`/`security` profiles, installer, and naming come after the MVP (TODO.md §4).
+Answer: a minimal, verified, reversible change at low token cost, runnable on a real repository.
+
+- Scope: macOS and Linux only.
+- Thesis: the harness proves the change, not the chat.
+- Deferred: Windows, `debug`/`security` profiles, installer, naming (TODO.md §4; ATSE-1006-FUTURE).
 
 ## 2. Rules for implementers
 
@@ -35,7 +39,20 @@ A CLI an engineer can run on a real repository that shows the thesis: a **minima
 
 ## 3. Layout and dependencies
 
-One Cargo package `devcode` (library + binary). Modules, not crates, until a split is justified. Layout is the `src/` tree itself; task ownership by directory: `guard/` M2, `manifest/` M3, `agent/` M4, `profile.rs` M5, `tools/` M6, `gate/` M7, `approval/` M8, `discipline/` M9, `credentials.rs`+`guard/tty.rs` M12–M13. One test file per task in `tests/`.
+- One Cargo package `devcode` (library + binary).
+- Modules, not crates, until a split is justified.
+- Layout is the `src/` tree itself.
+- Task ownership by directory:
+  - `guard/` M2
+  - `manifest/` M3
+  - `agent/` M4
+  - `profile.rs` M5
+  - `tools/` M6
+  - `gate/` M7
+  - `approval/` M8
+  - `discipline/` M9
+  - `credentials.rs` + `guard/tty.rs` M12–M13
+- One test file per task in `tests/`.
 
 Starting dependency list (edition 2021, stable Rust):
 
@@ -49,6 +66,7 @@ Starting dependency list (edition 2021, stable Rust):
 | Unified diff | `similar` | Diff algorithm |
 | Process group kill | `libc` (`killpg`) | Std has `process_group` but no group kill |
 | HTTP (M4 adapter only) | `ureq` (blocking) | No HTTP client in std; avoids an async runtime |
+| HTTP dates | `httpdate` | RFC date parsing, calendar validation, and obsolete HTTP date formats without custom date arithmetic |
 | Tests | `tempfile` (dev) | Temp dirs |
 
 Not allowed without approval: async runtimes, `anyhow`/`thiserror` (use a plain error enum), logging frameworks (use `eprintln!`), tokenizers (use provider-reported usage).
@@ -81,17 +99,23 @@ Not checked: <explicit>
 Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec or the code.
 
 ### M0. Decisions (maintainer)
-First provider is **NVIDIA NIM** through one OpenAI-compatible chat-completions adapter (`kind = "openai_compat"`). The same adapter serves any endpoint with that API shape (NIM hosted or self-hosted, OpenAI, OpenRouter, vLLM, Ollama) by configuration only. Native adapters for different API shapes (Anthropic Messages, Gemini) plug into the same `Model` trait. Open: pick the NIM model (M4).
+
+- First provider: **NVIDIA NIM** through one OpenAI-compatible chat-completions adapter (`kind = "openai_compat"`).
+- Same adapter serves any endpoint with that API shape by configuration only: NIM hosted or self-hosted, OpenAI, OpenRouter, vLLM, Ollama.
+- Native adapters for different API shapes (Anthropic Messages, Gemini) plug into the same `Model` trait.
+- Open: pick the NIM model (M4).
 
 ### M1. Scaffold
-Spec: ARCH §7.4, PRD FR-1.3, FR-6.1.
+
+- Spec: ARCH §7.4, PRD FR-1.3, FR-6.1.
 - Package `devcode`, lib + bin, CI (macOS and Linux: fmt, clippy, test).
 - CLI: `devcode [--profile ask|plan|build] [PROMPT]`, `devcode rollback [--step N]`, `--version`, `--help`. Unimplemented bodies return "not implemented", exit 1.
 - `.devcode.json` loader: `verification.test_command`, `verification.test_globs`, `sandbox.timeout_seconds` (default 30). Unknown fields are an error naming the field; missing file gives defaults.
 - Acceptance: `--version` exits 0; unknown flag exits 2; config tests for valid, missing, unknown field, wrong type.
 
 ### M2. Runtime guard (POSIX)
-Spec: PRD FR-4.1–4.3, NFR-8; ARCH §6, §6.4.
+
+- Spec: PRD FR-4.1–4.3, NFR-8; ARCH §6, §6.4.
 - `canonicalize(root, path)`: resolves symlinks and `..`; for a missing path canonicalizes the nearest existing parent then appends the checked remainder; outside the canonical root is an error.
 - `.devcode/` deny: any canonical path inside `<root>/.devcode` is denied for agent writes, compared case-insensitively on every OS.
 - `strip_env`: removes `AWS_*`, `GITHUB_TOKEN`, `*_API_KEY`, `*_TOKEN`, `SSH_*`; keeps `PATH`, `HOME`.
@@ -100,7 +124,8 @@ Spec: PRD FR-4.1–4.3, NFR-8; ARCH §6, §6.4.
 - Non-goals: Windows Job Object, network isolation, command policy.
 
 ### M3. Step-manifest engine
-Spec: PRD FR-3.1–3.5, NFR-6/7/9, Gates 1, 4, 8; ARCH §4, §6.4.5; RES-008.
+
+- Spec: PRD FR-3.1–3.5, NFR-6/7/9, Gates 1, 4, 8; ARCH §4, §6.4.5; RES-008.
 - Storage: `.devcode/manifests/<session_id>/<step_id>.json`; blobs content-addressed under `.devcode/blobs/<sha256>`. Write blobs and manifest, flush, fsync file and directory before the mutation proceeds; capture failure refuses the mutation.
 - Per path: existence, type, symlink target, mode bits, SHA-256, blob reference; post-step state after the mutation.
 - `capture`, `record_post`, `rollback(session, step)`: reverse order; preflight against post-state and abort unchanged on any mismatch or incomplete record; restore bytes, type, mode; remove an agent-created path only if unchanged; never read `HEAD` or the index, never run index-mutating Git.
@@ -109,9 +134,16 @@ Spec: PRD FR-3.1–3.5, NFR-6/7/9, Gates 1, 4, 8; ARCH §4, §6.4.5; RES-008.
 - Non-goals: audit log (M7), `gc`, Windows.
 
 ### M4. Agent loop and provider trait
-Spec: PRD FR-1.1; ARCH §7.1; RES-001.
-- `trait Model { fn complete(&self, req: &Request) -> Result<Response, ModelError>; }`. `Request`: system prompt, messages, tool schemas. `Response`: text, tool calls, `usage { input_tokens, output_tokens }`. `ScriptedModel` replays a JSON script for tests.
-- Loop: query, parse tool calls, execute via the registry, append observations, repeat until no tool call or a limit trips. Defaults are guesses: 50 steps, 30 min wall time, 3 consecutive format errors; cost not enforced until pricing is known. Each limit ends the run with a distinct exit reason.
+
+- Spec: PRD FR-1.1; ARCH §7.1; RES-001.
+- `trait Model { fn complete(&self, req: &Request) -> Result<Response, ModelError>; }`.
+  - `Request`: system prompt, messages, tool schemas.
+  - `Response`: text, tool calls, `usage { input_tokens, output_tokens }`.
+  - `ScriptedModel` replays a JSON script for tests.
+- Loop: query, parse tool calls, execute via the registry, append observations, repeat until no tool call or a limit trips.
+  - Defaults are guesses: 50 steps, 30 min wall time, 3 consecutive format errors.
+  - Cost not enforced until pricing is known.
+  - Each limit ends the run with a distinct exit reason.
 - Token accounting: sum provider-reported usage; one end line (steps, input/output tokens).
 - **Provider config** (also settable in a user-level file; project values win):
   ```json
@@ -121,11 +153,18 @@ Spec: PRD FR-1.1; ARCH §7.1; RES-001.
                   "model": "<model id from the provider's catalog>",
                   "context_window": 128000 } }
   ```
-  `kind` accepts `openai_compat` and `anthropic` (native Messages API, preset `anthropic`); other values error with the supported list. `--provider nim` is a preset filling `base_url` and `api_key_env`. `model` and `context_window` have no default (catalogs and limits change). `api_key_env` names a variable (may be empty for a keyless local endpoint); a key value in config is rejected. Unknown fields inside `provider` are an error.
+  - `kind` accepts `openai_compat` and `anthropic` (native Messages API, preset `anthropic`); other values error with the supported list.
+  - `--provider nim` is a preset filling `base_url` and `api_key_env`.
+  - `model` and `context_window` have no default (catalogs and limits change).
+  - `api_key_env` names a variable (may be empty for a keyless local endpoint); a key value in config is rejected.
+  - Unknown fields inside `provider` are an error.
 - **OpenAI-compatible adapter** (`src/agent/openai_compat.rs`, `ureq`):
-  - Request: `POST {base_url}/chat/completions`, `Authorization: Bearer <key>` (omitted when `api_key_env` is empty), body `{ model, messages, tools, tool_choice: "auto", stream: false }`; tools use `{"type":"function","function":{name,description,parameters}}`. With a progress sink (TUI) and `DEVCODE_STREAM` not in `0/false/off/no`, `complete_stream` sends `stream: true` with `stream_options.include_usage` and parses SSE deltas; non-SSE replies and HTTP 400 fall back to `complete`.
+  - Request: `POST {base_url}/chat/completions`, `Authorization: Bearer <key>` (omitted when `api_key_env` is empty), body `{ model, messages, tools, tool_choice: "auto", stream: false }`; tools use `{"type":"function","function":{name,description,parameters}}`.
+  - With a progress sink (TUI) and `DEVCODE_STREAM` not in `0/false/off/no`, `complete_stream` sends `stream: true` with `stream_options.include_usage` and parses SSE deltas; non-SSE replies and HTTP 400 fall back to `complete`.
   - Response: `choices[0].message.content` and `tool_calls[].function.{name, arguments}` (`arguments` is a JSON **string**); `usage.prompt_tokens`/`completion_tokens` map to input/output tokens; read `finish_reason`.
-  - Failures: 429 and 5xx retry with exponential backoff (honor `Retry-After`; at most 5 tries for 429, 2 for 5xx); other 4xx fail at once with the body's message; connect timeout 10 s, read timeout 120 s. Invalid `arguments` JSON, an unknown tool name, or a response with neither text nor tool calls is a format error (3 in a row ends the run). A model that never returns tool calls gets a message that it may lack tool-calling support.
+  - Failures and retry limits: ARCH §7.5; connect timeout 10 s, read timeout 120 s.
+  - Invalid `arguments` JSON, an unknown tool name, or a response with neither text nor tool calls is a format error (3 in a row ends the run).
+  - A model that never returns tool calls gets a message that it may lack tool-calling support.
   - Keys: read the env var at startup; never read `.env` files; never log or print the key; redact it from error text; `strip_env` keeps it out of child processes.
   - Rate limits: hosted NIM trial accounts are reported at about 40 requests/minute and 1,000 credits (forum posts, unconfirmed). Optional `provider.max_rpm` spaces requests; 429 handling is the backstop.
   - Tests use a fake server on `std::net::TcpListener` (no new dependency). A live NIM smoke test needs maintainer approval first.
@@ -133,8 +172,25 @@ Spec: PRD FR-1.1; ARCH §7.1; RES-001.
 - Acceptance (`ScriptedModel`): request body and tool schema fields; key only in the header, in no log or error text; 200 with tool calls parses; non-JSON `arguments` is a format error; 429 with `Retry-After` retries then succeeds; 429 over the cap fails clearly; 401 fails at once; connect timeout fails cleanly; unsupported `kind` rejected at startup; no-tool response ends the run; step, wall-time, and format-error limits end the run with matching reasons; tool errors become observations; token totals equal scripted usage.
 - Non-goals at M4: streaming, non-OpenAI-shaped adapters, cost enforcement (streaming and Anthropic landed later; see TODO.md).
 
+#### M4.1 Network resilience (DC-013)
+
+- **ID:** DC-013. **Priority:** P2. **Dependencies:** DC-012.
+- **Where:** `src/agent/{model,sse,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/config.rs`; frontend diagnostics in `src/{lib,main}.rs` and `src/tui/app.rs`.
+- **Change:** ARCH §7.5, reusing pooled `ureq::Agent`, existing backoff, and cancellation channels.
+- **Acceptance:** 401 is typed and issued once; 501 is not retried; HTTP retry caps terminate; dates and extreme headers are safe; partial output cannot replay; retry/receive waits obey run deadline without cancelling parent; fallback is opt-in and bounded, preserves earlier mutation outcomes, respects candidate context/capabilities, and identifies its model without borrowing primary pricing.
+- **Evidence:** `tests/m40_network_resilience.rs`, `agent::sse::retry_after_regression`; command receipts and limitations in RES-016; status in TODO §2.5.
+
+#### M4.2 End-to-end streaming (DC-014)
+
+- **ID:** DC-014. **Priority:** P2. **Dependencies:** DC-012, DC-013.
+- **Where:** `src/{lib,main}.rs`, `src/agent/{model,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/guard/interrupt.rs`, TUI progress handling.
+- **Change:** ARCH §7.6, using the existing runtime and provider parsers.
+- **Acceptance:** Direct CLI and plain REPL flush text before response completion; final text prints once; `DEVCODE_STREAM=0` remains non-streaming; SIGINT cancels a stalled stream with exit 130; tool preparation never exposes argument values or executes partial calls; missing completion markers fail safely; a 5,000-chunk burst preserves output with bounded progress snapshots; stream timing is optional and measurable.
+- **Evidence:** `tests/m41_plain_stream.rs`, `tests/m24_{stream_loop,openai_stream,anthropic_stream}.rs`, `tests/m25_code_assist.rs`; receipts/limits in RES-017; status in TODO §2.5.
+
 ### M5. Profiles
-Spec: PRD FR-1.2, FR-1.3; ARCH §3, §3.1; RES-004.
+
+- Spec: PRD FR-1.2, FR-1.3; ARCH §3, §3.1; RES-004.
 - `Profile::{Ask, Plan, Build}` each with a tool allowlist. Tools outside it are absent from the schema and rejected at execution if called anyway.
 - `ask` and `plan`: read-only tools only (`read_file`, `glob`, `grep`). `plan` prompt requires Goal, Files, Steps, Risks, Proof. `ask` has no artifact and names the profile to switch to; it never switches itself.
 - `build`: all tools; gate and approvals apply. REPL `/ask`, `/plan`, `/build`; default `build`.
@@ -142,13 +198,15 @@ Spec: PRD FR-1.2, FR-1.3; ARCH §3, §3.1; RES-004.
 - Non-goals: `debug`, `security`.
 
 ### M6. JIT context tools
-Spec: PRD NFR-3/4; CBU §4.1.
+
+- Spec: PRD NFR-3/4; CBU §4.1.
 - `glob(pattern)`, `grep(pattern, path?, max_results)` (`ignore` + `regex`), `read_file(path, start_line?, end_line?)`, all through `guard::canonicalize`. Per-call cap 24,000 bytes with a truncation marker; binary files reported, not dumped.
 - Acceptance: `.gitignore` respected; outside-root denied; caps enforced; slicing exact (1-based, inclusive); report warm grep latency on the 1,200-file fixture (target 150 ms, reported not asserted).
 - Non-goals: PageRank, vector search, repo map.
 
 ### M7. Gate v0, verification summary, audit chain
-Spec: PRD FR-2.1–2.3, Gate 2; ARCH §5; RES-010 (gate demand is a hypothesis; ship the summary first).
+
+- Spec: PRD FR-2.1–2.3, Gate 2; ARCH §5; RES-010 (gate demand is a hypothesis; ship the summary first).
 - Tool log: every `run_command` and file edit with order, command, exit code, timestamp.
 - Classifier v0: **Class C** only when equal after stripping whitespace; everything else Class A; Class B empty; unknown is A.
 - Build mode runs the configured test command at least once before the first `write_file`/`edit_file`; a failing baseline is recorded as red.
@@ -159,7 +217,8 @@ Spec: PRD FR-2.1–2.3, Gate 2; ARCH §5; RES-010 (gate demand is a hypothesis; 
 - Non-goals: language-aware refactor detection, Class B, anchors, semgrep/gitleaks.
 
 ### M8. Approvals, diff UX, shell guard
-Spec: PRD FR-3.2; ARCH §6.4 (all); RES-003, RES-005.
+
+- Spec: PRD FR-3.2; ARCH §6.4 (all); RES-003, RES-005.
 - Before every edit-tool write: unified diff (`similar`), prompt once / always (this session) / reject. `--yes` auto-approves edits only; no TTY and no `--yes` rejects edits.
 - Destructive patterns (list in ARCH §6.4.5) always ask, even with `--yes`; denied with no TTY.
 - Lexical guard before every `run_command`: strip heredoc bodies (several per line), deny `>`, `>>`, `&>`, `>|` and `tee`/`cp`/`mv` whose target resolves into `.devcode/` or a guard-set file, telling the agent to use file tools. Known gaps (for example `python -c "open(...).write"`) are backstopped by post-command reconcile (M3).
@@ -168,7 +227,8 @@ Spec: PRD FR-3.2; ARCH §6.4 (all); RES-003, RES-005.
 - Non-goals: policy files, per-command allowlists beyond the lists above.
 
 ### M9. Discipline v0 and token frugality v0
-Spec: new; RES-011 (demand is real for token burn and false completion; overbuilding weakly evidenced).
+
+- Spec: new; RES-011 (demand is real for token burn and false completion; overbuilding weakly evidenced).
 - Scope contract: in `build`, after the baseline command and before the first edit the model calls `declare_scope(files[], reason)`. Edits to undeclared paths prompt with "outside declared scope".
 - Dependency flag: a diff adding a dependency to `Cargo.toml`, `package.json`, `pyproject.toml`, `requirements*.txt`, or `go.mod` needs approval and a one-line justification in the tool log.
 - End-of-task line: steps, tokens in/out, files edited, files outside scope, dependencies added.
@@ -177,16 +237,26 @@ Spec: new; RES-011 (demand is real for token burn and false completion; overbuil
 - Non-goals: LLM-written summaries, peer tokens-per-task benchmark, "better than std" judgment (human decides at the prompt).
 
 ### M10–M11. Live-run fixes and test reporting
-Landed after first live runs (RES-012) and the Gemini harder task (RES-013). Evidence and findings are in those notes; behavior is pinned by `tests/m10a_*` to `m10h_*` and `tests/m11_test_reporting.rs` (M11: agent-changed tests listed in the verification summary).
+
+- Landed after first live runs (RES-012) and the Gemini harder task (RES-013).
+- Evidence and findings are in those notes.
+- Behavior is pinned by `tests/m10a_*` to `m10h_*` and `tests/m11_test_reporting.rs` (M11: agent-changed tests listed in the verification summary).
 
 ### M12. Stored credentials and `devcode auth`
-Spec: new. Reference practice (code): Codex credentials file or OS keyring behind a backend switch (`codex-rs/login`); OpenCode `auth` command. Neither copied.
-Goal: use a provider without an exported env var or `.env` file.
+
+- Spec: new.
+- Reference practice (code): Codex credentials file or OS keyring behind a backend switch (`codex-rs/login`); OpenCode `auth` command. Neither copied.
+- Goal: use a provider without an exported env var or `.env` file.
 - `devcode auth login [NAME]`: NAME defaults to the config preset. On a TTY, hidden prompt. Without a TTY `--with-stdin` reads one line; otherwise fail. The key is never accepted as an argument (shell history, `ps`).
 - `auth list`: names and "stored", nothing from the key. `auth logout NAME`: idempotent.
 - Storage: `credentials.json` in `$DEVCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/devcode`, else `~/.config/devcode`. Directory 0700, file 0600, atomic write (temp file in the same directory, then rename). A group- or world-readable file is refused with a fix message. Never inside a workspace.
 - Config: provider block gets optional `"connector": "<name>"`; `--provider nim` sets `connector = "nim"`; `api_key_env` stays optional.
-- **Key resolution order**: (0) an explicit `auth switch` or `/connect NAME:alias` for this connector wins over env (P10e); (1) env var named by `api_key_env`, when set and non-empty; (2) stored credential named by `connector`; (3) fail naming both: "run `devcode auth login <name>` or set <ENV>". An endpoint with empty `api_key_env` and no `connector` needs no key.
+- **Key resolution order**:
+  - (0) an explicit `auth switch` or `/connect NAME:alias` for this connector wins over env (P10e);
+  - (1) env var named by `api_key_env`, when set and non-empty;
+  - (2) stored credential named by `connector`;
+  - (3) fail naming both: "run `devcode auth login <name>` or set <ENV>".
+  - An endpoint with empty `api_key_env` and no `connector` needs no key.
 - The key never appears in output, logs, traces, summaries, error text, manifests, or the audit log.
 - Agent exposure: the lexical guard denies the credentials path pattern (`devcode/credentials`, `DEVCODE_CONFIG_DIR`). This is an advisory rail, not isolation; real isolation is the post-MVP sandbox.
 - TTY no-echo needs termios: `unsafe` lives in `src/guard/tty.rs` with a soundness comment; no new crate.
@@ -194,7 +264,8 @@ Goal: use a provider without an exported env var or `.env` file.
 - Superseded in part (still partial vs peers; TODO.md P10): OAuth is now Gemini only, keyring is opt-in (`DEVCODE_CREDENTIALS_STORE=auto`), named slots `nim:alias` plus `auth switch` exist. Still non-goals: Windows ACLs, encryption at rest.
 
 ### M13. Safer login input and `/connect`
-Spec: new. Problem found live: a key pasted with the command was echoed before the hidden prompt started.
+
+- Spec: new. Problem found live: a key pasted with the command was echoed before the hidden prompt started.
 - `auth login` on a TTY discards typed-ahead input (`tcflush(TCIFLUSH)`, `src/guard/tty.rs`) before printing "Paste the key now. Input is hidden." `--help` warns not to paste the key with the command.
 - REPL `/connect [NAME]` runs the same hidden prompt (TTY required), stores the key, rebuilds the provider from current config, and continues; a missing `provider.model` is named, not deferred. `/connections` lists stored names (same as `auth list`).
 - Acceptance: typed-ahead bytes discarded (PTY test via `openpty` with SAFETY comments, or state plainly that a PTY test was impractical); `/connect` with non-TTY stdin refuses clearly, with a TTY seam stores the key and the next scripted request carries it; `/connections` shows no key characters; the key appears in no output, trace, or error.

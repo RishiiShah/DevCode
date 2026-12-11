@@ -51,10 +51,10 @@ Map is **always-on / eager** in normal coding flows (scaled when no files in cha
 | | Stash-gated `/undo` |
 | | Git-tree-only universe (no JIT ripgrep tier) |
 
-## Mapping to DevCode Dual-Tier (ATE-1002)
+## Mapping to DevCode Dual-Tier (ATSE-1002)
 
 1. **Tier 1 default:** keep JIT ripgrep/glob (aider does not provide this; mini/vibe/codex-style search tools do).
-2. **Tier 2:** when ATE-1002 thresholds fire (>20 ambiguous files, >300 sources per CBU §4.2, explicit `plan` architecture ask), run **aider-shaped** tree-sitter tags → NetworkX PPR → ≤2500-token tree — with **≤2s** compute budget from the CBU spec (benchmarked on 500 files per §4.3).
+2. **Tier 2:** when ATSE-1002 thresholds fire (>20 ambiguous files, >300 sources per CBU §4.2, explicit `plan` architecture ask), run **aider-shaped** tree-sitter tags → NetworkX PPR → ≤2500-token tree — with **≤2s** compute budget from the CBU spec (benchmarked on 500 files per §4.3).
 3. **Rollback:** step-manifest (FR-3), never aider’s dirty/auto commit. Pre-step capture must include existence, type, bytes/symlink target, mode, hash — hash alone insufficient.
 4. **Open doc gaps that affect this pass:**
    - **Class B undefined** (PRD FR-2.1): “deterministic recognized refactors” has no list → everything defaults Class A until a concrete AST transform allowlist exists.
