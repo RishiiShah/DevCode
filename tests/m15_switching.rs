@@ -13,6 +13,8 @@ fn provider(connector: &str, base_url: &str) -> ProviderConfig {
         context_window: 1234,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     }
 }
 

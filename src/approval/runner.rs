@@ -41,7 +41,11 @@ impl fmt::Display for ExecutionError {
             ExecutionError::Process(err) => write!(f, "process execution error: {}", err),
             ExecutionError::Manifest(err) => write!(f, "manifest error: {}", err),
             ExecutionError::Io(err) => write!(f, "I/O error: {}", err),
-            ExecutionError::Recovery { path, reason } => write!(f, "{reason}; pre-command recovery snapshot retained at {} (file contents are in DevCode's state blobs)", path.display()),
+            ExecutionError::Recovery { path, reason } => write!(
+                f,
+                "{reason}; pre-command recovery snapshot retained at {} (file contents are in DevCode's state blobs)",
+                path.display()
+            ),
         }
     }
 }
@@ -230,7 +234,11 @@ pub(crate) fn save_reconciled_changes(
                 path: recovery_path.to_path_buf(),
                 reason: e.to_string(),
             })?);
-            tool_log.record_command_file_change(&p.to_string_lossy(), ts);
+            if crate::gate::is_generated_artifact(p) {
+                tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
+            } else {
+                tool_log.record_command_file_change(&p.to_string_lossy(), ts);
+            }
         }
 
         for p in &rec.modified {
@@ -248,7 +256,11 @@ pub(crate) fn save_reconciled_changes(
                 path: recovery_path.to_path_buf(),
                 reason: e.to_string(),
             })?);
-            tool_log.record_command_file_change(&p.to_string_lossy(), ts);
+            if crate::gate::is_generated_artifact(p) {
+                tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
+            } else {
+                tool_log.record_command_file_change(&p.to_string_lossy(), ts);
+            }
         }
 
         for p in &rec.deleted {
@@ -271,7 +283,11 @@ pub(crate) fn save_reconciled_changes(
                 sha256: None,
                 blob_ref: None,
             });
-            tool_log.record_command_file_change(&p.to_string_lossy(), ts);
+            if crate::gate::is_generated_artifact(p) {
+                tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
+            } else {
+                tool_log.record_command_file_change(&p.to_string_lossy(), ts);
+            }
         }
 
         let manifest = StepManifest {

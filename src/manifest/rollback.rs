@@ -90,7 +90,7 @@ pub fn recover_snapshot(root: &Path, session: &str, step: usize) -> Result<PathB
             FileType::Dir => {
                 return Err(ManifestError::Io(std::io::Error::other(
                     "unexpected directory",
-                )))
+                )));
             }
         }
     }

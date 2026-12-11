@@ -1,6 +1,6 @@
 use crate::agent::Tool;
 use crate::guard::canonicalize;
-use crate::tools::cap::{is_binary_content, truncate_output, TOOL_OUTPUT_CAP};
+use crate::tools::cap::{format_line_page, is_binary_content};
 use crate::tools::ToolError;
 use serde::Deserialize;
 use std::fs;
@@ -55,15 +55,22 @@ pub fn read_file(
         )));
     }
 
-    let mut out = String::new();
-    if total_lines > 0 && start <= total_lines {
-        for line_idx in start..=end {
-            let line_content = lines[line_idx - 1];
-            out.push_str(&format!("{:4} | {}\n", line_idx, line_content));
-        }
+    if total_lines == 0 || start > total_lines {
+        return Ok(String::new());
     }
 
-    Ok(truncate_output(&out, TOOL_OUTPUT_CAP))
+    Ok(format_line_page(
+        &lines,
+        start,
+        end,
+        total_lines,
+        |next, tot| {
+            format!(
+                "\n... [output truncated at line {} of {tot}; call read_file with start_line={next}] ...",
+                next - 1
+            )
+        },
+    ))
 }
 
 pub struct ReadFileTool {
@@ -83,25 +90,20 @@ impl Tool for ReadFileTool {
     }
 
     fn description(&self) -> &str {
-        "Reads file contents with optional 1-based inclusive start_line and end_line bounds."
+        "Read file lines (1-based inclusive start_line/end_line)"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path to the file to read"
-                },
-                "start_line": {
-                    "type": "integer",
-                    "description": "Optional 1-based starting line number (inclusive)"
-                },
-                "end_line": {
-                    "type": "integer",
-                    "description": "Optional 1-based ending line number (inclusive)"
-                }
+                "path": {"type": "string"},
+                "start_line": {"type": "integer"},
+                "end_line": {"type": "integer"}
             },
             "required": ["path"]
         })

@@ -58,6 +58,40 @@ pub fn filter_ranked<'a>(items: &'a [String], needle: &str) -> Vec<&'a str> {
     hits.into_iter().map(|(i, _)| items[i].as_str()).collect()
 }
 
+/// Bounded fuzzy file search for composer mentions. Honors hidden-file and ignore rules.
+#[cfg(test)]
+pub fn file_mentions(root: &std::path::Path, needle: &str) -> Vec<String> {
+    const SHOWN: usize = 8;
+    filter_ranked(&file_candidates(root), needle)
+        .into_iter()
+        .take(SHOWN)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Workspace-relative file candidates capped before the picker applies fuzzy filtering.
+pub fn file_candidates(root: &std::path::Path) -> Vec<String> {
+    const SCANNED: usize = 2_500;
+    let mut files: Vec<String> = ignore::WalkBuilder::new(root)
+        .hidden(true)
+        .git_ignore(true)
+        .max_depth(Some(8))
+        .build()
+        .take(SCANNED)
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            entry
+                .path()
+                .strip_prefix(root)
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +130,27 @@ mod tests {
     fn filter_ranked_empty_needle_preserves_order() {
         let items = vec!["c".into(), "a".into(), "b".into()];
         assert_eq!(filter_ranked(&items, ""), vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn file_mentions_fuzzy_ranks_visible_non_ignored_files_and_caps_results() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("src")).unwrap();
+        std::fs::create_dir_all(root.path().join(".hidden")).unwrap();
+        std::fs::write(root.path().join("src/main.rs"), "").unwrap();
+        std::fs::write(root.path().join("src/manual.txt"), "").unwrap();
+        std::fs::write(root.path().join(".hidden/private"), "").unwrap();
+        std::fs::write(root.path().join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(root.path().join("ignored.txt"), "").unwrap();
+        for i in 0..10 {
+            std::fs::write(root.path().join(format!("src/main_{i}.rs")), "").unwrap();
+        }
+
+        let found = file_mentions(root.path(), "main");
+        assert_eq!(found.len(), 8);
+        assert_eq!(found[0], "src/main.rs");
+        assert!(!found
+            .iter()
+            .any(|path| path.contains("private") || path.contains("ignored")));
     }
 }

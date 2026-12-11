@@ -84,7 +84,7 @@ impl Tool for DeclareScopeTool {
     }
 
     fn description(&self) -> &str {
-        "Declares the intended file scope and reason for changes before editing files in build mode."
+        "Declare intended relative files and reason before editing in build mode"
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -93,13 +93,9 @@ impl Tool for DeclareScopeTool {
             "properties": {
                 "files": {
                     "type": "array",
-                    "items": { "type": "string" },
-                    "description": "List of relative file paths intended to be modified"
+                    "items": { "type": "string" }
                 },
-                "reason": {
-                    "type": "string",
-                    "description": "Justification for the chosen scope"
-                }
+                "reason": { "type": "string" }
             },
             "required": ["files", "reason"]
         })

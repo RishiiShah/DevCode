@@ -87,6 +87,8 @@ fn ca_config(url: String) -> ProviderConfig {
         context_window: 100_000,
         max_rpm: None,
         extra_body: extra,
+        pricing: None,
+        capabilities: None,
     }
 }
 
@@ -173,9 +175,14 @@ fn code_assist_onboards_streams_reasoning_and_tool_calls() {
     .unwrap();
     let mut text = String::new();
     let mut reasoning = String::new();
+    let mut prepared = Vec::new();
     let resp = ca
         .complete_stream_cancellable(&sample_request(), None, &mut |chunk| match chunk {
             StreamChunk::Text(s) => text.push_str(s),
+            StreamChunk::ToolArguments {
+                name,
+                argument_bytes,
+            } => prepared.push((name.to_owned(), argument_bytes)),
             StreamChunk::Reasoning(s) => {
                 assert!(!s.contains("ya29.oauth-secret"));
                 reasoning.push_str(s);
@@ -183,6 +190,9 @@ fn code_assist_onboards_streams_reasoning_and_tool_calls() {
         })
         .unwrap();
 
+    assert!(prepared
+        .iter()
+        .any(|(name, bytes)| name == "read_file" && *bytes > 0));
     assert_eq!(text, "let me check");
     assert_eq!(reasoning, "thinking [REDACTED]");
     assert_eq!(resp.text.as_deref(), Some("let me check"));

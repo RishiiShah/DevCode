@@ -194,6 +194,8 @@ fn provider(url: &str) -> ProviderConfig {
         context_window: 1000,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     }
 }
 
@@ -341,6 +343,8 @@ fn connect_named_slot_stores_the_key_and_selects_the_base_connector() {
                 context_window: 1000,
                 max_rpm: None,
                 extra_body: Default::default(),
+                pricing: None,
+                capabilities: None,
             }),
             ..Default::default()
         },
@@ -385,6 +389,8 @@ fn plain_connect_clears_a_shadowing_slot_and_bare_connect_follows_the_slot() {
                 context_window: 1000,
                 max_rpm: None,
                 extra_body: Default::default(),
+                pricing: None,
+                capabilities: None,
             }),
             ..Default::default()
         },

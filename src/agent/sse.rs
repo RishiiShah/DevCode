@@ -20,7 +20,10 @@ pub(crate) enum HttpEvent {
         retry_after: Option<u64>,
         body: String,
     },
-    Transport(String),
+    Transport {
+        message: String,
+        timed_out: bool,
+    },
     Format(String),
 }
 
@@ -64,7 +67,13 @@ pub(crate) fn drive_ureq_response(
                             }
                         }
                         Err(err) => {
-                            let _ = tx.send(HttpEvent::Transport(err.to_string()));
+                            let _ = tx.send(HttpEvent::Transport {
+                                message: err.to_string(),
+                                timed_out: matches!(
+                                    err.kind(),
+                                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                                ),
+                            });
                             break;
                         }
                     }
@@ -81,9 +90,7 @@ pub(crate) fn drive_ureq_response(
             }
         }
         Err(ureq::Error::Status(code, response)) => {
-            let retry_after = response
-                .header("Retry-After")
-                .and_then(|s| s.parse::<u64>().ok());
+            let retry_after = response.header("Retry-After").and_then(parse_retry_after);
             let body = response.into_string().unwrap_or_default();
             let _ = tx.send(HttpEvent::Status {
                 code,
@@ -92,7 +99,21 @@ pub(crate) fn drive_ureq_response(
             });
         }
         Err(err) => {
-            let _ = tx.send(HttpEvent::Transport(err.to_string()));
+            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
+            let mut timed_out = false;
+            while let Some(error) = source {
+                if let Some(io) = error.downcast_ref::<std::io::Error>() {
+                    timed_out |= matches!(
+                        io.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    );
+                }
+                source = error.source();
+            }
+            let _ = tx.send(HttpEvent::Transport {
+                message: err.to_string(),
+                timed_out,
+            });
         }
     }
 }
@@ -109,6 +130,155 @@ pub(crate) fn sleep_cancellable(
         std::thread::sleep(duration);
     }
     Ok(())
+}
+
+/// Both delay-seconds and HTTP dates are valid Retry-After values (RFC 9110 §10.2.3).
+pub(crate) fn parse_retry_after(raw: &str) -> Option<u64> {
+    let value = raw.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse().ok();
+    }
+    let wait = httpdate::parse_http_date(value)
+        .ok()?
+        .duration_since(std::time::SystemTime::now())
+        .unwrap_or_default();
+    Some(
+        wait.as_secs()
+            .saturating_add(u64::from(wait.subsec_nanos() > 0)),
+    )
+}
+
+/// Retry only explicit transient HTTP responses, with one budget per completion.
+#[derive(Default)]
+pub(crate) struct HttpRetries {
+    rate: usize,
+    server: usize,
+}
+
+impl HttpRetries {
+    pub(crate) fn pause(
+        &mut self,
+        status: u16,
+        retry_after: Option<u64>,
+        error: ModelError,
+        enabled: bool,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), ModelError> {
+        let (count, cap) = match status {
+            429 => (&mut self.rate, 5),
+            408 | 500 | 502 | 503 | 504 | 529 => (&mut self.server, 2),
+            _ => return Err(error),
+        };
+        *count += 1;
+        // A server cannot make a synchronous caller sleep indefinitely. Fail without retrying early.
+        if !enabled || *count > cap || retry_after.is_some_and(|seconds| seconds > 120) {
+            return Err(error);
+        }
+        let delay = retry_after
+            .map(std::time::Duration::from_secs)
+            .unwrap_or_else(|| {
+                super::loop_runner::retry_backoff(*count, super::loop_runner::retry_entropy())
+            });
+        sleep_cancellable(cancel, delay)
+    }
+}
+
+#[cfg(test)]
+mod retry_after_regression {
+    use super::*;
+
+    #[test]
+    fn http_receive_and_retry_wait_respect_deadline() {
+        let parent = CancelToken::new();
+        let token = parent.until(std::time::Instant::now() + std::time::Duration::from_millis(20));
+        let (_tx, rx) = super::super::model::cancel_channel::<HttpEvent>(Some(&token));
+        assert!(matches!(rx.recv(), Err(ModelError::Cancelled)));
+        let mut retries = HttpRetries::default();
+        assert!(matches!(
+            retries.pause(429, Some(60), ModelError::RateLimited, true, Some(&token)),
+            Err(ModelError::Cancelled)
+        ));
+        assert!(!parent.is_cancelled());
+    }
+
+    #[test]
+    fn malformed_and_extreme_retry_after_values_are_safe() {
+        for value in [
+            "+1",
+            "-1",
+            "NaN",
+            "Sun, 31 Feb 2027 12:00:00 GMT",
+            "Sun, 01 Jan 9223372036854775807 00:00:00 GMT",
+        ] {
+            assert!(parse_retry_after(value).is_none(), "{value}");
+        }
+        assert_eq!(parse_retry_after(" 12 "), Some(12));
+        let mut retries = HttpRetries::default();
+        assert!(retries
+            .pause(429, Some(u64::MAX), ModelError::RateLimited, true, None)
+            .is_err());
+    }
+
+    #[test]
+    fn shared_http_retries_have_finite_budgets_and_preserve_diagnostics() {
+        let mut retries = HttpRetries::default();
+        for _ in 0..5 {
+            retries
+                .pause(
+                    429,
+                    Some(0),
+                    ModelError::http(429, "quota".into()),
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        let err = retries
+            .pause(
+                429,
+                Some(0),
+                ModelError::http(429, "quota".into()),
+                true,
+                None,
+            )
+            .unwrap_err();
+        assert!(matches!(err, ModelError::Http { status: 429, .. }));
+        assert!(err.to_string().contains("quota"));
+        for _ in 0..2 {
+            retries
+                .pause(
+                    503,
+                    Some(0),
+                    ModelError::http(503, "busy".into()),
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        assert!(retries
+            .pause(
+                503,
+                Some(0),
+                ModelError::http(503, "busy".into()),
+                true,
+                None
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn retry_after_accepts_http_dates() {
+        let response: ureq::Response = "HTTP/1.1 429 Busy\r\nRetry-After: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: 0\r\n\r\n"
+            .parse()
+            .unwrap();
+        let rx = spawn_http_json(None, |tx| {
+            drive_ureq_response(Err(ureq::Error::Status(429, response)), false, tx)
+        });
+        match rx.recv().unwrap().unwrap() {
+            HttpEvent::Status { retry_after, .. } => assert_eq!(retry_after, Some(0)),
+            _ => panic!("expected HTTP status"),
+        }
+    }
 }
 
 /// Incremental `key` → `[REDACTED]` replacement.

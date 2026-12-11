@@ -2,3 +2,4 @@ references/
 /target/
 .devcode/
 .env
+*.env

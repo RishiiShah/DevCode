@@ -20,6 +20,8 @@ fn config(url: String) -> ProviderConfig {
         context_window: 1000,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     }
 }
 
@@ -268,6 +270,48 @@ fn split_key_is_redacted_in_callbacks() {
 }
 
 #[test]
+fn streamed_tool_arguments_report_preparation_without_exposing_values() {
+    let events = vec![
+        data_event(
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"r1","function":{"name":"read","arguments":"{\"value\":\"private"}}]}}]}),
+        ),
+        data_event(
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" data\"}"}}]}}]}),
+        ),
+        done_event(),
+    ];
+    let (url, _) = serve(vec![Reply::Sse(events)]);
+    let mut progress = Vec::new();
+    let response = OpenAiCompat::new(config(url))
+        .unwrap()
+        .complete_stream_cancellable(&request(), None, &mut |chunk| {
+            progress.push(format!("{chunk:?}"))
+        })
+        .unwrap();
+    assert_eq!(response.tool_calls.len(), 1);
+    assert!(
+        progress.iter().any(|entry| entry.contains("ToolArguments")),
+        "{progress:?}"
+    );
+    assert!(progress.iter().all(|entry| !entry.contains("private")));
+}
+
+#[test]
+fn clean_socket_eof_without_completion_marker_cannot_finalize_tool_call() {
+    let events = vec![data_event(
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"r1","function":{"name":"read","arguments":"{}"}}]}}]}),
+    )];
+    let (url, _) = serve(vec![Reply::Sse(events)]);
+    let result = OpenAiCompat::new(config(url))
+        .unwrap()
+        .complete_stream(&request(), &mut |_| {});
+    assert!(
+        matches!(result, Err(ModelError::StreamInterrupted(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn retry_429_then_stream() {
     let (url, requests) = serve(vec![
         Reply::Bytes {
@@ -326,10 +370,7 @@ fn socket_closed_after_first_event_is_one_request() {
         .complete_stream(&request(), &mut |_| {})
         .unwrap_err();
     done.store(true, Ordering::SeqCst);
-    assert!(
-        matches!(err, ModelError::Network(_) | ModelError::FormatError(_)),
-        "{err}"
-    );
+    assert!(matches!(err, ModelError::StreamInterrupted(_)), "{err}");
     assert_eq!(connections.load(Ordering::SeqCst), 1);
 }
 
@@ -477,6 +518,7 @@ fn stream_emits_reasoning_chunks_and_redacts_keys() {
         .unwrap()
         .complete_stream_cancellable(&request(), None, &mut |chunk| match chunk {
             StreamChunk::Text(s) => text.push_str(s),
+            StreamChunk::ToolArguments { .. } => {}
             StreamChunk::Reasoning(s) => {
                 assert!(!s.contains(KEY), "key leaked in reasoning chunk {s:?}");
                 reasoning.push_str(s);

@@ -19,6 +19,8 @@ fn config(url: String) -> ProviderConfig {
         context_window: 100_000,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     }
 }
 
@@ -257,7 +259,21 @@ fn stream_tool_partial_json_assembled() {
         sse("message_stop", json!({"type": "message_stop"})),
     ];
     let (url, _) = spawn_sse(events);
-    let (response, parts) = stream_text(&Anthropic::new(config(url)).unwrap(), &tool_request());
+    let mut parts = Vec::new();
+    let mut preparing = Vec::new();
+    let response = Anthropic::new(config(url))
+        .unwrap()
+        .complete_stream_cancellable(&tool_request(), None, &mut |chunk| match chunk {
+            devcode::agent::StreamChunk::Text(text) => parts.push(text.to_owned()),
+            devcode::agent::StreamChunk::ToolArguments {
+                name,
+                argument_bytes,
+            } => preparing.push((name.to_owned(), argument_bytes)),
+            _ => {}
+        })
+        .unwrap();
+    assert!(preparing.len() >= 2);
+    assert!(preparing.iter().all(|(name, _)| name == "read"));
     assert!(parts.is_empty());
     assert!(response.text.is_none());
     assert_eq!(response.tool_calls.len(), 2);
@@ -304,6 +320,7 @@ fn stream_ignores_thinking_delta() {
                 "delta": {"type": "text_delta", "text": "visible"}
             }),
         ),
+        sse("message_stop", json!({"type":"message_stop"})),
     ];
     let (url, _) = spawn_sse(events);
     let (response, parts) = stream_text(&Anthropic::new(config(url)).unwrap(), &text_request());
@@ -666,6 +683,7 @@ fn stream_emits_thinking_deltas_as_reasoning_chunks() {
         .unwrap()
         .complete_stream_cancellable(&text_request(), None, &mut |chunk| match chunk {
             StreamChunk::Text(s) => text.push_str(s),
+            StreamChunk::ToolArguments { .. } => {}
             StreamChunk::Reasoning(s) => {
                 assert!(!s.contains(KEY), "key leaked in reasoning {s:?}");
                 reasoning.push_str(s);
@@ -790,4 +808,18 @@ fn stream_keeps_thinking_signature_for_tool_turn_replay() {
         json!({"type": "thinking", "thinking": "step one", "signature": "SIG-BLOB"})
     );
     assert_eq!(body["messages"][0]["content"][1]["type"], "tool_use");
+}
+
+#[test]
+fn missing_message_stop_cannot_finalize_partial_response() {
+    let (url, _) = spawn_sse(vec![sse(
+        "content_block_delta",
+        json!({
+            "type":"content_block_delta", "index":0, "delta":{"type":"text_delta","text":"partial"}
+        }),
+    )]);
+    let result = Anthropic::new(config(url))
+        .unwrap()
+        .complete_stream(&text_request(), &mut |_| {});
+    assert!(matches!(result, Err(ModelError::StreamInterrupted(_))));
 }

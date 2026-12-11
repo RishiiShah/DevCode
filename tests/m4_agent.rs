@@ -56,6 +56,7 @@ fn test_normal_run_ends_on_no_tool_response() {
             usage: Usage {
                 input_tokens: 100,
                 output_tokens: 20,
+                ..Default::default()
             },
         }),
         Ok(Response {
@@ -64,6 +65,7 @@ fn test_normal_run_ends_on_no_tool_response() {
             usage: Usage {
                 input_tokens: 150,
                 output_tokens: 30,
+                ..Default::default()
             },
         }),
     ];
@@ -102,6 +104,7 @@ fn test_tool_error_becomes_observation_not_crash() {
             usage: Usage {
                 input_tokens: 50,
                 output_tokens: 10,
+                ..Default::default()
             },
         }),
         Ok(Response {
@@ -110,6 +113,7 @@ fn test_tool_error_becomes_observation_not_crash() {
             usage: Usage {
                 input_tokens: 80,
                 output_tokens: 20,
+                ..Default::default()
             },
         }),
     ];
@@ -156,6 +160,7 @@ fn test_step_limit_ends_run_with_matching_reason() {
             usage: Usage {
                 input_tokens: 10,
                 output_tokens: 5,
+                ..Default::default()
             },
         }));
     }
@@ -165,13 +170,7 @@ fn test_step_limit_ends_run_with_matching_reason() {
         max_steps: 3,
         max_wall_time: Duration::from_secs(60),
         max_consecutive_format_errors: 3,
-        context_window: None,
-        trace: false,
-        progress: None,
-        stream: true,
-        cancel: None,
-        history: Vec::new(),
-        steer: None,
+        ..Default::default()
     };
 
     let result = run_agent_loop(Profile::Build, &model, &tools, "Prompt", &limits).unwrap();
@@ -196,6 +195,7 @@ fn test_wall_time_limit_ends_run_with_matching_reason() {
         usage: Usage {
             input_tokens: 10,
             output_tokens: 5,
+            ..Default::default()
         },
     })];
 
@@ -205,13 +205,7 @@ fn test_wall_time_limit_ends_run_with_matching_reason() {
         max_steps: 50,
         max_wall_time: Duration::from_millis(0),
         max_consecutive_format_errors: 3,
-        context_window: None,
-        trace: false,
-        progress: None,
-        stream: true,
-        cancel: None,
-        history: Vec::new(),
-        steer: None,
+        ..Default::default()
     };
 
     let result = run_agent_loop(Profile::Build, &model, &tools, "Prompt", &limits).unwrap();
@@ -234,13 +228,7 @@ fn test_consecutive_format_errors_limit_ends_run() {
         max_steps: 50,
         max_wall_time: Duration::from_secs(60),
         max_consecutive_format_errors: 3,
-        context_window: None,
-        trace: false,
-        progress: None,
-        stream: true,
-        cancel: None,
-        history: Vec::new(),
-        steer: None,
+        ..Default::default()
     };
 
     let result = run_agent_loop(Profile::Build, &model, &tools, "Prompt", &limits).unwrap();
@@ -263,6 +251,7 @@ fn test_token_totals_equal_scripted_usage() {
             usage: Usage {
                 input_tokens: 1234,
                 output_tokens: 567,
+                ..Default::default()
             },
         }),
         Ok(Response {
@@ -271,6 +260,7 @@ fn test_token_totals_equal_scripted_usage() {
             usage: Usage {
                 input_tokens: 4321,
                 output_tokens: 765,
+                ..Default::default()
             },
         }),
     ];

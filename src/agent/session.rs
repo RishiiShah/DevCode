@@ -107,6 +107,15 @@ pub fn summary_counts(log: &ToolLog) -> (usize, usize, usize, usize) {
     (files, command_files, outside, deps)
 }
 
+pub fn artifact_count(log: &ToolLog) -> usize {
+    log.entries
+        .iter()
+        .filter(|e| e.kind == ToolKind::GeneratedArtifact)
+        .map(|e| &e.detail)
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+}
+
 pub struct RateLimitedModel {
     model: Box<dyn Model>,
     interval: Duration,
@@ -250,7 +259,8 @@ pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
     for path in paths {
         if path.components().any(|c| {
             c.as_os_str() == ".git" || c.as_os_str() == ".devcode" || c.as_os_str() == ".env"
-        }) {
+        }) || crate::gate::is_generated_artifact(&path)
+        {
             continue;
         }
         use std::os::unix::ffi::OsStrExt;

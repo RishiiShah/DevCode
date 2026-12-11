@@ -1,0 +1,4 @@
+{
+  "version": 1,
+  "cases": ["navigation", "two_file_fix", "rollback"]
+}

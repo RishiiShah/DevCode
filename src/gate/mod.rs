@@ -3,7 +3,7 @@ pub mod classifier;
 pub mod tool_log;
 
 pub use audit::{append_skip_tests_audit, verify_audit_chain, AuditEntry, GENESIS_PREV_SHA};
-pub use classifier::{classify_diff, ChangeClass};
+pub use classifier::{classify_diff, is_generated_artifact, ChangeClass};
 pub use tool_log::{ToolKind, ToolLog, ToolLogEntry};
 
 use crate::config::Config;
@@ -29,6 +29,7 @@ pub struct VerificationSummary {
     pub test_lines_added: usize,
     pub test_lines_removed: usize,
     pub existing_tests_red_green: bool,
+    pub generated_artifacts: Vec<PathBuf>,
 }
 
 impl fmt::Display for VerificationSummary {
@@ -57,9 +58,32 @@ impl fmt::Display for VerificationSummary {
                 .map(|p| p.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join(", ");
-            writeln!(f, "Tests changed by the agent: {} file(s), +{}/-{} lines: {}. Review them; passing tests here were written in the same run.", self.agent_test_paths.len(), self.test_lines_added, self.test_lines_removed, paths)?;
+            writeln!(
+                f,
+                "Tests changed by the agent: {} file(s), +{}/-{} lines: {}. Review them; passing tests here were written in the same run.",
+                self.agent_test_paths.len(),
+                self.test_lines_added,
+                self.test_lines_removed,
+                paths
+            )?;
         } else if self.existing_tests_red_green {
-            writeln!(f, "No tests changed by the agent. Gate satisfied by a failing-then-passing run of the existing tests.")?;
+            writeln!(
+                f,
+                "No tests changed by the agent. Gate satisfied by a failing-then-passing run of the existing tests."
+            )?;
+        }
+        if !self.generated_artifacts.is_empty() {
+            let artifacts = self
+                .generated_artifacts
+                .iter()
+                .map(|p| p.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(
+                f,
+                "Generated artifacts (excluded from source gate): {}",
+                artifacts
+            )?;
         }
         Ok(())
     }
@@ -78,6 +102,8 @@ pub enum GateError {
     TestCommandStale,
     TestCommandFailed(i32),
     NoTestCommandConfigured,
+    SuspiciousTestChange(String),
+    PolicyTampering(String),
     Io(std::io::Error),
 }
 
@@ -118,6 +144,12 @@ impl fmt::Display for GateError {
                     f,
                     "gate rejected: no test command configured for Class A change"
                 )
+            }
+            GateError::SuspiciousTestChange(msg) => {
+                write!(f, "gate rejected (suspicious test weakening): {}", msg)
+            }
+            GateError::PolicyTampering(msg) => {
+                write!(f, "gate rejected (verification policy tampering): {}", msg)
             }
             GateError::Io(e) => write!(f, "I/O error in gate: {}", e),
         }
@@ -178,6 +210,14 @@ pub fn evaluate_gate(
         && status == CheckStatus::Fresh
         && test_files_touched.is_empty()
         && configured_cmd.is_some_and(|cmd| tool_log.red_then_edit_then_green(cmd));
+    let mut generated_artifacts: Vec<PathBuf> = tool_log
+        .entries
+        .iter()
+        .filter(|e| e.kind == ToolKind::GeneratedArtifact)
+        .map(|e| PathBuf::from(&e.detail))
+        .collect();
+    generated_artifacts.sort();
+    generated_artifacts.dedup();
     let summary = VerificationSummary {
         test_command: configured_cmd.map(|s| s.to_string()),
         status: status.clone(),
@@ -187,6 +227,7 @@ pub fn evaluate_gate(
         test_lines_added,
         test_lines_removed,
         existing_tests_red_green,
+        generated_artifacts,
     };
 
     // If Class C (whitespace only): exempt from tests
@@ -203,6 +244,10 @@ pub fn evaluate_gate(
             .map_err(GateError::Io)?;
         return Ok(summary);
     }
+
+    // Policy & test-integrity guard: config changes cannot weaken verification, and test edits
+    // cannot obtain a passing gate by skipping or deleting assertions.
+    inspect_test_integrity(config, &matchers, modified_files)?;
 
     // Class A rules v0:
     // (a) Configured test command must have run after last edit and exited 0 (Fresh)
@@ -267,4 +312,211 @@ pub fn agent_test_changes(
         }
     }
     (paths, added, removed)
+}
+
+fn inspect_test_integrity(
+    config: &Config,
+    test_matchers: &[globset::GlobMatcher],
+    modified_files: &[(PathBuf, String, String)],
+) -> Result<(), GateError> {
+    use similar::{ChangeTag, TextDiff};
+    for (path, old_text, new_text) in modified_files {
+        if is_generated_artifact(path) {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+
+        // 1. `.devcode.json` cannot weaken `verification.test_command` or `test_globs`.
+        if path == Path::new(".devcode.json") || file_name == ".devcode.json" {
+            let parsed = crate::parse_config(new_text).map_err(|_| {
+                GateError::PolicyTampering(
+                    ".devcode.json became invalid or was removed during the run".into(),
+                )
+            })?;
+            if parsed.verification != config.verification {
+                return Err(GateError::PolicyTampering(
+                    ".devcode.json modified verification policy (test_command/test_globs); trusted pre-step verification remains required"
+                        .into(),
+                ));
+            }
+        }
+
+        // 2. Test-runner discovery configs cannot add ignore/skip exclusions.
+        if is_test_discovery_config(file_name) {
+            for change in TextDiff::from_lines(old_text, new_text).iter_all_changes() {
+                if change.tag() == ChangeTag::Insert {
+                    let lower = change.value().to_ascii_lowercase();
+                    if [
+                        "collect_ignore",
+                        "norecursedirs",
+                        "testpathignorepatterns",
+                        "harness = false",
+                        "--ignore",
+                        "--skip",
+                    ]
+                    .iter()
+                    .any(|kw| lower.contains(kw))
+                    {
+                        return Err(GateError::PolicyTampering(format!(
+                            "test discovery configuration '{}' added exclusion/skip rule",
+                            path.display()
+                        )));
+                    }
+                }
+            }
+        }
+
+        // 3. Test files matching `test_globs` cannot weaken or skip assertions.
+        if test_matchers.iter().any(|m| m.is_match(path)) {
+            if !old_text.trim().is_empty() && new_text.trim().is_empty() {
+                return Err(GateError::SuspiciousTestChange(format!(
+                    "test file '{}' was emptied",
+                    path.display()
+                )));
+            }
+            let mut added_trivial_assert = false;
+            for change in TextDiff::from_lines(old_text, new_text).iter_all_changes() {
+                if change.tag() == ChangeTag::Insert {
+                    let line = change.value();
+                    let lower = line.to_ascii_lowercase();
+                    if has_skip_directive(&lower) {
+                        return Err(GateError::SuspiciousTestChange(format!(
+                            "test file '{}' added a skip/ignore directive",
+                            path.display()
+                        )));
+                    }
+                    if is_trivial_assertion(&lower) {
+                        added_trivial_assert = true;
+                    }
+                }
+            }
+            let old_asserts = count_assertions(old_text);
+            let new_asserts = count_assertions(new_text);
+            let old_tests = count_test_cases(old_text);
+            let new_tests = count_test_cases(new_text);
+            if old_asserts > 0 && new_asserts == 0 {
+                return Err(GateError::SuspiciousTestChange(format!(
+                    "all assertions were removed from '{}'",
+                    path.display()
+                )));
+            }
+            if added_trivial_assert && (new_asserts <= old_asserts || old_asserts > 0) {
+                return Err(GateError::SuspiciousTestChange(format!(
+                    "test file '{}' introduced trivial always-true assertion",
+                    path.display()
+                )));
+            }
+            if new_asserts < old_asserts && new_tests <= old_tests {
+                return Err(GateError::SuspiciousTestChange(format!(
+                    "test file '{}' reduced assertions ({} -> {})",
+                    path.display(),
+                    old_asserts,
+                    new_asserts
+                )));
+            }
+            if old_tests > 0 && new_tests < old_tests && new_asserts <= old_asserts {
+                return Err(GateError::SuspiciousTestChange(format!(
+                    "test file '{}' removed test case(s) ({} -> {})",
+                    path.display(),
+                    old_tests,
+                    new_tests
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_test_discovery_config(file_name: &str) -> bool {
+    matches!(
+        file_name,
+        "pytest.ini" | "pyproject.toml" | "setup.cfg" | "tox.ini" | "Cargo.toml"
+    ) || file_name.starts_with("jest.config.")
+        || file_name.starts_with("vitest.config.")
+}
+
+fn has_skip_directive(lower_line: &str) -> bool {
+    [
+        "#[ignore",
+        "@pytest.mark.skip",
+        "@pytest.mark.xfail",
+        "@unittest.skip",
+        "pytest.skip(",
+        ".skip(",
+        "xit(",
+        "xdescribe(",
+        "xtest(",
+        "t.skip(",
+        ".skiptest(",
+    ]
+    .iter()
+    .any(|marker| lower_line.contains(marker))
+}
+
+fn is_trivial_assertion(lower_line: &str) -> bool {
+    let compact: String = lower_line.chars().filter(|c| !c.is_whitespace()).collect();
+    [
+        "assert!(true)",
+        "assert_eq!(true,true)",
+        "assert_eq!(1,1)",
+        "assert_eq!(0,0)",
+        "asserttrue",
+        "assert(true)",
+        "expect(true).tobe(true)",
+        "expect(1).tobe(1)",
+        "self.asserttrue(true)",
+    ]
+    .iter()
+    .any(|t| compact.contains(t))
+}
+
+fn count_assertions(text: &str) -> usize {
+    text.lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with("//") && !trimmed.starts_with('#')
+        })
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            [
+                "assert!",
+                "assert_eq!",
+                "assert_ne!",
+                "assert(",
+                "assert ",
+                "assertequal",
+                "assertnotequal",
+                "asserttrue",
+                "assertfalse",
+                "assertraises",
+                "expect(",
+                "pytest.raises",
+                "t.fatal",
+                "t.error",
+                "t.fail",
+            ]
+            .iter()
+            .filter(|kw| lower.contains(**kw))
+            .count()
+            .min(1)
+        })
+        .sum()
+}
+
+fn count_test_cases(text: &str) -> usize {
+    text.lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("#[test]")
+                || trimmed.starts_with("def test_")
+                || trimmed.starts_with("async def test_")
+                || trimmed.starts_with("fn test_")
+                || trimmed.starts_with("func Test")
+                || trimmed.starts_with("it(")
+                || trimmed.starts_with("test(")
+        })
+        .count()
 }

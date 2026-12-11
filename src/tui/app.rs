@@ -54,6 +54,11 @@ pub enum Modal {
     ConfirmRollback {
         step: Option<usize>,
     },
+    /// Scrollable workspace diff from `/diff`.
+    Diff {
+        text: String,
+        scroll: u16,
+    },
     /// Filterable list: models (fetched from the provider), providers, reasoning effort.
     Picker {
         kind: PickKind,
@@ -69,10 +74,17 @@ pub enum Modal {
 pub enum PickKind {
     Model,
     Provider,
+    Connection,
     Effort,
     Command,
     /// Saved conversations (`/resume`).
     Conversation,
+    /// Saved user prompts (`Ctrl-R`).
+    PromptHistory,
+    /// Fuzzy workspace file mention (`@`).
+    FileMention,
+    /// Interactive status line toggles (`/statusline`).
+    Statusline,
 }
 
 impl Modal {
@@ -126,7 +138,11 @@ pub struct App {
     pub run_out: u64,
     pub total_in: u64,
     pub total_out: u64,
+    pub usage: crate::agent::UsageTotals,
+    pub last_request_usage: Option<crate::agent::RequestUsage>,
     pub modal: Option<Modal>,
+    /// Credential slot to open after the provider picker/switch completes.
+    pending_connect: Option<String>,
     pub history: Vec<String>,
     history_pos: Option<usize>,
     pending_prompt: String,
@@ -154,13 +170,20 @@ pub struct App {
     pub dragging: bool,
     /// Configured context window and the size of the latest request, for the status line.
     pub context_window: Option<u64>,
+    /// Where `context_window` came from (`config`, `provider catalog`, ...).
+    pub context_source: Option<&'static str>,
     pub context_used: u64,
+    pub context_estimated: bool,
     /// Git branch of the working folder, read at start and after each run.
     pub branch: Option<String>,
-    /// Items shown on the right of the status line, in order (`/statusline`).
+    /// Items shown on the status line, in order (`/statusline`).
     pub statusline: Vec<String>,
+    /// Quick visibility toggle for status line details (`Ctrl-B`).
+    pub show_statusline_details: bool,
     /// Saved conversations as (picker label, id) while the `/resume` picker is open.
     pub conversations: Vec<(String, String)>,
+    /// Recent saved conversations that could not be loaded.
+    pub conversation_diagnostics: Vec<String>,
     pub drag_edge: i8,
     /// First transcript row on screen, set by each draw.
     pub transcript_top: usize,
@@ -204,6 +227,12 @@ pub const EDIT_CHOICES: &[ApprovalChoice] = &[
         note: "edit approved; later edits this session are approved too",
     },
     ApprovalChoice {
+        label: "Yes, and approve edits to this file",
+        key: "f",
+        answer: "file\n",
+        note: "edit approved; later edits to this file are approved",
+    },
+    ApprovalChoice {
         label: "No, and tell DevCode what to do instead",
         key: "esc",
         answer: "n",
@@ -229,27 +258,33 @@ pub const CONFIRM_CHOICES: &[ApprovalChoice] = &[
 const HELP: &str = "Enter       send message or command (queued while a run works)
 /ask /plan /build   switch profile (ask and plan are read-only)
 /model [ID]         pick a model (catalog loads on connect/switch) or set one
-/provider [NAME]    switch provider (saved as your default; refreshes models)
+/provider [NAME]    switch to a connected provider; refreshes models
 /effort [LEVEL]     reasoning effort; lists only what the current model accepts
-/connect [NAME]     store an API key (masked input; saves as default)
-/connections        list accounts (stored|env|missing; * = active)
+/connect [PROVIDER[:ACCOUNT]] choose provider, then store its key
+/connections        list saved providers and key sources
 /init [NAME]        optional project scaffold (.devcode.json)
 /rollback [N]       undo the latest run (or step N and later)
 /thinking           show or hide model thinking (hidden by default)
 /ps                 list background processes (dev servers)
 /stop ID            stop a background process
 /status             model, context use, tokens, branch, folder
-/statusline [ITEM]  show or hide a status line item
+/statusline [ITEM]  toggle status line items interactively (or minimal / all / off)
+/diff               view the current workspace diff
+/fork [ID]          branch this session or a saved conversation
+/export PATH        write a redacted conversation export
 /clear              clear the screen and start a new conversation
 /resume [ID]        continue a saved conversation (devcode -c: latest)
+@                  search workspace files to mention
 /exit               quit
 PgUp/PgDn           scroll transcript
 Ctrl-End            jump to latest (when scrolled up)
-Ctrl-T              expand/collapse latest tool card
+Ctrl-T              cycle expanded tool cards, newest to oldest
+Ctrl-B              show or hide status line details
 Ctrl-K              command palette (search slash commands)
 Up/Down             input history when empty; otherwise move line (edges scroll)
 Mouse drag          select transcript text; release copies it
 Ctrl-P / Ctrl-N     input history (works even when typing)
+Ctrl-R              search saved prompts
 Shift+Enter         new line in message (Alt+Enter also)
 Shift-Tab           cycle ask → plan → build
 Ctrl-C              cancel prompt, or quit (twice while working)";
@@ -259,6 +294,7 @@ impl App {
         let mut app = Self {
             items: Vec::new(),
             conversations: Vec::new(),
+            conversation_diagnostics: Vec::new(),
             input: String::new(),
             cursor: 0,
             scroll: 0,
@@ -270,7 +306,10 @@ impl App {
             run_out: 0,
             total_in: 0,
             total_out: 0,
+            usage: Default::default(),
+            last_request_usage: None,
             modal: None,
+            pending_connect: None,
             history: Vec::new(),
             history_pos: None,
             pending_prompt: String::new(),
@@ -286,12 +325,15 @@ impl App {
             selection: None,
             dragging: false,
             context_window: None,
+            context_source: None,
             context_used: 0,
+            context_estimated: false,
             branch: git_branch(),
             statusline: STATUSLINE_ITEMS
                 .iter()
                 .map(|(n, _)| n.to_string())
                 .collect(),
+            show_statusline_details: true,
             drag_edge: 0,
             transcript_top: 0,
             copy_requested: false,
@@ -308,7 +350,7 @@ impl App {
             app.items.push(Item::Info(note));
         } else if app.provider == "no provider" {
             app.items.push(Item::Info(
-                "Run /provider to choose a provider, then /connect to add an API key.".into(),
+                "Run /connect to choose a provider and add its API key.".into(),
             ));
         }
         app
@@ -336,9 +378,62 @@ impl App {
                 };
                 self.modal = Some(modal);
             }
+            Ev::Diff(result) => match result {
+                Ok(text) => self.modal = Some(Modal::Diff { text, scroll: 0 }),
+                Err(error) => self.items.push(Item::Error(error)),
+            },
+            Ev::PromptHistory(items) => {
+                if matches!(
+                    self.modal,
+                    Some(Modal::Picker {
+                        kind: PickKind::PromptHistory,
+                        ..
+                    })
+                ) {
+                    if items.is_empty() {
+                        self.modal = None;
+                        self.items.push(Item::Info("no saved prompts found".into()));
+                    } else if let Some(Modal::Picker {
+                        items: current,
+                        loading,
+                        ..
+                    }) = &mut self.modal
+                    {
+                        *current = items;
+                        *loading = false;
+                    }
+                }
+            }
+            Ev::FileMentions(items) => {
+                if matches!(
+                    self.modal,
+                    Some(Modal::Picker {
+                        kind: PickKind::FileMention,
+                        ..
+                    })
+                ) {
+                    if items.is_empty() {
+                        self.modal = None;
+                        self.items
+                            .push(Item::Info("no workspace files found".into()));
+                    } else if let Some(Modal::Picker {
+                        items: current,
+                        loading,
+                        ..
+                    }) = &mut self.modal
+                    {
+                        *current = items;
+                        *loading = false;
+                    }
+                }
+            }
+            Ev::Forked(id) => self
+                .items
+                .push(Item::Info(format!("forked conversation {id}"))),
             Ev::Done(result) => self.on_done(*result),
             Ev::Processes(count) => self.bg_processes = count,
             Ev::Failed(message) => {
+                self.pending_connect = None;
                 self.status = Status::Idle;
                 self.tool_since = None;
                 self.thinking_since = None;
@@ -350,13 +445,34 @@ impl App {
                     self.items.push(Item::Info(line));
                 }
             }
-            Ev::Provider(label, window) => {
+            Ev::Provider(label, window, source) => {
                 self.context_window = window;
+                self.context_source = source;
                 self.context_used = 0;
+                self.context_estimated = false;
                 // Drop the previous provider's catalog; prefetch fills models next.
                 self.models.clear();
                 self.items.push(Item::Info(format!("now using {label}")));
                 self.provider = label;
+                if let Some(name) = self.pending_connect.take() {
+                    let name = if name.is_empty() {
+                        self.provider
+                            .split(" · ")
+                            .next()
+                            .unwrap_or(&self.provider)
+                            .to_owned()
+                    } else {
+                        name
+                    };
+                    self.modal = Some(Modal::Secret {
+                        name: Some(name),
+                        input: String::new(),
+                    });
+                }
+            }
+            Ev::ContextWindow(window, source) => {
+                self.context_window = window;
+                self.context_source = source;
             }
             Ev::Efforts(levels) => {
                 if matches!(
@@ -381,6 +497,42 @@ impl App {
                 }
             }
             Ev::Models(result) => self.on_models(result),
+            Ev::Connections(rows) => {
+                let mut names = Vec::new();
+                for row in rows {
+                    let row = row.trim_start_matches(['●', '○']).trim();
+                    let mut columns = row.split_whitespace();
+                    let Some(name) = columns.next() else {
+                        continue;
+                    };
+                    let Some(source) = columns.next() else {
+                        continue;
+                    };
+                    if source == "missing" {
+                        continue;
+                    }
+                    let connector = crate::credentials::connector_of(name);
+                    if crate::config::preset(connector).is_some()
+                        && !names
+                            .iter()
+                            .any(|item: &String| item.starts_with(&format!("{connector}  ·")))
+                    {
+                        names.push(format!("{connector}  · {source}"));
+                    }
+                }
+                if names.is_empty() {
+                    self.items.push(Item::Info("no connected providers".into()));
+                } else {
+                    self.modal = Some(Modal::Picker {
+                        kind: PickKind::Connection,
+                        items: names,
+                        filter: String::new(),
+                        selected: 0,
+                        loading: false,
+                    });
+                    self.focus_current();
+                }
+            }
             Ev::Conversations(list) => {
                 let open = matches!(
                     self.modal,
@@ -403,7 +555,25 @@ impl App {
                 }
                 self.conversations = list;
             }
-            Ev::Resumed(messages) => self.on_resumed(&messages),
+            Ev::ConversationDiagnostics(diagnostics) => {
+                self.conversation_diagnostics = diagnostics
+                    .into_iter()
+                    .map(|(_, message)| message)
+                    .collect();
+                for message in &self.conversation_diagnostics {
+                    self.items
+                        .push(Item::Info(format!("saved conversation skipped: {message}")));
+                }
+            }
+            Ev::Resumed(messages, tool_results) => self.on_resumed(&messages, &tool_results),
+            Ev::Compacted {
+                summary,
+                estimated_tokens,
+            } => {
+                self.context_used = estimated_tokens;
+                self.context_estimated = true;
+                self.items.push(Item::Info(summary));
+            }
         }
     }
 
@@ -420,13 +590,26 @@ impl App {
     }
 
     /// Rebuilds the transcript from a saved conversation, as Codex and Claude Code replay it.
-    fn on_resumed(&mut self, messages: &[crate::agent::Message]) {
+    fn on_resumed(
+        &mut self,
+        messages: &[crate::agent::Message],
+        tool_results: &[crate::conversation::SavedToolResult],
+    ) {
         use crate::agent::Role;
         self.items.clear();
         self.items.push(Item::Welcome);
         self.expanded_tool = None;
         self.scroll = 0;
         let mut prompts = 0;
+        let result_count = messages
+            .iter()
+            .filter(|message| {
+                matches!(message.role, Role::Tool)
+                    || (message.role == Role::User && message.tool_call_id.is_some())
+            })
+            .count();
+        let result_start = result_count.saturating_sub(tool_results.len());
+        let mut result_index = 0usize;
         for message in messages {
             match message.role {
                 Role::User if message.tool_call_id.is_none() => {
@@ -445,12 +628,22 @@ impl App {
                     }
                 }
                 Role::Tool | Role::User => {
-                    let first = message.content.lines().next().unwrap_or("").to_string();
-                    let ok = !first.to_ascii_lowercase().starts_with("error");
+                    let saved = result_index
+                        .checked_sub(result_start)
+                        .and_then(|index| tool_results.get(index));
+                    result_index += 1;
+                    let first = saved.map_or_else(
+                        || message.content.lines().next().unwrap_or("").to_string(),
+                        |result| result.preview.clone(),
+                    );
+                    let ok = saved.map_or_else(
+                        || !first.to_ascii_lowercase().starts_with("error"),
+                        |result| result.ok,
+                    );
                     self.items.push(Item::ToolResult {
                         ok,
                         preview: first,
-                        diff: None,
+                        diff: saved.and_then(|result| result.diff.clone()),
                     });
                 }
                 _ => {}
@@ -472,6 +665,12 @@ impl App {
         );
         match result {
             Ok(list) => {
+                // Hide embeddings, rerankers and guard models even if a provider lists them;
+                // a typed id still works through `/model ID`.
+                let list: Vec<String> = list
+                    .into_iter()
+                    .filter(|id| crate::model_catalog::is_chat_model(id))
+                    .collect();
                 self.models = list.clone();
                 if let Some(Modal::Picker {
                     kind: PickKind::Model,
@@ -486,12 +685,28 @@ impl App {
                 self.focus_current();
             }
             Err(message) => {
-                self.models.clear();
                 if picker_open {
-                    self.modal = None;
-                    self.items.push(Item::Error(format!(
-                        "cannot list models: {message}. Use /model ID to set one directly."
-                    )));
+                    if !self.models.is_empty() {
+                        if let Some(Modal::Picker {
+                            kind: PickKind::Model,
+                            items,
+                            loading,
+                            ..
+                        }) = &mut self.modal
+                        {
+                            *items = self.models.clone();
+                            *loading = false;
+                        }
+                        self.focus_current();
+                        self.items.push(Item::Info(format!(
+                            "provider model refresh failed ({message}); showing cached models"
+                        )));
+                    } else {
+                        self.modal = None;
+                        self.items.push(Item::Error(format!(
+                            "cannot list models: {message}. Use /model ID to set one directly."
+                        )));
+                    }
                 } else {
                     self.items.push(Item::Info(format!(
                         "model list unavailable ({message}). Run /model to retry."
@@ -605,13 +820,21 @@ impl App {
         let cwd = std::env::current_dir().unwrap_or_default();
         let context = match (self.context_window, self.context_used) {
             (Some(w), 0) => format!("{} window, nothing sent yet", tokens(w)),
-            (Some(w), used) => format!(
-                "{} of {} used ({}% left)",
-                tokens(used),
-                tokens(w),
-                self.context_left().unwrap_or(0)
-            ),
+            (Some(w), used) => {
+                let prefix = if self.context_estimated { "~" } else { "" };
+                let suffix = if self.context_estimated { ", est." } else { "" };
+                format!(
+                    "{prefix}{} of {} used ({}% left{suffix})",
+                    tokens(used),
+                    tokens(w),
+                    self.context_left().unwrap_or(0)
+                )
+            }
             (None, _) => "unknown window".into(),
+        };
+        let context = match self.context_source {
+            Some(source) => format!("{context} · {source}"),
+            None => context,
         };
         vec![
             format!(
@@ -622,9 +845,25 @@ impl App {
             format!("model       {}", self.provider),
             format!("context     {context}"),
             format!(
-                "tokens      {} in / {} out this session",
+                "tokens      {} in / {} out this session{}",
                 tokens(self.total_in),
-                tokens(self.total_out)
+                tokens(self.total_out),
+                if self.usage.unreported_requests > 0 {
+                    format!(
+                        " (+ ~{} in / ~{} out est. across {} unreported req)",
+                        tokens(self.usage.estimated_input_tokens),
+                        tokens(self.usage.estimated_output_tokens),
+                        self.usage.unreported_requests
+                    )
+                } else if self.usage.cached_input_tokens > 0 || self.usage.cost_known_requests > 0 {
+                    format!(
+                        " · cached {} · cost {}",
+                        tokens(self.usage.cached_input_tokens),
+                        self.usage.format_cost()
+                    )
+                } else {
+                    String::new()
+                }
             ),
             format!(
                 "branch      {}",
@@ -635,30 +874,58 @@ impl App {
         ]
     }
 
-    /// `/statusline` lists the items; `/statusline ITEM` shows or hides one and saves the set.
+    /// `/statusline` opens an interactive toggle list; `/statusline ITEM|minimal|all|off` updates directly.
     fn statusline_command(&mut self, arg: Option<&str>) -> Vec<Action> {
-        let Some(name) = arg else {
-            for (name, about) in STATUSLINE_ITEMS {
-                let on = if self.statusline.iter().any(|s| s == name) {
-                    "on "
-                } else {
-                    "off"
-                };
-                self.items
-                    .push(Item::Info(format!("{on}  {name:<10} {about}")));
-            }
-            self.items
-                .push(Item::Info("/statusline ITEM shows or hides one".into()));
+        let Some(raw) = arg else {
+            let items = STATUSLINE_ITEMS
+                .iter()
+                .map(|(name, _)| name.to_string())
+                .collect();
+            self.modal = Some(Modal::Picker {
+                kind: PickKind::Statusline,
+                items,
+                filter: String::new(),
+                selected: 0,
+                loading: false,
+            });
             return Vec::new();
         };
+        let name = raw.trim().to_ascii_lowercase();
+        match name.as_str() {
+            "off" | "none" | "hide" => {
+                self.statusline.clear();
+                self.flash = Some(("status line: all hidden".into(), Instant::now()));
+                return vec![Action::Send(Cmd::SaveStatusline(self.statusline.clone()))];
+            }
+            "minimal" | "min" => {
+                self.statusline = vec!["context".to_string()];
+                self.show_statusline_details = true;
+                self.flash = Some(("status line: minimal".into(), Instant::now()));
+                return vec![Action::Send(Cmd::SaveStatusline(self.statusline.clone()))];
+            }
+            "all" | "on" | "show" | "default" => {
+                self.statusline = STATUSLINE_ITEMS
+                    .iter()
+                    .map(|(n, _)| n.to_string())
+                    .collect();
+                self.show_statusline_details = true;
+                self.flash = Some(("status line: all shown".into(), Instant::now()));
+                return vec![Action::Send(Cmd::SaveStatusline(self.statusline.clone()))];
+            }
+            _ => {}
+        }
         if !STATUSLINE_ITEMS.iter().any(|(n, _)| *n == name) {
             let names: Vec<&str> = STATUSLINE_ITEMS.iter().map(|(n, _)| *n).collect();
             self.items.push(Item::Error(format!(
-                "unknown item '{name}'; one of: {}",
+                "unknown item '{raw}'; one of: {} (or minimal, all, off)",
                 names.join(", ")
             )));
             return Vec::new();
         }
+        self.toggle_statusline_item(&name)
+    }
+
+    fn toggle_statusline_item(&mut self, name: &str) -> Vec<Action> {
         if let Some(at) = self.statusline.iter().position(|s| s == name) {
             self.statusline.remove(at);
             self.flash = Some((format!("status line: {name} hidden"), Instant::now()));
@@ -667,9 +934,20 @@ impl App {
             self.statusline.push(name.to_string());
             self.statusline
                 .sort_by_key(|s| STATUSLINE_ITEMS.iter().position(|(n, _)| n == s));
+            self.show_statusline_details = true;
             self.flash = Some((format!("status line: {name} shown"), Instant::now()));
         }
         vec![Action::Send(Cmd::SaveStatusline(self.statusline.clone()))]
+    }
+
+    fn toggle_statusline_details(&mut self) {
+        self.show_statusline_details = !self.show_statusline_details;
+        let msg = if self.show_statusline_details {
+            "status line expanded"
+        } else {
+            "status line collapsed (Ctrl-B to expand)"
+        };
+        self.flash = Some((msg.into(), Instant::now()));
     }
 
     /// Called every frame: keeps scrolling while a drag rests on the top or bottom edge.
@@ -707,6 +985,11 @@ impl App {
                 self.step_reasoning = None;
                 self.thinking_since = None;
             }
+            ProgressEvent::ModelFallback { model } => {
+                self.items.push(Item::Info(format!(
+                    "using configured fallback model {model}"
+                )));
+            }
             ProgressEvent::Reasoning { text } => {
                 self.thinking_since.get_or_insert_with(Instant::now);
                 self.merge_step_text(text, true);
@@ -720,23 +1003,72 @@ impl App {
                 self.tool_since = Some((name.clone(), Instant::now()));
                 self.items.push(Item::Tool { name, summary })
             }
+            ProgressEvent::ToolArguments { name, .. } => {
+                self.thinking_since = None;
+                if self.tool_since.as_ref().is_none_or(|(old, _)| old != &name) {
+                    self.tool_since = Some((name, Instant::now()));
+                }
+            }
             ProgressEvent::ToolResult {
-                ok, preview, diff, ..
+                name: tool_name,
+                ok,
+                preview,
+                diff,
+                ..
             } => {
                 self.tool_since = None;
-                // Approval notes land between a call and its result; keep the result on its card.
-                let card = self
+                // Pair results with the oldest matching unpaired tool call in the active batch
+                // (so parallel tool batches stay paired and approval notes stay attached).
+                let zone_start = self
                     .items
                     .iter()
-                    .rposition(|item| matches!(item, Item::Tool { .. }))
-                    .filter(|&t| {
-                        self.items[t + 1..]
-                            .iter()
-                            .all(|item| matches!(item, Item::Info(_) | Item::Note(_)))
-                    });
+                    .rposition(|item| {
+                        !matches!(
+                            item,
+                            Item::Tool { .. }
+                                | Item::ToolResult { .. }
+                                | Item::Info(_)
+                                | Item::Note(_)
+                        )
+                    })
+                    .map_or(0, |idx| idx + 1);
+                let is_unpaired = |t: usize| {
+                    for item in &self.items[t + 1..] {
+                        match item {
+                            Item::ToolResult { .. } => return false,
+                            Item::Tool { .. } => return true,
+                            Item::Info(_) | Item::Note(_) => continue,
+                            _ => return true,
+                        }
+                    }
+                    true
+                };
+                let unpaired: Vec<(usize, &str)> = self.items[zone_start..]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(offset, item)| match item {
+                        Item::Tool { name, .. } => {
+                            let idx = zone_start + offset;
+                            is_unpaired(idx).then_some((idx, name.as_str()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let card = unpaired
+                    .iter()
+                    .find(|(_, name)| *name == tool_name)
+                    .or_else(|| unpaired.first())
+                    .map(|(idx, _)| *idx);
                 let result = Item::ToolResult { ok, preview, diff };
                 match card {
-                    Some(t) => self.items.insert(t + 1, result),
+                    Some(t) => {
+                        self.items.insert(t + 1, result);
+                        if let Some(exp) = &mut self.expanded_tool {
+                            if t < *exp {
+                                *exp += 1;
+                            }
+                        }
+                    }
                     None => self.items.push(result),
                 }
             }
@@ -763,10 +1095,35 @@ impl App {
                 )));
             }
             ProgressEvent::Usage { input, output } => {
-                // Usage is cumulative per run; the step's own input is the context it sent.
-                self.context_used = input.saturating_sub(self.run_in);
+                // Totals are cumulative per run; active context is the latest request's input
+                // plus its answer, not the sum of every step.
+                let step_in = input.saturating_sub(self.run_in);
+                let step_out = output.saturating_sub(self.run_out);
+                if step_in > 0 || step_out > 0 {
+                    self.context_used = step_in.saturating_add(step_out);
+                    self.context_estimated = false;
+                }
                 self.run_in = input;
                 self.run_out = output;
+            }
+            ProgressEvent::UsageDetail(req) => {
+                self.last_request_usage = Some(*req);
+            }
+            ProgressEvent::ContextEstimate { tokens } => {
+                self.context_used = tokens;
+                self.context_estimated = true;
+            }
+            ProgressEvent::Compacted {
+                before_tokens,
+                after_tokens,
+            } => {
+                self.context_used = after_tokens;
+                self.context_estimated = true;
+                self.items.push(Item::Info(format!(
+                    "compacted context (~{} -> ~{} tokens)",
+                    tokens(before_tokens),
+                    tokens(after_tokens)
+                )));
             }
         }
     }
@@ -780,6 +1137,10 @@ impl App {
         self.pending_prompt.clear();
         self.total_in += result.total_input_tokens;
         self.total_out += result.total_output_tokens;
+        self.usage.merge(&result.usage);
+        if let Some(last) = &result.last_request_usage {
+            self.last_request_usage = Some(last.clone());
+        }
         self.run_in = 0;
         self.run_out = 0;
         // Verification details matter only when something changed.
@@ -845,6 +1206,11 @@ impl App {
             ExitReason::RateLimited => self.items.push(Item::Error(format!(
                 "rate limited after {} steps; try again shortly",
                 result.steps
+            ))),
+            ExitReason::BudgetExceeded => self.items.push(Item::Error(format!(
+                "budget exceeded after {} steps (cost: {})",
+                result.steps,
+                result.usage.format_cost()
             ))),
             other => self
                 .items
@@ -974,11 +1340,32 @@ impl App {
             KeyCode::Char('e') if ctrl => self.cursor = self.input.chars().count(),
             KeyCode::Char('w') if ctrl => self.delete_word(),
             KeyCode::Char('t') if ctrl => self.toggle_expanded_tool(),
+            KeyCode::Char('b') if ctrl => self.toggle_statusline_details(),
             KeyCode::Char('k') if ctrl => {
                 self.open_command_palette();
             }
             KeyCode::Char('p') if ctrl => self.history_prev(),
             KeyCode::Char('n') if ctrl => self.history_next(),
+            KeyCode::Char('r') if ctrl => {
+                self.modal = Some(Modal::Picker {
+                    kind: PickKind::PromptHistory,
+                    items: Vec::new(),
+                    filter: String::new(),
+                    selected: 0,
+                    loading: true,
+                });
+                return vec![Action::Send(Cmd::PromptHistory)];
+            }
+            KeyCode::Char('@') if !ctrl => {
+                self.modal = Some(Modal::Picker {
+                    kind: PickKind::FileMention,
+                    items: Vec::new(),
+                    filter: String::new(),
+                    selected: 0,
+                    loading: true,
+                });
+                return vec![Action::Send(Cmd::FileMentions)];
+            }
             KeyCode::Char(c) if !ctrl => self.insert(c),
             KeyCode::Backspace => {
                 if self.cursor > 0 {
@@ -1159,6 +1546,35 @@ impl App {
                     Vec::new()
                 }
             },
+            Modal::Diff { text, scroll } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => Vec::new(),
+                KeyCode::Up | KeyCode::PageUp => {
+                    self.modal = Some(Modal::Diff {
+                        text,
+                        scroll: scroll.saturating_sub(if key.code == KeyCode::PageUp {
+                            10
+                        } else {
+                            1
+                        }),
+                    });
+                    Vec::new()
+                }
+                KeyCode::Down | KeyCode::PageDown => {
+                    self.modal = Some(Modal::Diff {
+                        text,
+                        scroll: scroll.saturating_add(if key.code == KeyCode::PageDown {
+                            10
+                        } else {
+                            1
+                        }),
+                    });
+                    Vec::new()
+                }
+                _ => {
+                    self.modal = Some(Modal::Diff { text, scroll });
+                    Vec::new()
+                }
+            },
             Modal::Picker {
                 kind,
                 items,
@@ -1175,7 +1591,20 @@ impl App {
                 };
                 let count = modal.visible().len();
                 match key.code {
-                    KeyCode::Esc => return Vec::new(),
+                    KeyCode::Esc => {
+                        if kind == PickKind::Provider {
+                            self.pending_connect = None;
+                        }
+                        return Vec::new();
+                    }
+                    KeyCode::Char(' ') if kind == PickKind::Statusline => {
+                        let chosen = modal.visible().get(selected).map(|s| s.to_string());
+                        if let Some(value) = chosen {
+                            let actions = self.toggle_statusline_item(&value);
+                            self.modal = Some(modal);
+                            return actions;
+                        }
+                    }
                     KeyCode::Enter => {
                         let chosen = modal.visible().get(selected).map(|s| s.to_string());
                         // Nothing matches: for models, use the typed text as an id.
@@ -1195,7 +1624,30 @@ impl App {
                             PickKind::Model => {
                                 vec![Action::Send(Cmd::SetModel(value))]
                             }
-                            PickKind::Provider => vec![Action::Send(Cmd::SetProvider(value))],
+                            PickKind::Provider => {
+                                if self.pending_connect.is_some() {
+                                    if crate::config::preset(&value).is_some() {
+                                        if self.pending_connect.as_deref() == Some("") {
+                                            self.pending_connect = Some(value.clone());
+                                        }
+                                        vec![Action::Send(Cmd::SetProvider(
+                                            value.split(':').next().unwrap_or(&value).to_owned(),
+                                        ))]
+                                    } else {
+                                        self.pending_connect = None;
+                                        self.modal = Some(Modal::Secret {
+                                            name: Some(value),
+                                            input: String::new(),
+                                        });
+                                        Vec::new()
+                                    }
+                                } else {
+                                    vec![Action::Send(Cmd::SetProvider(value))]
+                                }
+                            }
+                            PickKind::Connection => vec![Action::Send(Cmd::SetProvider(
+                                value.split("  · ").next().unwrap_or(&value).to_owned(),
+                            ))],
                             PickKind::Effort => vec![Action::Send(Cmd::SetEffort(
                                 (value != "default").then_some(value),
                             ))],
@@ -1207,6 +1659,22 @@ impl App {
                                     .map(|(_, id)| id.clone())
                                     .unwrap_or_default();
                                 vec![Action::Send(Cmd::Resume(id))]
+                            }
+                            PickKind::PromptHistory => {
+                                self.set_input(value);
+                                Vec::new()
+                            }
+                            PickKind::FileMention => {
+                                let mention = format!("@{value}");
+                                let at = self.byte_at(self.cursor);
+                                self.input.insert_str(at, &mention);
+                                self.cursor += mention.chars().count();
+                                Vec::new()
+                            }
+                            PickKind::Statusline => {
+                                let actions = self.toggle_statusline_item(&value);
+                                self.modal = Some(modal);
+                                actions
                             }
                         };
                     }
@@ -1240,7 +1708,7 @@ impl App {
         }
     }
 
-    /// Keys in the approval panel: ↑↓ pick an option, Enter or a number confirms it, y/a/n
+    /// Keys in the approval panel: ↑↓ pick an option, Enter or a number confirms it, y/a/f/n
     /// answer directly, Esc rejects, PgUp/PgDn scroll the diff.
     fn approval_key(
         &mut self,
@@ -1256,6 +1724,7 @@ impl App {
             }
             KeyCode::Char('y') | KeyCode::Char('Y') => by_answer("y"),
             KeyCode::Char('a') | KeyCode::Char('A') => by_answer("a"),
+            KeyCode::Char('f') | KeyCode::Char('F') => by_answer("file\n"),
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => by_answer("n"),
             _ => None,
         };
@@ -1487,9 +1956,14 @@ impl App {
         let effort = parts.find_map(|p| p.strip_prefix("effort "));
         match kind {
             PickKind::Provider => Some(provider.to_string()),
+            PickKind::Connection => Some(provider.to_string()),
             PickKind::Model => model.map(str::to_string),
             PickKind::Effort => Some(effort.unwrap_or("default").to_string()),
-            PickKind::Command | PickKind::Conversation => None,
+            PickKind::Command
+            | PickKind::Conversation
+            | PickKind::PromptHistory
+            | PickKind::FileMention
+            | PickKind::Statusline => None,
         }
     }
 
@@ -1529,19 +2003,21 @@ impl App {
     }
 
     fn toggle_expanded_tool(&mut self) {
-        let Some(idx) = self
+        let tools: Vec<usize> = self
             .items
             .iter()
             .enumerate()
-            .rev()
-            .find_map(|(i, item)| matches!(item, Item::Tool { .. }).then_some(i))
-        else {
+            .filter_map(|(i, item)| matches!(item, Item::Tool { .. }).then_some(i))
+            .collect();
+        let Some(last) = tools.last().copied() else {
             return;
         };
-        self.expanded_tool = if self.expanded_tool == Some(idx) {
-            None
-        } else {
-            Some(idx)
+        self.expanded_tool = match self.expanded_tool {
+            None => Some(last),
+            Some(current) => tools
+                .iter()
+                .position(|&i| i == current)
+                .and_then(|position| position.checked_sub(1).map(|p| tools[p])),
         };
     }
 
@@ -1558,8 +2034,15 @@ impl App {
         }
         self.scroll = 0;
         if let Some(rest) = line.strip_prefix('/') {
-            self.items.push(Item::Command(line.clone()));
-            return self.slash(rest.trim());
+            let trimmed = rest.trim();
+            let transient = is_transient_slash(trimmed);
+            let before = self.items.len();
+            let actions = self.slash(trimmed);
+            if (!transient && !trimmed.eq_ignore_ascii_case("clear")) || self.items.len() > before {
+                self.items
+                    .insert(before.min(self.items.len()), Item::Command(line));
+            }
+            return actions;
         }
         // A message typed during a run reaches the model at its next step (as Codex steers).
         if self.is_working() {
@@ -1614,16 +2097,49 @@ impl App {
                 if busy {
                     return busy_block(&mut self.items);
                 }
-                if self.provider == "no provider" {
-                    self.items.push(Item::Error(
-                        "Run /provider to choose a provider, then /connect.".into(),
-                    ));
+                let current = self.provider.split(" · ").next().unwrap_or(&self.provider);
+                let connector =
+                    arg.and_then(|name| name.split_once(':').map(|(base, _)| base).or(Some(name)));
+                if let Some(name) = arg {
+                    if name.contains(':') && crate::credentials::parse_slot(name).is_none() {
+                        self.items.push(Item::Error(
+                            "Account names use /connect PROVIDER:ACCOUNT (letters, numbers, _ or -).".into(),
+                        ));
+                        return Vec::new();
+                    }
+                    let connector = connector.unwrap_or(name);
+                    if crate::config::preset(connector).is_some() {
+                        self.pending_connect = Some(name.to_owned());
+                        return vec![Action::Send(Cmd::SetProvider(connector.to_owned()))];
+                    }
+                    if connector == current && current != "no provider" {
+                        self.modal = Some(Modal::Secret {
+                            name: Some(name.to_owned()),
+                            input: String::new(),
+                        });
+                        return Vec::new();
+                    }
+                    self.items.push(Item::Error(format!(
+                        "Unknown provider '{connector}'. Run /connect to choose a provider or configure a custom endpoint."
+                    )));
                     return Vec::new();
                 }
-                self.modal = Some(Modal::Secret {
-                    name: arg.map(str::to_owned),
-                    input: String::new(),
+                let mut names: Vec<String> = crate::config::PRESETS
+                    .iter()
+                    .map(|preset| preset.name.to_owned())
+                    .collect();
+                if current != "no provider" && !names.iter().any(|name| name == current) {
+                    names.push(current.to_owned());
+                }
+                self.pending_connect = Some(String::new());
+                self.modal = Some(Modal::Picker {
+                    kind: PickKind::Provider,
+                    items: names,
+                    filter: String::new(),
+                    selected: 0,
+                    loading: false,
                 });
+                self.focus_current();
                 Vec::new()
             }
             "connections" => vec![Action::Send(Cmd::Connections)],
@@ -1657,11 +2173,20 @@ impl App {
                 self.expanded_tool = None;
                 self.total_in = 0;
                 self.total_out = 0;
+                self.usage = Default::default();
+                self.last_request_usage = None;
                 self.context_used = 0;
+                self.context_estimated = false;
                 self.items.push(Item::Note(
                     "New conversation. Earlier messages are forgotten.".into(),
                 ));
                 vec![Action::Send(Cmd::ClearHistory)]
+            }
+            "compact" => {
+                if busy {
+                    return busy_block(&mut self.items);
+                }
+                vec![Action::Send(Cmd::Compact)]
             }
             "resume" | "continue" => {
                 if busy {
@@ -1684,6 +2209,33 @@ impl App {
                 Vec::new()
             }
             "statusline" => self.statusline_command(arg),
+            "usage" => vec![Action::Send(Cmd::Usage)],
+            "diff" => vec![Action::Send(Cmd::Diff)],
+            "fork" => vec![Action::Send(Cmd::Fork(arg.unwrap_or("").to_string()))],
+            "export" => {
+                let path = rest
+                    .strip_prefix("export")
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty());
+                match path {
+                    Some(path) => vec![Action::Send(Cmd::Export(path.to_string()))],
+                    None => {
+                        self.items.push(Item::Info("usage: /export PATH".into()));
+                        Vec::new()
+                    }
+                }
+            }
+            "tasks" => {
+                if busy {
+                    return busy_block(&mut self.items);
+                }
+                let full_arg = rest
+                    .strip_prefix("tasks")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                vec![Action::Send(Cmd::Tasks(full_arg))]
+            }
             "stop" => match arg {
                 Some(id) => vec![Action::StopProcess(id.to_string())],
                 None => {
@@ -1743,12 +2295,7 @@ impl App {
                 vec![Action::Send(Cmd::ListModels)]
             }
             ("provider", None) => {
-                let names = crate::config::PRESETS
-                    .iter()
-                    .map(|p| p.name.to_string())
-                    .collect();
-                self.modal = Some(picker(PickKind::Provider, names, false));
-                Vec::new()
+                vec![Action::Send(Cmd::SwitchProvider)]
             }
             _ => {
                 if self.provider == "no provider" {
@@ -1777,10 +2324,10 @@ pub fn command_about(name: &str) -> &'static str {
         "/plan" => "read-only planning",
         "/build" => "edit files and run commands, with approval",
         "/model" => "pick or set the model",
-        "/provider" => "switch provider",
+        "/provider" => "switch connected provider",
         "/effort" => "reasoning effort for this model",
-        "/connect" => "store an API key",
-        "/connections" => "list accounts and keys",
+        "/connect" => "choose provider and add its API key",
+        "/connections" => "list accounts and key sources",
         "/init" => "create .devcode.json for this project",
         "/rollback" => "undo the latest run (or step N and later)",
         "/thinking" => "show or hide model thinking",
@@ -1788,7 +2335,13 @@ pub fn command_about(name: &str) -> &'static str {
         "/stop" => "stop a background process",
         "/status" => "model, context, tokens, branch and folder",
         "/statusline" => "choose what the status line shows",
+        "/usage" => "token breakdown, overhead, pricing and budget",
+        "/diff" => "view the current workspace diff",
+        "/fork" => "branch this session or a saved conversation",
+        "/export" => "write a redacted conversation export",
+        "/tasks" => "view or update structured tasks",
         "/clear" => "start a new conversation",
+        "/compact" => "compact conversation history now",
         "/resume" => "continue a saved conversation",
         "/help" => "keys and commands",
         "/exit" => "quit",
@@ -1796,9 +2349,26 @@ pub fn command_about(name: &str) -> &'static str {
     }
 }
 
+/// Slash commands that open a modal or flip mode silently rather than logging a command block.
+fn is_transient_slash(rest: &str) -> bool {
+    let mut words = rest.split_whitespace();
+    let name = words.next().unwrap_or("");
+    let has_arg = words.next().is_some();
+    match name {
+        "ask" | "plan" | "build" | "help" | "?" | "rollback" => true,
+        "model" | "provider" | "effort" | "connect" | "statusline" | "resume" | "continue" => {
+            !has_arg
+        }
+        _ => false,
+    }
+}
+
 /// Commands that read an argument; completing them leaves room to type it.
 fn takes_argument(name: &str) -> bool {
-    matches!(name, "/stop" | "/rollback" | "/init" | "/statusline")
+    matches!(
+        name,
+        "/stop" | "/rollback" | "/init" | "/statusline" | "/tasks" | "/fork" | "/export"
+    )
 }
 
 pub fn slash_command_items() -> &'static [&'static str] {
@@ -1818,16 +2388,23 @@ pub fn slash_command_items() -> &'static [&'static str] {
         "/stop",
         "/status",
         "/statusline",
+        "/tasks",
         "/clear",
+        "/compact",
         "/resume",
         "/help",
         "/exit",
+        "/usage",
+        "/diff",
+        "/fork",
+        "/export",
     ]
 }
 
 /// Status line items (name, what it shows), in their default order. When the row is too
 /// narrow the last ones are dropped first.
 pub const STATUSLINE_ITEMS: &[(&str, &str)] = &[
+    ("model", "active model name"),
     ("processes", "background processes"),
     ("context", "context left"),
     ("tokens", "session tokens in / out"),
@@ -1924,7 +2501,8 @@ pub fn init_template(provider: &str, test_command: Option<&str>) -> Option<Strin
             "connector": connector,
             "api_key_env": preset.api_key_env,
             "model": model,
-            "context_window": 32000
+            // 0: resolve the window from provider metadata / the built-in catalog.
+            "context_window": 0
         }
     });
     if let Some(cmd) = test_command {
@@ -2105,7 +2683,14 @@ mod tests {
     fn secret_modal_sends_connect_and_keeps_key_out_of_transcript() {
         let mut a = app();
         type_str(&mut a, "/connect gemini");
-        a.on_key(key(KeyCode::Enter));
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::SetProvider(p))] if p == "gemini"));
+        assert!(a.modal.is_none());
+        a.on_event(Ev::Provider(
+            "gemini · gemini-3-flash-preview".into(),
+            Some(1_000_000),
+            Some("builtin"),
+        ));
         assert!(matches!(a.modal, Some(Modal::Secret { .. })));
         a.on_paste("sk-secret-123");
         let actions = a.on_key(key(KeyCode::Enter));
@@ -2115,6 +2700,50 @@ mod tests {
         let dump = format!("{:?}", a.items);
         assert!(!dump.contains("sk-secret-123"));
         assert!(!format!("{:?}", a.history).contains("sk-secret-123"));
+    }
+
+    #[test]
+    fn connect_without_argument_opens_provider_picker_and_connects_selected_provider() {
+        let mut a = app();
+        type_str(&mut a, "/connect");
+        a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Picker {
+                kind: PickKind::Provider,
+                ..
+            })
+        ));
+        a.on_key(key(KeyCode::Down));
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::SetProvider(p))] if p == "gemini"));
+        a.on_event(Ev::Provider(
+            "gemini · gemini-3-flash-preview".into(),
+            Some(1_000_000),
+            Some("builtin"),
+        ));
+        assert!(matches!(a.modal, Some(Modal::Secret { name: Some(n), .. }) if n == "gemini"));
+    }
+
+    #[test]
+    fn provider_opens_one_step_switcher_for_saved_providers() {
+        let mut a = app();
+        type_str(&mut a, "/provider");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::SwitchProvider)]));
+        a.on_event(Ev::Connections(vec![
+            "● nim  stored · active".into(),
+            "○ openai  stored".into(),
+            "○ anthropic  missing".into(),
+        ]));
+        let Some(Modal::Picker { kind, items, .. }) = &a.modal else {
+            panic!("expected connection picker");
+        };
+        assert_eq!(*kind, PickKind::Connection);
+        assert_eq!(items, &["nim  · stored", "openai  · stored"]);
+        a.on_key(key(KeyCode::Down));
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::SetProvider(p))] if p == "openai"));
     }
 
     #[test]
@@ -2251,7 +2880,11 @@ mod tests {
             steps: 3,
             total_input_tokens: 10,
             total_output_tokens: 4,
+            usage: Default::default(),
+            last_request_usage: None,
+            compactions: 0,
             messages: Vec::new(),
+            full_messages: None,
             summary: Some(crate::discipline::TaskSummary {
                 steps: 3,
                 tokens_in: 10,
@@ -2261,6 +2894,7 @@ mod tests {
             }),
             verification: Some("Verification Summary: ok\n".into()),
             no_progress: None,
+            fallback_models: Vec::new(),
         })));
         assert_eq!((a.total_in, a.total_out), (10, 4));
         assert!(a
@@ -2338,25 +2972,36 @@ mod tests {
         let actions = a.on_key(key(KeyCode::Enter));
         assert!(matches!(&actions[..], [Action::Send(Cmd::Resume(id))] if id == "id-old"));
 
-        a.on_event(Ev::Resumed(vec![
-            Message::user("old work"),
-            Message::assistant(
-                "reading",
-                vec![ToolCall {
-                    id: "1".into(),
-                    thought_signature: None,
-                    name: "read_file".into(),
-                    arguments: r#"{"path":"a.rs"}"#.into(),
-                }],
-            ),
-            Message::tool("fn main() {}", "1"),
-            Message::assistant("done", Vec::new()),
-        ]));
+        a.on_event(Ev::Resumed(
+            vec![
+                Message::user("old work"),
+                Message::assistant(
+                    "reading",
+                    vec![ToolCall {
+                        id: "1".into(),
+                        thought_signature: None,
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"a.rs"}"#.into(),
+                    }],
+                ),
+                Message::tool("fn main() {}", "1"),
+                Message::assistant("done", Vec::new()),
+            ],
+            vec![crate::conversation::SavedToolResult {
+                name: "read_file".into(),
+                ok: true,
+                preview: "fn main() {}".into(),
+                diff: Some("+fn main() {}".into()),
+            }],
+        ));
         assert!(matches!(a.items.first(), Some(Item::Welcome)));
         assert!(a
             .items
             .iter()
             .any(|i| matches!(i, Item::User(t) if t == "old work")));
+        assert!(a.items.iter().any(
+            |i| matches!(i, Item::ToolResult { diff: Some(diff), .. } if diff == "+fn main() {}")
+        ));
         assert!(a
             .items
             .iter()
@@ -2375,6 +3020,27 @@ mod tests {
         a.on_event(Ev::Conversations(Vec::new()));
         assert!(a.modal.is_none());
         assert!(matches!(a.items.last(), Some(Item::Info(t)) if t.contains("no saved")));
+    }
+
+    #[test]
+    fn resume_picker_retains_corrupt_conversation_diagnostics() {
+        let mut a = app();
+        a.modal = Some(Modal::Picker {
+            kind: PickKind::Conversation,
+            items: Vec::new(),
+            filter: String::new(),
+            selected: 0,
+            loading: true,
+        });
+        a.on_event(Ev::ConversationDiagnostics(vec![(
+            std::path::PathBuf::from("bad.json"),
+            "bad.json: parse error".into(),
+        )]));
+        assert_eq!(a.conversation_diagnostics, ["bad.json: parse error"]);
+        assert!(a
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Info(text) if text.contains("parse error"))));
     }
 
     #[test]
@@ -2454,6 +3120,7 @@ mod tests {
         a.on_event(Ev::Provider(
             "gemini · gemini-3-flash-preview".into(),
             Some(1_000_000),
+            Some("built-in catalog"),
         ));
         assert!(a.models.is_empty(), "provider switch clears catalog");
         a.on_event(Ev::Models(Ok(vec![
@@ -2462,6 +3129,24 @@ mod tests {
         ])));
         assert_eq!(a.models.len(), 2);
         assert!(a.modal.is_none());
+    }
+
+    #[test]
+    fn model_picker_hides_non_chat_catalog_rows() {
+        let mut a = app();
+        a.on_event(Ev::Models(Ok(vec![
+            "gemini-3-flash-preview".into(),
+            "nvidia/embed-qa-4".into(),
+            "nvidia/rerank-qa-mistral-4b".into(),
+            "nvidia/nemotron-3.5-super-vl-120b-a12b".into(),
+        ])));
+        assert_eq!(
+            a.models,
+            [
+                "gemini-3-flash-preview",
+                "nvidia/nemotron-3.5-super-vl-120b-a12b"
+            ]
+        );
     }
 
     #[test]
@@ -2512,7 +3197,14 @@ mod tests {
             [Action::Send(Cmd::SetEffort(None))]
         ));
         type_str(&mut a, "/provider");
-        a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &a.on_key(key(KeyCode::Enter))[..],
+            [Action::Send(Cmd::SwitchProvider)]
+        ));
+        a.on_event(Ev::Connections(vec![
+            "● nim  stored · active".into(),
+            "○ gemini  stored".into(),
+        ]));
         a.on_key(key(KeyCode::Down));
         assert!(
             matches!(&a.on_key(key(KeyCode::Enter))[..], [Action::Send(Cmd::SetProvider(p))] if p == "gemini")
@@ -2676,10 +3368,15 @@ mod tests {
             steps: 1,
             total_input_tokens: 1,
             total_output_tokens: 1,
+            usage: Default::default(),
+            last_request_usage: None,
+            compactions: 0,
             messages: Vec::new(),
+            full_messages: None,
             summary: None,
             verification: None,
             no_progress: None,
+            fallback_models: Vec::new(),
         })));
         assert_eq!(assistant_bubble_texts(&a.items), vec!["done text"]);
     }
@@ -2743,12 +3440,34 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_t_cycles_through_historical_tool_cards() {
+        let mut a = app();
+        for name in ["old", "new"] {
+            a.items.push(Item::Tool {
+                name: name.into(),
+                summary: String::new(),
+            });
+        }
+        a.on_key(ctrl_key(KeyCode::Char('t')));
+        assert_eq!(a.expanded_tool, Some(a.items.len() - 1));
+        a.on_key(ctrl_key(KeyCode::Char('t')));
+        assert_eq!(a.expanded_tool, Some(a.items.len() - 2));
+        a.on_key(ctrl_key(KeyCode::Char('t')));
+        assert_eq!(a.expanded_tool, None);
+    }
+
+    #[test]
     fn init_template_is_valid_config() {
         let json = init_template("gemini", Some("cargo test")).unwrap();
         let parsed = crate::parse_config(&json).expect("template must parse");
         assert_eq!(
-            parsed.provider.unwrap().connector.as_deref(),
+            parsed.provider.as_ref().unwrap().connector.as_deref(),
             Some("gemini")
+        );
+        assert_eq!(
+            parsed.provider.unwrap().context_window,
+            0,
+            "a new config defers the window to the model catalog"
         );
         assert!(init_template("nope", None).is_none());
     }
@@ -2974,10 +3693,15 @@ mod tests {
             steps: 0,
             total_input_tokens: 0,
             total_output_tokens: 0,
+            usage: Default::default(),
+            last_request_usage: None,
+            compactions: 0,
             messages: Vec::new(),
+            full_messages: None,
             summary: None,
             verification: None,
             no_progress: None,
+            fallback_models: Vec::new(),
         })));
         assert!(!a.is_working());
         assert!(a
@@ -3142,6 +3866,29 @@ mod tests {
     }
 
     #[test]
+    fn edit_approval_can_allow_current_file_with_f() {
+        let mut a = app();
+        a.on_event(Ev::PromptText(
+            "Approve edit to 'src/lib.rs'? [y]es / [a]lways / [n]o: ".into(),
+        ));
+        a.on_event(Ev::NeedInput);
+        assert!(
+            matches!(&a.on_key(key(KeyCode::Char('f')))[..], [Action::Answer(s)] if s == "file\n")
+        );
+    }
+
+    #[test]
+    fn diff_event_opens_scrollable_modal_and_escape_closes_it() {
+        let mut a = app();
+        a.on_event(Ev::Diff(Ok("+change".into())));
+        assert!(matches!(a.modal, Some(Modal::Diff { scroll: 0, .. })));
+        a.on_key(key(KeyCode::Down));
+        assert!(matches!(a.modal, Some(Modal::Diff { scroll: 1, .. })));
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.modal.is_none());
+    }
+
+    #[test]
     fn approval_note_between_call_and_result_keeps_result_on_its_card() {
         let mut a = app();
         a.items.clear();
@@ -3158,6 +3905,33 @@ mod tests {
         }));
         assert!(matches!(a.items[1], Item::ToolResult { .. }));
         assert!(matches!(a.items[2], Item::Info(_)));
+    }
+
+    #[test]
+    fn parallel_tool_results_pair_with_matching_calls_in_order() {
+        let mut a = app();
+        a.items.clear();
+        for pattern in ["*", "**/README*", "**/*.md"] {
+            a.on_event(Ev::Progress(ProgressEvent::ToolCall {
+                name: "glob".into(),
+                summary: pattern.into(),
+            }));
+        }
+        for file in ["a.rs", "README.md", "README.md"] {
+            a.on_event(Ev::Progress(ProgressEvent::ToolResult {
+                name: "glob".into(),
+                ok: true,
+                preview: file.into(),
+                diff: None,
+            }));
+        }
+        assert_eq!(a.items.len(), 6);
+        assert!(matches!(a.items[0], Item::Tool { .. }));
+        assert!(matches!(a.items[1], Item::ToolResult { .. }));
+        assert!(matches!(a.items[2], Item::Tool { .. }));
+        assert!(matches!(a.items[3], Item::ToolResult { .. }));
+        assert!(matches!(a.items[4], Item::Tool { .. }));
+        assert!(matches!(a.items[5], Item::ToolResult { .. }));
     }
 
     #[test]
@@ -3277,18 +4051,81 @@ mod tests {
         type_str(&mut a, "/statusline nope");
         assert!(a.on_key(key(KeyCode::Enter)).is_empty());
         assert!(matches!(a.items.last(), Some(Item::Error(e)) if e.contains("unknown item")));
+
+        // Bare `/statusline` opens interactive toggle modal; Space/Enter toggle live without closing.
+        type_str(&mut a, "/statusline");
+        assert!(a.on_key(key(KeyCode::Enter)).is_empty());
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Picker {
+                kind: PickKind::Statusline,
+                ..
+            })
+        ));
+        let actions = a.on_key(key(KeyCode::Char(' ')));
+        assert!(matches!(
+            &actions[..],
+            [Action::Send(Cmd::SaveStatusline(items))] if !items.contains(&"model".to_string())
+        ));
+        assert!(a.modal.is_some(), "modal stays open for multi-toggle");
+        a.on_key(key(KeyCode::Esc));
+        assert!(a.modal.is_none());
+
+        // Presets and Ctrl-B collapse.
+        type_str(&mut a, "/statusline minimal");
+        a.on_key(key(KeyCode::Enter));
+        assert_eq!(a.statusline, vec!["context".to_string()]);
+        a.on_key(KeyEvent::new_with_kind(
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        ));
+        assert!(!a.show_statusline_details);
+        a.on_key(KeyEvent::new_with_kind(
+            KeyCode::Char('b'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        ));
+        assert!(a.show_statusline_details);
+    }
+
+    #[test]
+    fn modal_slash_commands_do_not_leave_orphans_on_cancel() {
+        let mut a = app();
+        a.items.clear();
+        for cmd in [
+            "/provider",
+            "/connect",
+            "/model",
+            "/statusline",
+            "/help",
+            "/build",
+        ] {
+            type_str(&mut a, cmd);
+            a.on_key(key(KeyCode::Enter));
+            if a.modal.is_some() {
+                a.on_key(key(KeyCode::Esc));
+            }
+        }
+        assert!(
+            a.items.is_empty(),
+            "cancelled modal/mode slash commands should not clutter transcript: {:?}",
+            a.items
+        );
     }
 
     #[test]
     fn status_command_lists_session_details() {
         let mut a = app();
         a.context_window = Some(128_000);
+        a.context_source = Some("default fallback");
         type_str(&mut a, "/status");
         a.on_key(key(KeyCode::Enter));
         let text = format!("{:?}", a.items);
         for part in [
             "model",
             "context     128.0k window",
+            "default fallback",
             "tokens",
             "branch",
             "folder",
@@ -3310,5 +4147,177 @@ mod tests {
         a.on_key(key(KeyCode::Enter));
         a.on_event(Ev::Models(Ok(vec!["a/one".into(), "b/two".into()])));
         assert!(matches!(a.modal, Some(Modal::Picker { selected: 1, .. })));
+    }
+
+    #[test]
+    fn context_window_refresh_and_estimate_update_status() {
+        let mut a = app();
+        a.models = vec!["m1".into()];
+        a.on_event(Ev::ContextWindow(Some(200_000), Some("provider catalog")));
+        assert_eq!(a.context_window, Some(200_000));
+        assert_eq!(a.context_source, Some("provider catalog"));
+        assert_eq!(a.models, ["m1"], "catalog refresh must not clear models");
+
+        a.on_event(Ev::Progress(ProgressEvent::Usage {
+            input: 0,
+            output: 0,
+        }));
+        a.on_event(Ev::Progress(ProgressEvent::ContextEstimate {
+            tokens: 20_000,
+        }));
+        assert_eq!(a.context_left(), Some(90));
+
+        type_str(&mut a, "/status");
+        a.on_key(key(KeyCode::Enter));
+        let text = format!("{:?}", a.items);
+        assert!(
+            text.contains("~20.0k of 200.0k used (90% left, est.)"),
+            "{text}"
+        );
+        assert!(text.contains("provider catalog"), "{text}");
+    }
+
+    #[test]
+    fn compact_slash_command_dispatches_and_reports() {
+        let mut a = app();
+        a.context_window = Some(100_000);
+        type_str(&mut a, "/compact");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::Compact)]));
+        a.on_event(Ev::Compacted {
+            summary: "Compacted conversation: 8 -> 2 messages".into(),
+            estimated_tokens: 1_500,
+        });
+        assert_eq!(a.context_used, 1_500);
+        assert!(a.context_estimated);
+        assert!(a
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Info(t) if t.contains("8 -> 2 messages"))));
+    }
+
+    #[test]
+    fn diff_slash_command_dispatches_to_worker() {
+        let mut a = app();
+        type_str(&mut a, "/diff");
+        assert!(matches!(
+            &a.on_key(key(KeyCode::Enter))[..],
+            [Action::Send(Cmd::Diff)]
+        ));
+    }
+
+    #[test]
+    fn ctrl_r_searches_saved_prompts_and_inserts_selection() {
+        let mut a = app();
+        assert!(matches!(
+            &a.on_key(ctrl_key(KeyCode::Char('r')))[..],
+            [Action::Send(Cmd::PromptHistory)]
+        ));
+        a.on_event(Ev::PromptHistory(vec![
+            "fix parser edge case".into(),
+            "write docs".into(),
+        ]));
+        type_str(&mut a, "parser");
+        a.on_key(key(KeyCode::Enter));
+        assert_eq!(a.input, "fix parser edge case");
+        assert!(a.modal.is_none());
+    }
+
+    #[test]
+    fn at_opens_fuzzy_file_picker_and_inserts_at_cursor() {
+        let mut a = app();
+        a.input = "inspect ".into();
+        a.cursor = a.input.chars().count();
+        assert!(matches!(
+            &a.on_key(key(KeyCode::Char('@')))[..],
+            [Action::Send(Cmd::FileMentions)]
+        ));
+        a.on_event(Ev::FileMentions(vec![
+            "src/main.rs".into(),
+            "docs/guide.md".into(),
+        ]));
+        type_str(&mut a, "main");
+        a.on_key(key(KeyCode::Enter));
+        assert_eq!(a.input, "inspect @src/main.rs");
+    }
+
+    #[test]
+    fn export_and_fork_commands_dispatch_the_backend_requests() {
+        let mut a = app();
+        type_str(&mut a, "/export /tmp/a transcript.json");
+        assert!(matches!(
+            &a.on_key(key(KeyCode::Enter))[..],
+            [Action::Send(Cmd::Export(path))] if path == "/tmp/a transcript.json"
+        ));
+        type_str(&mut a, "/fork saved-id");
+        assert!(matches!(
+            &a.on_key(key(KeyCode::Enter))[..],
+            [Action::Send(Cmd::Fork(id))] if id == "saved-id"
+        ));
+    }
+
+    #[test]
+    fn tasks_slash_command_dispatches() {
+        let mut a = app();
+        type_str(&mut a, "/tasks add fix bug");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &actions[..],
+            [Action::Send(Cmd::Tasks(Some(arg)))] if arg == "add fix bug"
+        ));
+    }
+
+    #[test]
+    fn usage_command_dispatches_and_budget_exceeded_reports() {
+        use crate::agent::{LoopResult, RequestUsage, Usage, UsageTotals};
+        let mut a = app();
+        type_str(&mut a, "/usage");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::Usage)]));
+
+        let mut totals = UsageTotals::default();
+        let req = RequestUsage {
+            model: None,
+            first_output_ms: None,
+            stream_callback_us: None,
+            usage: Usage {
+                input_tokens: 1_000,
+                output_tokens: 200,
+                cached_input_tokens: Some(400),
+                cache_write_tokens: None,
+                reasoning_tokens: Some(50),
+                reported: true,
+            },
+            estimated_input_tokens: 950,
+            estimated_output_tokens: 180,
+            overhead: Default::default(),
+            cost_pico_usd: Some(2_500_000_000),
+            provider_reported: true,
+        };
+        totals.record_request(&req);
+        a.on_event(Ev::Progress(ProgressEvent::UsageDetail(Box::new(
+            req.clone(),
+        ))));
+        assert_eq!(a.last_request_usage.as_ref(), Some(&req));
+
+        a.on_event(Ev::Done(Box::new(LoopResult {
+            exit_reason: ExitReason::BudgetExceeded,
+            steps: 1,
+            total_input_tokens: 1_000,
+            total_output_tokens: 200,
+            usage: totals,
+            last_request_usage: Some(req),
+            compactions: 0,
+            messages: Vec::new(),
+            full_messages: None,
+            summary: None,
+            verification: None,
+            no_progress: None,
+            fallback_models: Vec::new(),
+        })));
+        assert!(a
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Error(e) if e.contains("budget exceeded"))));
     }
 }

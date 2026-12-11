@@ -69,6 +69,42 @@ fn resume_of_an_unknown_id_fails_cleanly() {
 }
 
 #[test]
+fn manual_compact_preserves_full_history_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(
+        dir.path(),
+        vec![
+            reply("first reply"),
+            reply("second reply"),
+            reply("third reply"),
+        ],
+    );
+    s.prompt("Constraint: never modify Cargo.toml").unwrap();
+    s.prompt("second question").unwrap();
+    s.prompt("third question").unwrap();
+    assert_eq!(s.full_history().len(), 6);
+
+    let report = s.compact().unwrap();
+    assert!(report.compacted);
+    assert_eq!(report.before_messages, 6);
+    assert!(report.after_messages < report.before_messages);
+    let archive = report.archive_path.expect("archive path returned");
+    assert!(archive.exists());
+    // Full original history remains recoverable even after compaction and resume.
+    assert_eq!(s.full_history().len(), 6);
+    let list = devcode::conversation::list(dir.path());
+    assert_eq!(list.len(), 1, "archive must not appear as extra session");
+
+    let mut resumed = session(dir.path(), Vec::new());
+    resumed.resume(&list[0].id).unwrap();
+    assert_eq!(resumed.full_history().len(), 6);
+    assert!(resumed
+        .full_history()
+        .iter()
+        .any(|m| m.content == "first reply"));
+}
+
+#[test]
 fn cli_continue_and_resume_flags() {
     let c = Cli::try_parse_from(["devcode", "-c"]).unwrap();
     assert!(c.continue_last);

@@ -6,7 +6,7 @@ pub mod mutate;
 pub mod read;
 pub use mutate::{new_session_id, registry, registry_with_context, MutationContext};
 
-pub use cap::{truncate_output, TOOL_OUTPUT_CAP};
+pub use cap::{bound_tool_output_with_ref, truncate_output, ReadToolOutputTool, TOOL_OUTPUT_CAP};
 pub use glob::{glob_paths, GlobTool};
 pub use grep::{grep_search, GrepTool};
 pub use read::{read_file, ReadFileTool};

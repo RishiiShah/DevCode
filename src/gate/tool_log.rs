@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum ToolKind {
     FileEdit,
     CommandFileChange,
+    GeneratedArtifact,
     RunCommand,
     DependencyJustification,
     OutsideScope,
@@ -50,6 +51,17 @@ impl ToolLog {
         self.entries.push(ToolLogEntry {
             order,
             kind: ToolKind::CommandFileChange,
+            detail: path.to_string(),
+            exit_code: None,
+            timestamp,
+        });
+    }
+
+    pub fn record_generated_artifact(&mut self, path: &str, timestamp: u64) {
+        let order = self.entries.len() + 1;
+        self.entries.push(ToolLogEntry {
+            order,
+            kind: ToolKind::GeneratedArtifact,
             detail: path.to_string(),
             exit_code: None,
             timestamp,

@@ -74,6 +74,7 @@ fn response(calls: Vec<ToolCall>) -> Result<Response, devcode::agent::ModelError
         usage: Usage {
             input_tokens: 7,
             output_tokens: 3,
+            ..Default::default()
         },
     })
 }

@@ -1,4 +1,5 @@
 use crate::approval::diff::format_diff;
+use std::collections::HashSet;
 use std::io::{BufRead, IsTerminal, Write};
 
 /// Manages interactive and automated approvals for file edits and destructive commands.
@@ -8,6 +9,7 @@ pub struct ApprovalPrompt<R, W> {
     pub is_tty: bool,
     pub auto_approve_edits: bool,
     pub always_approved: bool,
+    pub approved_files: HashSet<String>,
 }
 
 impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
@@ -18,6 +20,7 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
             is_tty,
             auto_approve_edits,
             always_approved: false,
+            approved_files: HashSet::new(),
         }
     }
 
@@ -29,7 +32,7 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
         old_content: &str,
         new_content: &str,
     ) -> Result<bool, std::io::Error> {
-        if self.always_approved || self.auto_approve_edits {
+        if self.always_approved || self.auto_approve_edits || self.approved_files.contains(path) {
             return Ok(true);
         }
 
@@ -45,7 +48,7 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
         write!(self.writer, "{}", diff)?;
         write!(
             self.writer,
-            "Approve edit to '{}'? [y]es / [a]lways / [n]o: ",
+            "Approve edit to '{}'? [y]es / [f]ile (this session) / [a]lways (this session) / [n]o: ",
             path
         )?;
         self.writer.flush()?;
@@ -58,6 +61,10 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
         let trimmed = input.trim().to_lowercase();
         match trimmed.as_str() {
             "y" | "yes" | "once" | "o" => Ok(true),
+            "f" | "file" | "always-file" => {
+                self.approved_files.insert(path.to_owned());
+                Ok(true)
+            }
             "a" | "always" => {
                 self.always_approved = true;
                 Ok(true)

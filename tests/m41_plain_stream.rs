@@ -1,0 +1,154 @@
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Scenario {
+    Direct,
+    Repl,
+    Cancel,
+    Disabled,
+}
+
+#[test]
+fn direct_plain_cli_flushes_text_before_response_finishes_once() {
+    plain_scenario(Scenario::Direct);
+}
+#[test]
+fn plain_repl_streams_each_turn_without_duplicate_text() {
+    plain_scenario(Scenario::Repl);
+}
+#[test]
+fn sigint_cancels_stalled_plain_stream_and_returns_130() {
+    plain_scenario(Scenario::Cancel);
+}
+#[test]
+fn plain_stream_opt_out_keeps_nonstreaming_behavior() {
+    plain_scenario(Scenario::Disabled);
+}
+
+fn plain_scenario(scenario: Scenario) {
+    let root = tempfile::tempdir().unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::fs::write(root.path().join(".devcode.json"), json!({
+        "provider":{"kind":"openai_compat","base_url":base,"api_key_env":"","model":"test","context_window":16384}
+    }).to_string()).unwrap();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let size: usize = String::from_utf8_lossy(&head)
+            .lines()
+            .find_map(|line| {
+                let (key, val) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| val.trim().parse().unwrap())
+            })
+            .unwrap();
+        let mut bytes = vec![0; size];
+        stream.read_exact(&mut bytes).unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        let streaming = request["stream"] == true;
+        if streaming {
+            let first = format!(
+                "data: {}\n\n",
+                json!({"choices":[{"delta":{"content":"hello\n"}}]})
+            );
+            let rest = format!(
+                "data: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"delta":{"content":"world"},"finish_reason":"stop"}]})
+            );
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}", first.len()+rest.len()).unwrap();
+            stream.flush().unwrap();
+            let _ = finish_rx.recv_timeout(Duration::from_secs(3));
+            let _ = stream.write_all(rest.as_bytes());
+        } else {
+            let body = json!({"choices":[{"message":{"content":"hello\nworld"}}]}).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+        streaming
+    });
+    let mut command = Command::new(env!("CARGO_BIN_EXE_devcode"));
+    command
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .env_remove("DEVCODE_STREAM")
+        .args(["--plain", "--profile", "ask"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if scenario != Scenario::Repl {
+        command.arg("hello");
+    }
+    if scenario == Scenario::Disabled {
+        command.env("DEVCODE_STREAM", "0");
+    }
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    if scenario == Scenario::Repl {
+        stdin.write_all(b"hello\n/exit\n").unwrap();
+    }
+    drop(stdin);
+    let stdout = child.stdout.take().unwrap();
+    let (first_tx, first_rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        first_tx.send(first.clone()).unwrap();
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        format!("{first}{rest}")
+    });
+    let early = first_rx.recv_timeout(Duration::from_secs(2));
+    if scenario == Scenario::Cancel && early.is_ok() {
+        assert!(Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success());
+        let end = std::time::Instant::now() + Duration::from_secs(2);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if child.try_wait().unwrap().is_none() {
+            child.kill().unwrap();
+        }
+    }
+    let _ = finish_tx.send(());
+    if early.is_err() {
+        child.kill().unwrap();
+    }
+    let status = child.wait().unwrap();
+    let streamed = server.join().unwrap();
+    let output = reader.join().unwrap();
+    if scenario == Scenario::Cancel {
+        assert_eq!(status.code(), Some(130));
+        assert!(!output.contains("world"), "{output}");
+        return;
+    }
+    assert!(status.success());
+    assert_eq!(
+        streamed,
+        scenario != Scenario::Disabled,
+        "wrong stream mode"
+    );
+    assert_eq!(early.unwrap(), "hello\n");
+    assert_eq!(output.matches("hello").count(), 1, "{output}");
+    assert_eq!(output.matches("world").count(), 1, "{output}");
+}

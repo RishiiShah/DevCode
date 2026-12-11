@@ -19,6 +19,7 @@ fn response(calls: Vec<ToolCall>) -> Result<Response, ModelError> {
         usage: Usage {
             input_tokens: 2,
             output_tokens: 1,
+            ..Default::default()
         },
     })
 }

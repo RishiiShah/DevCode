@@ -17,6 +17,8 @@ fn config(url: String) -> ProviderConfig {
         context_window: 100_000,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     }
 }
 

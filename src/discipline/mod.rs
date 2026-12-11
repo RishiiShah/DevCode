@@ -2,11 +2,17 @@ pub mod compaction;
 pub mod dependency;
 pub mod scope;
 pub mod summary;
+pub mod tasks;
 
-pub use compaction::{compact_messages, should_compact, CompactionContext};
+pub use compaction::{
+    compact_messages, compact_messages_bounded, compact_messages_bounded_with_tasks,
+    compact_messages_with_ref, compaction_due, estimate_message_tokens, estimate_request_tokens,
+    estimate_tokens, output_reserve, output_reserve_for, should_compact, CompactionContext,
+};
 pub use dependency::{has_dependency_addition, is_dependency_manifest, prompt_dependency_addition};
 pub use scope::{DeclareScopeTool, ScopeContract, ScopeState};
 pub use summary::TaskSummary;
+pub use tasks::{TaskItem, TaskList, TaskStatus, TaskTracker, UpdateTasksTool};
 
 use crate::approval::prompt::ApprovalPrompt;
 use crate::approval::runner::ExecutionError;

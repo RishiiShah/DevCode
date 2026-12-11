@@ -1,9 +1,11 @@
 pub mod blob;
+pub mod gc;
 pub mod record;
 pub mod rollback;
 pub mod snapshot;
 
 pub use blob::{read_blob, store_blob};
+pub use gc::{gc, GcReport, RETENTION_SECS};
 pub use record::{record_path, FileType, PathRecord, StepManifest};
 pub use rollback::{recover_snapshot, rollback, rollback_latest, RollbackReport};
 pub use snapshot::{

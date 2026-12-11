@@ -2,7 +2,8 @@ use crate::agent::{CancelToken, Tool, ToolRegistry};
 use crate::approval::runner::execute_guarded_command_cancellable;
 use crate::approval::ApprovalPrompt;
 use crate::discipline::{
-    apply_disciplined_file_edit, DeclareScopeTool, ScopeContract, TaskSummary,
+    apply_disciplined_file_edit, DeclareScopeTool, ScopeContract, TaskSummary, TaskTracker,
+    UpdateTasksTool,
 };
 use crate::gate::tool_log::ToolLog;
 use crate::guard::check_write_path;
@@ -20,6 +21,7 @@ pub struct MutationContext {
     pub(crate) log: ToolLog,
     pub(crate) processes: super::managed::ManagedProcesses,
     scope: ScopeContract,
+    pub(crate) tasks: TaskTracker,
     pub(crate) approval_wait: Arc<Mutex<Duration>>,
     pub(crate) cancel: CancelToken,
     /// Unified diff of the last applied edit, for display only; the model sees "Updated …".
@@ -46,11 +48,13 @@ impl MutationContext {
                 is_tty: prompt.is_tty,
                 auto_approve_edits: prompt.auto_approve_edits,
                 always_approved: prompt.always_approved,
+                approved_files: prompt.approved_files,
             },
             log: ToolLog::new(),
             processes: Default::default(),
             last_diff: None,
             scope: ScopeContract::new(),
+            tasks: TaskTracker::new(),
             approval_wait,
             cancel: CancelToken::new(),
         }
@@ -81,12 +85,15 @@ pub fn registry(root: PathBuf, auto_approve_edits: bool) -> ToolRegistry {
 pub fn registry_with_context(context: MutationContext) -> ToolRegistry {
     let root = context.root.clone();
     let scope = context.scope.clone();
+    let tasks = context.tasks.clone();
     let cancel = context.cancel.clone();
     let shared = Arc::new(Mutex::new(context));
     let mut tools = ToolRegistry::new();
     tools.context = Some(Arc::clone(&shared));
     tools.register(DeclareScopeTool::new(scope));
+    tools.register(UpdateTasksTool::new(tasks));
     tools.register(super::ReadFileTool { root: root.clone() });
+    tools.register(super::ReadToolOutputTool { root: root.clone() });
     tools.register(super::GlobTool { root: root.clone() });
     tools.register(super::GrepTool { root });
     for kind in [Kind::Write, Kind::Edit, Kind::Command] {
@@ -139,7 +146,9 @@ impl Tool for MutationTool {
         match self.kind {
             Kind::Write => "Write a file with approval",
             Kind::Edit => "Replace one exact string with approval",
-            Kind::Command => "Run a guarded shell command; stops after 120 seconds. Use start_process for development servers",
+            Kind::Command => {
+                "Run a guarded shell command; stops after 120 seconds. Use start_process for development servers"
+            }
         }
     }
     fn parameters_schema(&self) -> serde_json::Value {
@@ -183,12 +192,19 @@ impl Tool for MutationTool {
                     Some(&self.cancel),
                 )
                 .map_err(|e| e.to_string())?;
-                let output = format!(
+                let raw_output = format!(
                     "{}\nexit code: {:?}; timed out: {}",
                     result.stdout_stderr, result.exit_code, result.timed_out
                 );
+                let output = crate::tools::cap::bound_tool_output_with_ref(
+                    Some(root),
+                    &raw_output,
+                    crate::tools::cap::TOOL_OUTPUT_CAP,
+                );
                 if result.timed_out {
-                    Err(format!("{output}\nCommand timed out and its process group was stopped. Start long-running servers in a separate terminal."))
+                    Err(format!(
+                        "{output}\nCommand timed out and its process group was stopped. Start long-running servers in a separate terminal."
+                    ))
                 } else if result.exit_code != Some(0) {
                     Err(output)
                 } else {

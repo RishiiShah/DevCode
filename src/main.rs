@@ -4,7 +4,88 @@ use devcode::{
     cli::Cli,
     RunOutput,
 };
-use std::io;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct PlainStream {
+    text: String,
+    reasoning: String,
+    line_open: bool,
+    reasoning_open: bool,
+    emitted_text: bool,
+    preparing: String,
+}
+
+impl PlainStream {
+    fn finish(&mut self) {
+        if self.line_open {
+            println!();
+            self.line_open = false;
+        }
+        if self.reasoning_open {
+            eprintln!();
+            self.reasoning_open = false;
+        }
+    }
+
+    fn on_event(&mut self, event: devcode::agent::ProgressEvent) {
+        use devcode::agent::ProgressEvent;
+        match event {
+            ProgressEvent::Thinking { .. } => {
+                self.finish();
+                self.text.clear();
+                self.reasoning.clear();
+                self.preparing.clear();
+                self.emitted_text = false;
+            }
+            ProgressEvent::Assistant { text } => {
+                if self.reasoning_open {
+                    eprintln!();
+                    self.reasoning_open = false;
+                }
+                let delta = text.strip_prefix(&self.text).unwrap_or(&text);
+                if !delta.is_empty() {
+                    print!("{delta}");
+                    let _ = io::stdout().flush();
+                    self.line_open = !delta.ends_with('\n');
+                    self.emitted_text = true;
+                }
+                self.text = text;
+            }
+            ProgressEvent::Reasoning { text } => {
+                let delta = text.strip_prefix(&self.reasoning).unwrap_or(&text);
+                if !delta.is_empty() {
+                    if self.line_open {
+                        println!();
+                        self.line_open = false;
+                    }
+                    if !self.reasoning_open {
+                        eprint!("[reasoning] ");
+                    }
+                    eprint!("{delta}");
+                    self.reasoning_open = !delta.ends_with('\n');
+                    let _ = io::stderr().flush();
+                }
+                self.reasoning = text;
+            }
+            ProgressEvent::ToolCall { name, summary } => {
+                self.finish();
+                eprintln!("[tool {name}: {summary}]");
+            }
+            ProgressEvent::ToolArguments { name, .. } if name != self.preparing => {
+                self.finish();
+                eprintln!("[preparing {name}]");
+                self.preparing = name;
+            }
+            ProgressEvent::ModelFallback { model } => {
+                self.finish();
+                eprintln!("using configured fallback model {model}");
+            }
+            _ => {}
+        }
+    }
+}
 
 /// Plain REPL slash commands for provider switching (same Session API as the TUI).
 fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
@@ -28,8 +109,11 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
             let name = words.next();
             if words.next().is_some() {
                 eprintln!("usage: /connect [NAME]");
-            } else if let Err(e) = session.connect(name) {
-                eprintln!("{}", e);
+            } else {
+                match session.connect(name) {
+                    Ok(()) => eprintln!("connected {}", session.provider_label()),
+                    Err(e) => eprintln!("{e}"),
+                }
             }
             true
         }
@@ -101,12 +185,106 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
             }
             true
         }
+        "/tasks" => {
+            let rest = words.collect::<Vec<_>>().join(" ");
+            let rest = rest.trim();
+            if rest.is_empty() {
+                let list = session.tasks();
+                if list.is_empty() {
+                    println!("no active tasks");
+                } else {
+                    println!("{}", list.format_summary());
+                }
+            } else if let Some(title) = rest
+                .strip_prefix("add ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let id = format!("t{}", session.tasks().items.len() + 1);
+                match session.add_task(devcode::discipline::TaskItem::new(id.clone(), title)) {
+                    Ok(()) => println!("added task {id}: {title}"),
+                    Err(e) => eprintln!("{e}"),
+                }
+            } else if let Some(id) = rest
+                .strip_prefix("rm ")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                match session.remove_task(id) {
+                    Ok(()) => println!("removed task {id}"),
+                    Err(e) => eprintln!("{e}"),
+                }
+            } else if let Some((verb, id)) = rest.split_once(char::is_whitespace) {
+                match devcode::discipline::TaskStatus::parse(verb) {
+                    Some(status) => match session.set_task_status(id.trim(), status, None) {
+                        Ok(()) => println!("task {} -> {}", id.trim(), status.as_str()),
+                        Err(e) => eprintln!("{e}"),
+                    },
+                    None => {
+                        eprintln!("usage: /tasks [add TITLE | done|fail|block|pending ID | rm ID]")
+                    }
+                }
+            } else {
+                eprintln!("usage: /tasks [add TITLE | done|fail|block|pending ID | rm ID]");
+            }
+            true
+        }
+        "/compact" if words.next().is_none() => {
+            match session.compact() {
+                Ok(report) if !report.compacted => println!("nothing to compact yet"),
+                Ok(report) => println!(
+                    "compacted: {} -> {} messages (~{} -> ~{} tokens)",
+                    report.before_messages,
+                    report.after_messages,
+                    report.before_tokens,
+                    report.after_tokens
+                ),
+                Err(e) => eprintln!("{e}"),
+            }
+            true
+        }
+        "/export" => {
+            let path = line.trim().strip_prefix("/export").unwrap_or("").trim();
+            if path.is_empty() {
+                eprintln!("usage: /export PATH");
+            } else {
+                match session.export(std::path::Path::new(path)) {
+                    Ok(()) => println!("exported {path}"),
+                    Err(e) => eprintln!("{e}"),
+                }
+            }
+            true
+        }
+        "/fork" => {
+            let id = words.next().unwrap_or("");
+            if words.next().is_some() {
+                eprintln!("usage: /fork [ID]");
+            } else {
+                match session.fork(id) {
+                    Ok(id) => println!("forked conversation {id}"),
+                    Err(e) => eprintln!("{e}"),
+                }
+            }
+            true
+        }
+        "/diff" if words.next().is_none() => {
+            match session.diff() {
+                Ok(diff) if diff.is_empty() => println!("no session changes"),
+                Ok(diff) => print!("{diff}"),
+                Err(e) => eprintln!("{e}"),
+            }
+            true
+        }
+        "/usage" if words.next().is_none() => {
+            println!("{}", session.format_usage());
+            true
+        }
         _ => false,
     }
 }
 
-fn print_result(result: &LoopResult) {
-    if result.exit_reason == ExitReason::Completed {
+fn print_result(result: &LoopResult, emitted_text: bool) {
+    if result.exit_reason == ExitReason::Completed && !emitted_text {
         if let Some(message) = result
             .messages
             .iter()
@@ -129,6 +307,9 @@ fn print_result(result: &LoopResult) {
     }
     if result.exit_reason == ExitReason::RateLimited {
         eprintln!("rate limited after {} steps", result.steps);
+    }
+    if result.exit_reason == ExitReason::BudgetExceeded {
+        eprintln!("budget exceeded after {} steps", result.steps);
     }
     if result.exit_reason == ExitReason::Cancelled {
         eprintln!("cancelled after {} steps", result.steps);
@@ -159,7 +340,29 @@ fn main() {
         }
         return;
     }
-    let result = devcode::run(cli);
+    let output = Arc::new(Mutex::new(PlainStream::default()));
+    let sink_output = output.clone();
+    let progress = devcode::agent::ProgressSink(Arc::new(move |event| {
+        sink_output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .on_event(event);
+    }));
+    let cancel = devcode::agent::CancelToken::new();
+    let interrupt = if cli.prompt.is_some() {
+        match devcode::guard::interrupt::InterruptGuard::install(cancel.clone()) {
+            Ok(guard) => Some(guard),
+            Err(e) => {
+                eprintln!("cannot install cancellation handler: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
+    let result = devcode::run_with_runtime(cli, Some(progress), Some(cancel));
+    drop(interrupt);
+    output.lock().unwrap_or_else(|e| e.into_inner()).finish();
     match result {
         Ok(RunOutput::Rollback(report)) => {
             for path in &report.restored_paths {
@@ -174,8 +377,20 @@ fn main() {
                 println!("{}", line);
             }
         }
-        Ok(RunOutput::Prompt(result)) => print_result(&result),
+        Ok(RunOutput::Prompt(result)) => {
+            print_result(
+                &result,
+                output
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .emitted_text,
+            );
+            if result.exit_reason == ExitReason::Cancelled {
+                std::process::exit(130);
+            }
+        }
         Ok(RunOutput::Repl(mut session)) => loop {
+            let _ = &mut *session;
             let mut line = String::new();
             match io::stdin().read_line(&mut line) {
                 Ok(0) => break,
@@ -189,9 +404,28 @@ fn main() {
                     if handle_plain_slash(&line, &mut session) {
                         continue;
                     }
-                    match session.prompt(&line) {
-                        Ok(result) => print_result(&result),
-                        Err(e) => eprintln!("{}", e),
+                    session.cancel.reset();
+                    let interrupt = match devcode::guard::interrupt::InterruptGuard::install(
+                        session.cancel.clone(),
+                    ) {
+                        Ok(guard) => guard,
+                        Err(e) => {
+                            eprintln!("cannot install cancellation handler: {e}");
+                            continue;
+                        }
+                    };
+                    let result = session.prompt(&line);
+                    drop(interrupt);
+                    match result {
+                        Ok(result) => {
+                            let mut out = output.lock().unwrap_or_else(|e| e.into_inner());
+                            out.finish();
+                            print_result(&result, out.emitted_text);
+                        }
+                        Err(e) => {
+                            output.lock().unwrap_or_else(|e| e.into_inner()).finish();
+                            eprintln!("{}", e);
+                        }
                     }
                 }
                 Err(e) => {

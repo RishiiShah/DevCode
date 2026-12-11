@@ -1,0 +1,737 @@
+//! Codex / Claude Code style transcript aligned to column rails (`col+2` icons, `col+4` text).
+use super::super::app::{App, Item};
+use super::super::theme;
+use super::layout_input;
+use super::modals::numbered_diff;
+use super::selection::draw_selection;
+use super::welcome::welcome_card;
+use ratatui::{
+    layout::Rect,
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Paragraph, Wrap},
+    Frame,
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolGroup {
+    Explore,
+    Run,
+    Edit,
+}
+
+fn tool_group(name: &str) -> Option<ToolGroup> {
+    match name {
+        "read_file" | "glob" | "grep" | "list_processes" | "process_status" => {
+            Some(ToolGroup::Explore)
+        }
+        "run_command" => Some(ToolGroup::Run),
+        "edit_file" | "write_file" => Some(ToolGroup::Edit),
+        _ => None,
+    }
+}
+
+struct ToolRun<'a> {
+    kind: ToolGroup,
+    calls: Vec<usize>,
+    end: usize,
+    entries: Vec<(&'a str, &'a str, Option<bool>)>,
+    added: usize,
+    removed: usize,
+}
+
+fn tool_run(items: &[Item], start: usize) -> ToolRun<'_> {
+    let Item::Tool { name, .. } = &items[start] else {
+        unreachable!("tool_run starts on a Tool item")
+    };
+    let kind = tool_group(name).expect("grouped tool");
+    let mut run = ToolRun {
+        kind,
+        calls: Vec::new(),
+        end: start,
+        entries: Vec::new(),
+        added: 0,
+        removed: 0,
+    };
+    let mut j = start;
+    while let Some(Item::Tool { name, summary }) = items.get(j) {
+        if tool_group(name) != Some(kind) {
+            break;
+        }
+        let result = match items.get(j + 1) {
+            Some(Item::ToolResult { ok, diff, .. }) => {
+                if let Some(diff) = diff {
+                    let (_, added, removed) = numbered_diff(diff);
+                    run.added += added;
+                    run.removed += removed;
+                }
+                Some(*ok)
+            }
+            _ => None,
+        };
+        run.calls.push(j);
+        run.entries.push((name.as_str(), summary.as_str(), result));
+        j += if result.is_some() { 2 } else { 1 };
+    }
+    run.end = j;
+    run
+}
+
+fn plural_word(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn group_line(run: &ToolRun) -> Line<'static> {
+    let running = run.entries.iter().any(|(.., r)| r.is_none());
+    let failed = run
+        .entries
+        .iter()
+        .filter(|(.., r)| *r == Some(false))
+        .count();
+    let dot_color = if running {
+        theme::WARNING
+    } else if failed > 0 {
+        theme::ERROR
+    } else {
+        theme::SUCCESS
+    };
+    let count = |pred: &dyn Fn(&str) -> bool| run.entries.iter().filter(|(n, ..)| pred(n)).count();
+    let (verb, counts, detail) = match run.kind {
+        ToolGroup::Explore => {
+            let files = count(&|n| n == "read_file");
+            let searches = count(&|n| n == "glob" || n == "grep");
+            let other = run.entries.len() - files - searches;
+            let mut parts = Vec::new();
+            if files > 0 {
+                parts.push(plural_word(files, "file", "files"));
+            }
+            if searches > 0 {
+                parts.push(plural_word(searches, "search", "searches"));
+            }
+            if other > 0 {
+                parts.push(plural_word(other, "check", "checks"));
+            }
+            let mut names: Vec<String> = Vec::new();
+            for (n, s, _) in &run.entries {
+                let raw = if *n == "read_file" {
+                    s.rsplit('/').next().unwrap_or(s)
+                } else {
+                    s
+                };
+                let label = raw.trim();
+                if !label.is_empty() && !names.iter().any(|existing| existing == label) {
+                    names.push(label.to_string());
+                }
+            }
+            let verb = if running { "Exploring" } else { "Explored" };
+            (verb, parts.join(", "), names.join(", "))
+        }
+        ToolGroup::Edit => {
+            let mut files: Vec<&str> = Vec::new();
+            for (_, s, _) in &run.entries {
+                let name = s.rsplit('/').next().unwrap_or(s).trim();
+                if !name.is_empty() && !files.contains(&name) {
+                    files.push(name);
+                }
+            }
+            let verb = if running { "Editing" } else { "Edited" };
+            (
+                verb,
+                plural_word(files.len(), "file", "files"),
+                files.join(", "),
+            )
+        }
+        ToolGroup::Run => {
+            let n = run.entries.len();
+            let verb = if running { "Running" } else { "Ran" };
+            let cmds: Vec<String> = run
+                .entries
+                .iter()
+                .map(|(_, s, _)| s.trim().chars().take(32).collect::<String>())
+                .filter(|s| !s.is_empty())
+                .collect();
+            (
+                verb,
+                plural_word(n, "command", "commands"),
+                cmds.join(" · "),
+            )
+        }
+    };
+
+    let mut detail = detail;
+    if detail.chars().count() > 60 {
+        detail = detail.chars().take(59).collect::<String>() + "…";
+    }
+    let dim = theme::dim_style();
+    let mut spans = vec![
+        Span::styled("  • ", Style::new().fg(dot_color)),
+        Span::styled(format!("{verb} "), Style::new().bold()),
+        Span::raw(counts),
+    ];
+    if !detail.is_empty() {
+        spans.push(Span::styled(format!(" ({detail})"), dim));
+    }
+    if run.added + run.removed > 0 {
+        spans.push(Span::styled(
+            format!("  +{}", run.added),
+            Style::new().fg(theme::DIFF_ADD_FG),
+        ));
+        spans.push(Span::styled(
+            format!(" −{}", run.removed),
+            Style::new().fg(theme::DIFF_DEL_FG),
+        ));
+    }
+    if failed > 0 {
+        spans.push(Span::styled(
+            format!("  {failed} failed"),
+            Style::new().fg(theme::ERROR),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn push_tool_card(
+    lines: &mut Vec<Line<'static>>,
+    items: &[Item],
+    i: usize,
+    name: &str,
+    summary: &str,
+    expanded: bool,
+) {
+    let result = match items.get(i + 1) {
+        Some(Item::ToolResult { ok, preview, diff }) => Some((*ok, preview, diff)),
+        _ => None,
+    };
+    let dot = match result {
+        None => theme::WARNING,
+        Some((true, ..)) => theme::SUCCESS,
+        Some((false, ..)) => theme::ERROR,
+    };
+    lines.push(Line::from(vec![
+        Span::styled("  • ", Style::new().fg(dot)),
+        Span::styled(name.to_string(), Style::new().bold()),
+        Span::styled(format!("  {summary}"), theme::dim_style()),
+    ]));
+    match result {
+        Some((true, preview, Some(diff))) => push_diff_lines(lines, preview, diff, expanded),
+        Some((ok, preview, _)) => push_tool_result_lines(lines, ok, preview, expanded),
+        None => lines.push(Line::styled("    └ running…", theme::dim_style())),
+    }
+}
+
+fn push_diff_lines(lines: &mut Vec<Line<'static>>, preview: &str, diff: &str, expanded: bool) {
+    const COLLAPSED: usize = 16;
+    let dim = theme::dim_style();
+    let (body, added, removed) = numbered_diff(diff);
+    let what = preview.lines().next().unwrap_or("Updated").trim();
+    lines.push(Line::from(vec![
+        Span::styled("    └ ", dim),
+        Span::raw(format!(
+            "{what} with {} and {}",
+            plural_word(added, "addition", "additions"),
+            plural_word(removed, "removal", "removals")
+        )),
+    ]));
+    let shown = if expanded {
+        body.len()
+    } else {
+        body.len().min(COLLAPSED)
+    };
+    let hidden = body.len() - shown;
+    for line in body.into_iter().take(shown) {
+        let mut spans = vec![Span::raw("      ")];
+        spans.extend(line.spans);
+        lines.push(Line::from(spans).style(line.style));
+    }
+    if hidden > 0 {
+        lines.push(Line::styled(
+            format!("      … +{hidden} lines (Ctrl-T to expand)"),
+            dim,
+        ));
+    }
+}
+
+fn push_tool_result_lines(lines: &mut Vec<Line<'static>>, ok: bool, preview: &str, expanded: bool) {
+    let dim = theme::dim_style();
+    let preview_lines: Vec<&str> = preview.lines().collect();
+    let style = if ok {
+        dim
+    } else {
+        Style::new().fg(theme::ERROR)
+    };
+    let Some(first) = preview_lines.first() else {
+        lines.push(Line::from(vec![
+            Span::styled("    └ ", dim),
+            Span::styled(if ok { "done" } else { "failed" }, style),
+        ]));
+        return;
+    };
+    if expanded {
+        for (j, text) in preview_lines.iter().enumerate() {
+            let lead = if j == 0 { "    └ " } else { "      " };
+            let shown = if j == 0 { text.trim_start() } else { text };
+            lines.push(Line::from(vec![
+                Span::styled(lead, dim),
+                Span::styled(shown.to_string(), style),
+            ]));
+        }
+        return;
+    }
+    let more = preview_lines.len() - 1;
+    let suffix = match more {
+        0 => String::new(),
+        1 => "  (+1 line)".to_string(),
+        n => format!("  (+{n} lines)"),
+    };
+    lines.push(Line::from(vec![
+        Span::styled("    └ ", dim),
+        Span::styled(first.trim_start().to_string(), style),
+        Span::styled(suffix, dim),
+    ]));
+}
+
+/// Hanging indent for wrapped bullet/quote lines inside `markdown::render` output.
+fn markdown_hanging_indent(line: &Line<'_>) -> usize {
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let lead_spaces = text.chars().take_while(|c| *c == ' ').count();
+    let rest = text.trim_start_matches(' ');
+    if rest.starts_with("• ") || rest.starts_with("│ ") {
+        lead_spaces + 2
+    } else {
+        0
+    }
+}
+
+/// Word-wraps styled spans cleanly within `max_width`, returning rows with continuation indent `hang`.
+fn wrap_styled_spans(
+    spans: &[Span<'static>],
+    max_width: usize,
+    hang: usize,
+) -> Vec<Vec<Span<'static>>> {
+    let max_width = max_width.max(1);
+    let cont_hang = hang.min(max_width.saturating_sub(1));
+
+    // Tokenize into styled segments separating whitespace vs non-whitespace runs.
+    let mut tokens: Vec<(String, Style, bool)> = Vec::new();
+    for sp in spans {
+        let mut cur = String::new();
+        let mut cur_ws: Option<bool> = None;
+        for ch in sp.content.chars() {
+            let is_ws = ch == ' ' || ch == '\t';
+            if cur_ws == Some(is_ws) {
+                cur.push(ch);
+            } else {
+                if let Some(ws) = cur_ws {
+                    tokens.push((std::mem::take(&mut cur), sp.style, ws));
+                }
+                cur.push(ch);
+                cur_ws = Some(is_ws);
+            }
+        }
+        if let Some(ws) = cur_ws {
+            tokens.push((cur, sp.style, ws));
+        }
+    }
+
+    if tokens.is_empty() {
+        return vec![Vec::new()];
+    }
+
+    let push_span = |row: &mut Vec<Span<'static>>, text: String, style: Style| {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(last) = row.last_mut().filter(|s| s.style == style) {
+            last.content.to_mut().push_str(&text);
+        } else {
+            row.push(Span::styled(text, style));
+        }
+    };
+
+    let mut rows: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut row_w = 0usize;
+
+    for (tok, style, is_ws) in tokens {
+        let tok_w = tok.width();
+        if is_ws {
+            if row_w == 0 && rows.len() > 1 {
+                // Drop leading whitespace after an automatic wrap.
+                continue;
+            }
+            if row_w + tok_w <= max_width {
+                push_span(rows.last_mut().unwrap(), tok, style);
+                row_w += tok_w;
+            } else {
+                rows.push(Vec::new());
+                row_w = cont_hang;
+                if cont_hang > 0 {
+                    push_span(
+                        rows.last_mut().unwrap(),
+                        " ".repeat(cont_hang),
+                        Style::new(),
+                    );
+                }
+            }
+            continue;
+        }
+
+        if row_w + tok_w <= max_width {
+            push_span(rows.last_mut().unwrap(), tok, style);
+            row_w += tok_w;
+            continue;
+        }
+
+        // Start a new line for the word if we already have content on the current row.
+        let min_start = if rows.len() == 1 { 0 } else { cont_hang };
+        if row_w > min_start {
+            // Trim trailing spaces on the finished line cleanly.
+            if let Some(last) = rows.last_mut().and_then(|r| r.last_mut()) {
+                let trimmed = last.content.trim_end_matches(' ').to_string();
+                last.content = trimmed.into();
+            }
+            rows.push(Vec::new());
+            row_w = cont_hang;
+            if cont_hang > 0 {
+                push_span(
+                    rows.last_mut().unwrap(),
+                    " ".repeat(cont_hang),
+                    Style::new(),
+                );
+            }
+        }
+
+        // If the single token still exceeds the line width, split by char width safely.
+        if row_w + tok_w <= max_width {
+            push_span(rows.last_mut().unwrap(), tok, style);
+            row_w += tok_w;
+        } else {
+            let mut chunk = String::new();
+            for ch in tok.chars() {
+                let cw = ch.width().unwrap_or(0);
+                if row_w > min_start && row_w + cw > max_width {
+                    push_span(rows.last_mut().unwrap(), std::mem::take(&mut chunk), style);
+                    rows.push(Vec::new());
+                    row_w = cont_hang;
+                    if cont_hang > 0 {
+                        push_span(
+                            rows.last_mut().unwrap(),
+                            " ".repeat(cont_hang),
+                            Style::new(),
+                        );
+                    }
+                }
+                chunk.push(ch);
+                row_w += cw;
+            }
+            push_span(rows.last_mut().unwrap(), chunk, style);
+        }
+    }
+
+    rows
+}
+
+fn push_code_block_lines(out: &mut Vec<Line<'static>>, block: &[Line<'static>], body_width: usize) {
+    let code_bg = theme::surface_code();
+    let code_fg = theme::fg_bright();
+    let box_width = body_width.max(8);
+    let inner_width = box_width.saturating_sub(4).max(1);
+
+    // Strip the single-span empty closing fence row when preceding rows already show code/header.
+    let kept_len = if block.len() > 1
+        && block
+            .last()
+            .is_some_and(|l| l.spans.len() == 1 && l.spans[0].content.trim().is_empty())
+    {
+        block.len() - 1
+    } else {
+        block.len()
+    };
+
+    for (line_idx, line) in block.iter().take(kept_len).enumerate() {
+        let raw_text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        let trimmed_code = raw_text.strip_prefix("  ").unwrap_or(&raw_text);
+        let is_header = line_idx == 0 && line.spans.len() == 2 && line.spans[1].style.fg.is_none();
+        // Preserve lang header style (dim) vs code body style (`code_fg`).
+        let text_style = if is_header
+            || line
+                .spans
+                .last()
+                .is_some_and(|s| s.style.add_modifier.contains(Modifier::DIM))
+        {
+            theme::dim_style().bg(code_bg)
+        } else {
+            Style::new().fg(code_fg).bg(code_bg)
+        };
+        let chunks = if trimmed_code.is_empty() {
+            vec![String::new()]
+        } else {
+            layout_input(trimmed_code, 0, inner_width).0
+        };
+        for chunk in chunks {
+            let chunk_w = chunk.width();
+            let trail = box_width.saturating_sub(2 + chunk_w);
+            out.push(Line::from(vec![
+                Span::raw("    "),
+                Span::styled("  ", Style::new().bg(code_bg)),
+                Span::styled(chunk, text_style),
+                Span::styled(" ".repeat(trail), Style::new().bg(code_bg)),
+            ]));
+        }
+    }
+}
+
+pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    let (items, expanded_tool, show_thinking) =
+        (&app.items[..], app.expanded_tool, app.show_thinking);
+    let dim = theme::dim_style();
+    let body_width = (width as usize).saturating_sub(6).max(1);
+    let code_bg = theme::surface_code();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        match &items[i] {
+            Item::Welcome => lines.extend(welcome_card(app, width)),
+            Item::User(text) => {
+                lines.push(Line::raw(""));
+                let user_bg = theme::surface_user();
+                let prompt_mark = Style::new().fg(theme::accent()).bg(user_bg).bold();
+                let body_style = Style::new().fg(theme::fg_bright()).bg(user_bg);
+                let pad_to = width as usize;
+                let text_width = pad_to.saturating_sub(6).max(1);
+                let pad_line = |spans: Vec<Span<'static>>| {
+                    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+                    let extra = pad_to.saturating_sub(used);
+                    let mut all = spans;
+                    if extra > 0 {
+                        all.push(Span::styled(" ".repeat(extra), body_style));
+                    }
+                    Line::from(all).style(body_style)
+                };
+                lines.push(pad_line(Vec::new()));
+                let wrapped = if text.is_empty() {
+                    vec![String::new()]
+                } else {
+                    layout_input(text, 0, text_width).0
+                };
+                for (row_idx, row_text) in wrapped.into_iter().enumerate() {
+                    let lead = if row_idx == 0 { "  › " } else { "    " };
+                    lines.push(pad_line(vec![
+                        Span::styled(lead, prompt_mark),
+                        Span::styled(row_text, body_style),
+                    ]));
+                }
+                lines.push(pad_line(Vec::new()));
+            }
+            Item::Reasoning(_) if !show_thinking => {}
+            Item::Reasoning(text) => {
+                lines.push(Line::raw(""));
+                let reasoning_style = dim.add_modifier(Modifier::ITALIC);
+                let mut first = true;
+                for l in text.lines() {
+                    for chunk in wrap_styled_spans(
+                        &[Span::styled(l.to_string(), reasoning_style)],
+                        body_width,
+                        0,
+                    ) {
+                        let lead = if first { "  • " } else { "    " };
+                        first = false;
+                        let mut spans = vec![Span::styled(lead, reasoning_style)];
+                        spans.extend(chunk);
+                        lines.push(Line::from(spans));
+                    }
+                }
+            }
+            Item::Assistant(text) => {
+                lines.push(Line::raw(""));
+                let rendered = super::super::markdown::render(text);
+                if rendered.is_empty() {
+                    lines.push(Line::from(vec![Span::styled(
+                        "  • ",
+                        Style::new().fg(theme::accent()),
+                    )]));
+                } else {
+                    let mut idx = 0;
+                    let mut need_bullet = true;
+                    while idx < rendered.len() {
+                        if rendered[idx].style.bg == Some(code_bg) {
+                            let start = idx;
+                            while idx < rendered.len() && rendered[idx].style.bg == Some(code_bg) {
+                                idx += 1;
+                            }
+                            if need_bullet {
+                                lines.push(Line::from(vec![Span::styled(
+                                    "  • ",
+                                    Style::new().fg(theme::accent()),
+                                )]));
+                                need_bullet = false;
+                            }
+                            push_code_block_lines(&mut lines, &rendered[start..idx], body_width);
+                            continue;
+                        }
+                        let hang = markdown_hanging_indent(&rendered[idx]);
+                        for wrapped in wrap_styled_spans(&rendered[idx].spans, body_width, hang) {
+                            let lead = if need_bullet {
+                                need_bullet = false;
+                                Span::styled("  • ", Style::new().fg(theme::accent()))
+                            } else {
+                                Span::raw("    ")
+                            };
+                            let mut spans = vec![lead];
+                            spans.extend(wrapped);
+                            lines.push(Line::from(spans).style(rendered[idx].style));
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            Item::Tool { name, .. } if tool_group(name).is_some() => {
+                let group = tool_run(items, i);
+                if !group.calls.iter().any(|&c| expanded_tool == Some(c)) {
+                    if i == 0
+                        || !matches!(items[i - 1], Item::ToolResult { .. } | Item::Tool { .. })
+                    {
+                        lines.push(Line::raw(""));
+                    }
+                    lines.push(group_line(&group));
+                    i = group.end;
+                    continue;
+                }
+                lines.push(Line::raw(""));
+                for &c in &group.calls {
+                    if let Item::Tool { name, summary } = &items[c] {
+                        let open = expanded_tool == Some(c);
+                        push_tool_card(&mut lines, items, c, name, summary, open);
+                    }
+                }
+                i = group.end;
+                continue;
+            }
+            Item::Tool { name, summary } => {
+                let expanded = expanded_tool == Some(i);
+                let result = match items.get(i + 1) {
+                    Some(Item::ToolResult { ok, preview, diff }) => Some((*ok, preview, diff)),
+                    _ => None,
+                };
+                let dot = match result {
+                    None => theme::WARNING,
+                    Some((true, ..)) => theme::SUCCESS,
+                    Some((false, ..)) => theme::ERROR,
+                };
+                if i == 0 || !matches!(items[i - 1], Item::ToolResult { .. } | Item::Tool { .. }) {
+                    lines.push(Line::raw(""));
+                }
+                lines.push(Line::from(vec![
+                    Span::styled("  • ", Style::new().fg(dot)),
+                    Span::styled(name.clone(), Style::new().bold()),
+                    Span::styled(format!("  {summary}"), dim),
+                ]));
+                match result {
+                    Some((true, preview, Some(diff))) => {
+                        push_diff_lines(&mut lines, preview, diff, expanded);
+                        i += 2;
+                        continue;
+                    }
+                    Some((ok, preview, _)) => {
+                        push_tool_result_lines(&mut lines, ok, preview, expanded);
+                        i += 2;
+                        continue;
+                    }
+                    None => lines.push(Line::styled("    └ running…", dim)),
+                }
+            }
+            Item::ToolResult { ok, preview, .. } => {
+                push_tool_result_lines(&mut lines, *ok, preview, false);
+            }
+            Item::Command(text) => {
+                lines.push(Line::raw(""));
+                lines.push(Line::from(vec![
+                    Span::styled("  › ", Style::new().fg(theme::accent()).bold()),
+                    Span::styled(text.clone(), Style::new().bold()),
+                ]));
+            }
+            Item::Info(text) => {
+                let run_start = items[..i]
+                    .iter()
+                    .rposition(|it| !matches!(it, Item::Info(_)));
+                let under_command = run_start.is_some_and(|s| matches!(items[s], Item::Command(_)));
+                if under_command {
+                    let prefix = if run_start == i.checked_sub(1) {
+                        "    └ "
+                    } else {
+                        "      "
+                    };
+                    if let Some((k, v)) = text
+                        .split_once(": ")
+                        .filter(|(k, _)| !k.trim().is_empty() && k.len() <= 20)
+                    {
+                        lines.push(Line::from(vec![
+                            Span::styled(prefix, dim),
+                            Span::styled(format!("{k}: "), dim),
+                            Span::raw(v.to_string()),
+                        ]));
+                    } else {
+                        lines.push(Line::from(vec![
+                            Span::styled(prefix, dim),
+                            Span::raw(text.clone()),
+                        ]));
+                    }
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::styled("    · ", dim),
+                        Span::styled(text.clone(), theme::muted_style()),
+                    ]));
+                }
+            }
+            Item::Error(text) => {
+                let under_command = i > 0 && matches!(items[i - 1], Item::Command(_));
+                let lead = if under_command { "    └ " } else { "  ✗ " };
+                let err_style = Style::new().fg(theme::ERROR);
+                for (j, chunk) in
+                    wrap_styled_spans(&[Span::styled(text.clone(), err_style)], body_width, 0)
+                        .into_iter()
+                        .enumerate()
+                {
+                    let prefix = if j == 0 { lead } else { "      " };
+                    let mut spans = vec![Span::styled(prefix, err_style)];
+                    spans.extend(chunk);
+                    lines.push(Line::from(spans));
+                }
+            }
+            Item::Note(text) => {
+                for chunk in wrap_styled_spans(&[Span::styled(text.clone(), dim)], body_width, 0) {
+                    let mut spans = vec![Span::raw("    ")];
+                    spans.extend(chunk);
+                    lines.push(Line::from(spans));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if !app.queued.is_empty() {
+        lines.push(Line::raw(""));
+    }
+    for text in &app.queued {
+        lines.push(Line::from(vec![
+            Span::styled("    ↳ queued  ", dim),
+            Span::styled(text.clone(), dim),
+        ]));
+    }
+    lines
+}
+
+pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
+    if area.is_empty() {
+        return;
+    }
+    let paragraph = Paragraph::new(transcript_lines(app, area.width)).wrap(Wrap { trim: false });
+    let total = paragraph.line_count(area.width);
+    let max_scroll = total.saturating_sub(area.height as usize);
+    app.scroll = app.scroll.min(max_scroll);
+    let top = (max_scroll - app.scroll).min(u16::MAX as usize) as u16;
+    frame.render_widget(paragraph.clone().scroll((top, 0)), area);
+    app.transcript_area = area;
+    app.transcript_top = top as usize;
+    draw_selection(frame, area, app, &paragraph, total);
+}

@@ -18,6 +18,8 @@ fn nim_smoke() {
         context_window: 131072,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     };
     let request = Request {
         system_prompt: String::new(),
@@ -81,6 +83,8 @@ fn gemini_smoke() {
         context_window: 1_048_576,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     };
     let client = OpenAiCompat::new(config.clone()).unwrap();
     let models = client

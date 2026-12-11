@@ -9,12 +9,12 @@ pub mod sse;
 pub mod tool;
 
 pub use loop_runner::{
-    run_agent_loop, run_agent_with_config, ExitReason, LoopLimits, LoopResult, ProgressEvent,
-    ProgressSink, SteerInbox,
+    measure_prompt_overhead, run_agent_loop, run_agent_with_config, ExitReason, LoopLimits,
+    LoopResult, ProgressEvent, ProgressSink, SteerInbox,
 };
 pub use model::{
-    CancelToken, Message, Model, ModelError, Request, Response, Role, StreamChunk, ToolCall,
-    ToolSchema, Usage,
+    CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Response,
+    Role, StreamChunk, ToolCall, ToolSchema, Usage, UsageTotals,
 };
 pub use scripted::ScriptedModel;
 pub use tool::{Tool, ToolRegistry};

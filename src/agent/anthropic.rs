@@ -3,7 +3,8 @@ use super::model::{
     ANTHROPIC_THINKING_TAG,
 };
 use super::sse::{
-    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, RedactTail, SseParser,
+    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, HttpRetries, RedactTail,
+    SseParser,
 };
 use crate::config::ProviderConfig;
 use serde_json::{json, Value};
@@ -41,7 +42,10 @@ struct StreamState {
     /// Thinking and redacted_thinking blocks by content index, rebuilt from deltas.
     thinking: BTreeMap<u64, Value>,
     input_tokens: u64,
+    cached_input_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
     output_tokens: u64,
+    usage_reported: bool,
 }
 
 impl StreamState {
@@ -53,42 +57,49 @@ impl StreamState {
             tools: BTreeMap::new(),
             thinking: BTreeMap::new(),
             input_tokens: 0,
+            cached_input_tokens: None,
+            cache_write_tokens: None,
             output_tokens: 0,
+            usage_reported: false,
         }
     }
-}
 
-/// `Ok(true)` means sleep already happened and the caller should resend.
-/// `Err(RateLimited)` matches `complete_inner` after the 429 cap.
-fn retry_pause(
-    code: u16,
-    retry_after: Option<u64>,
-    rate_attempts: &mut u32,
-    server_attempts: &mut u32,
-    retries: bool,
-    cancel: Option<&CancelToken>,
-) -> Result<bool, ModelError> {
-    let count = if code == 429 {
-        *rate_attempts += 1;
-        *rate_attempts
-    } else if code >= 500 {
-        *server_attempts += 1;
-        *server_attempts
-    } else {
-        0
-    };
-    let limit = if code == 429 { 5 } else { 2 };
-    if retries && count > 0 && count <= limit {
-        sleep_cancellable(
-            cancel,
-            Duration::from_secs(retry_after.unwrap_or(1u64 << (count - 1))),
-        )?;
-        return Ok(true);
+    fn apply_usage_obj(&mut self, usage: &Value) {
+        if let Some(tokens) = usage.get("input_tokens").and_then(Value::as_u64) {
+            self.input_tokens = tokens;
+            self.usage_reported = true;
+        }
+        if let Some(cached) = usage.get("cache_read_input_tokens").and_then(Value::as_u64) {
+            self.cached_input_tokens = Some(cached);
+            self.usage_reported = true;
+        }
+        if let Some(cache_write) = usage
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+        {
+            self.cache_write_tokens = Some(cache_write);
+            self.usage_reported = true;
+        }
+        if let Some(tokens) = usage.get("output_tokens").and_then(Value::as_u64) {
+            self.output_tokens = tokens;
+            self.usage_reported = true;
+        }
     }
-    if code == 429 && retries {
-        return Err(ModelError::RateLimited);
+
+    fn to_usage(&self) -> Usage {
+        let total_input = self
+            .input_tokens
+            .saturating_add(self.cached_input_tokens.unwrap_or(0))
+            .saturating_add(self.cache_write_tokens.unwrap_or(0));
+        Usage {
+            input_tokens: total_input,
+            output_tokens: self.output_tokens,
+            cached_input_tokens: self.cached_input_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+            reasoning_tokens: None,
+            reported: self.usage_reported,
+        }
     }
-    Ok(false)
 }
 
 impl Anthropic {
@@ -197,16 +208,27 @@ impl Anthropic {
         messages: &[Message],
         include_thinking: bool,
     ) -> Result<Vec<Value>, ModelError> {
-        let mut out = Vec::new();
+        let mut out: Vec<Value> = Vec::new();
         let mut index = 0;
         while index < messages.len() {
             let message = &messages[index];
             match message.role {
                 Role::User => {
-                    out.push(json!({
-                        "role": "user",
-                        "content": message.content,
-                    }));
+                    if let Some(last) = out.last_mut().filter(|m| m["role"] == "user") {
+                        if let Some(prev) = last["content"].as_str().map(str::to_owned) {
+                            last["content"] = json!([
+                                {"type": "text", "text": prev},
+                                {"type": "text", "text": message.content}
+                            ]);
+                        } else if let Some(arr) = last["content"].as_array_mut() {
+                            arr.push(json!({"type": "text", "text": message.content}));
+                        }
+                    } else {
+                        out.push(json!({
+                            "role": "user",
+                            "content": message.content,
+                        }));
+                    }
                 }
                 Role::Assistant => {
                     let mut blocks = Vec::new();
@@ -230,7 +252,13 @@ impl Anthropic {
                         }));
                     }
                     if !blocks.is_empty() {
-                        out.push(json!({"role": "assistant", "content": blocks}));
+                        if let Some(last) = out.last_mut().filter(|m| m["role"] == "assistant") {
+                            if let Some(arr) = last["content"].as_array_mut() {
+                                arr.extend(blocks);
+                            }
+                        } else {
+                            out.push(json!({"role": "assistant", "content": blocks}));
+                        }
                     }
                 }
                 Role::Tool => {
@@ -254,7 +282,17 @@ impl Anthropic {
                         blocks.push(json!({"type": "text", "text": messages[index].content}));
                         index += 1;
                     }
-                    out.push(json!({"role": "user", "content": blocks}));
+                    if let Some(last) = out.last_mut().filter(|m| m["role"] == "user") {
+                        if let Some(prev) = last["content"].as_str().map(str::to_owned) {
+                            let mut merged = vec![json!({"type": "text", "text": prev})];
+                            merged.extend(blocks);
+                            last["content"] = json!(merged);
+                        } else if let Some(arr) = last["content"].as_array_mut() {
+                            arr.extend(blocks);
+                        }
+                    } else {
+                        out.push(json!({"role": "user", "content": blocks}));
+                    }
                     continue;
                 }
                 Role::System => {}
@@ -273,27 +311,69 @@ impl Anthropic {
         req: &Request,
         max_tokens: Option<u32>,
     ) -> Result<Value, ModelError> {
-        let thinking_enabled = self
-            .config
-            .extra_body
-            .get("reasoning_effort")
-            .and_then(Value::as_str)
-            .is_some_and(|level| matches!(level, "low" | "medium" | "high"));
-        let messages = Self::anthropic_messages(&req.messages, thinking_enabled)?;
-        let tools: Vec<_> = req
-            .tools
-            .iter()
-            .map(|tool| {
-                json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "input_schema": tool.parameters,
+        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let thinking_supported = caps.reasoning != crate::model_catalog::SupportState::Unsupported;
+        let has_foreign_tool_turn = req.messages.iter().any(|message| {
+            message.role == Role::Assistant
+                && !message.tool_calls.is_empty()
+                && stored_thinking(&message.tool_calls).is_empty()
+        });
+        let thinking_enabled = thinking_supported
+            && !has_foreign_tool_turn
+            && self
+                .config
+                .extra_body
+                .get("reasoning_effort")
+                .and_then(Value::as_str)
+                .is_some_and(|level| matches!(level, "low" | "medium" | "high"));
+        let mut messages = Self::anthropic_messages(&req.messages, thinking_enabled)?;
+        let tools_allowed = caps.tools != crate::model_catalog::SupportState::Unsupported;
+        let mut tools: Vec<_> = if tools_allowed {
+            req.tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "name": tool.name,
+                        "description": tool.description,
+                        "input_schema": tool.parameters,
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let sys_tokens = crate::discipline::compaction::estimate_tokens(&req.system_prompt);
+        let tools_json = serde_json::to_string(&req.tools).unwrap_or_default();
+        let tools_tokens = crate::discipline::compaction::estimate_tokens(&tools_json);
+        let total_tokens = crate::discipline::compaction::estimate_request_tokens(
+            &req.system_prompt,
+            &req.messages,
+            &tools_json,
+        );
+        // Official Anthropic prompt caching activates at >= 1024 tokens; leave short prefixes plain.
+        const ANTHROPIC_CACHE_THRESHOLD: u64 = 1024;
+        if !tools.is_empty() && (sys_tokens + tools_tokens) >= ANTHROPIC_CACHE_THRESHOLD {
+            if let Some(last_tool) = tools.last_mut().and_then(Value::as_object_mut) {
+                last_tool.insert("cache_control".into(), json!({"type": "ephemeral"}));
+            }
+        }
+        if total_tokens >= ANTHROPIC_CACHE_THRESHOLD && messages.len() >= 3 {
+            let idx = messages.len() - 2;
+            attach_cache_breakpoint(&mut messages[idx]);
+        }
         let mut extra = self.config.extra_body.clone();
+        if !thinking_supported {
+            extra.remove("thinking");
+            extra.remove("reasoning_effort");
+        }
+        if thinking_enabled {
+            extra.remove("temperature");
+            extra.remove("top_p");
+            extra.remove("top_k");
+        }
         let effort_budget = extra
             .remove("reasoning_effort")
+            .filter(|_| thinking_enabled)
             .and_then(|v| v.as_str().map(str::to_owned))
             .and_then(|level| match level.as_str() {
                 "low" => Some(1024u32),
@@ -321,7 +401,15 @@ impl Anthropic {
             body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
         }
         if !req.system_prompt.is_empty() {
-            body["system"] = json!(req.system_prompt);
+            if sys_tokens >= ANTHROPIC_CACHE_THRESHOLD {
+                body["system"] = json!([{
+                    "type": "text",
+                    "text": req.system_prompt,
+                    "cache_control": {"type": "ephemeral"}
+                }]);
+            } else {
+                body["system"] = json!(req.system_prompt);
+            }
         }
         if let Some(object) = body.as_object_mut() {
             object.extend(extra);
@@ -365,12 +453,14 @@ impl Anthropic {
                     let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
                     let arguments = serde_json::to_string(&input)
                         .map_err(|e| ModelError::FormatError(e.to_string()))?;
-                    calls.push(ToolCall {
-                        id: id.into(),
-                        name: name.into(),
-                        arguments,
-                        thought_signature: None,
-                    });
+                    calls.push(crate::agent::model::validate_adapter_tool_call(
+                        req,
+                        Some(id),
+                        Some(name),
+                        &input,
+                        &arguments,
+                        None,
+                    )?);
                 }
                 "thinking" | "redacted_thinking" => thinking.push(block.clone()),
                 _ => {}
@@ -387,19 +477,14 @@ impl Anthropic {
                 "response has no text or tool calls; model may lack tool-calling support".into(),
             ));
         }
+        let mut parsed_usage = StreamState::new("");
+        if let Some(usage) = value.get("usage") {
+            parsed_usage.apply_usage_obj(usage);
+        }
         Ok(Response {
             text,
             tool_calls: calls,
-            usage: Usage {
-                input_tokens: value
-                    .pointer("/usage/input_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default(),
-                output_tokens: value
-                    .pointer("/usage/output_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default(),
-            },
+            usage: parsed_usage.to_usage(),
         })
     }
 
@@ -426,8 +511,7 @@ impl Anthropic {
         let body = self.request_body(req, max_tokens)?;
         let beta = self.beta_header(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
-        let mut rate_attempts = 0u32;
-        let mut server_attempts = 0u32;
+        let mut http_retries = HttpRetries::default();
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
@@ -458,25 +542,22 @@ impl Anthropic {
                     retry_after,
                     body: err_body,
                 }) => {
-                    if retry_pause(
+                    http_retries.pause(
                         code,
                         retry_after,
-                        &mut rate_attempts,
-                        &mut server_attempts,
+                        ModelError::http(code, self.redact(&err_body)),
                         retries,
                         cancel,
-                    )? {
-                        continue;
-                    }
-                    return Err(ModelError::Network(
-                        self.redact(&format!("HTTP {code}: {err_body}")),
-                    ));
+                    )?;
                 }
                 Some(HttpEvent::Format(err)) => {
                     return Err(ModelError::FormatError(self.redact(&err)));
                 }
-                Some(HttpEvent::Transport(err)) => {
-                    return Err(ModelError::Network(self.redact(&err)));
+                Some(HttpEvent::Transport {
+                    message: err,
+                    timed_out,
+                }) => {
+                    return Err(ModelError::transport(self.redact(&err), timed_out));
                 }
                 Some(HttpEvent::Bytes(_)) | Some(HttpEvent::Eof) | None => {
                     return Err(ModelError::Network("unexpected end of response".into()));
@@ -495,8 +576,7 @@ impl Anthropic {
         body["stream"] = json!(true);
         let beta = self.beta_header(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
-        let mut rate_attempts = 0u32;
-        let mut server_attempts = 0u32;
+        let mut http_retries = HttpRetries::default();
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
@@ -531,25 +611,22 @@ impl Anthropic {
                     retry_after,
                     body: err_body,
                 }) => {
-                    if retry_pause(
+                    http_retries.pause(
                         code,
                         retry_after,
-                        &mut rate_attempts,
-                        &mut server_attempts,
+                        ModelError::http(code, self.redact(&err_body)),
                         true,
                         cancel,
-                    )? {
-                        continue;
-                    }
-                    return Err(ModelError::Network(
-                        self.redact(&format!("HTTP {code}: {err_body}")),
-                    ));
+                    )?;
                 }
                 Some(HttpEvent::Format(err)) => {
                     return Err(ModelError::FormatError(self.redact(&err)));
                 }
-                Some(HttpEvent::Transport(err)) => {
-                    return Err(ModelError::Network(self.redact(&err)));
+                Some(HttpEvent::Transport {
+                    message: err,
+                    timed_out,
+                }) => {
+                    return Err(ModelError::transport(self.redact(&err), timed_out));
                 }
                 Some(first) => {
                     let mut parser = SseParser::new();
@@ -560,7 +637,7 @@ impl Anthropic {
                         match ev {
                             HttpEvent::Bytes(chunk) => {
                                 let proceed = parser.push(&chunk, &mut |name, data| {
-                                    self.on_sse_event(name, data, &mut state, on_chunk)
+                                    self.on_sse_event(name, data, req, &mut state, on_chunk)
                                 })?;
                                 if !proceed {
                                     done = true;
@@ -568,8 +645,8 @@ impl Anthropic {
                                 }
                             }
                             HttpEvent::Eof => break,
-                            HttpEvent::Transport(err) => {
-                                return Err(ModelError::Network(self.redact(&err)));
+                            HttpEvent::Transport { message: err, .. } => {
+                                return Err(ModelError::StreamInterrupted(self.redact(&err)));
                             }
                             HttpEvent::Format(err) => {
                                 return Err(ModelError::FormatError(self.redact(&err)));
@@ -579,9 +656,14 @@ impl Anthropic {
                         current = rx.recv()?;
                     }
                     if !done {
-                        parser.finish(&mut |name, data| {
-                            self.on_sse_event(name, data, &mut state, on_chunk)
+                        done = !parser.finish(&mut |name, data| {
+                            self.on_sse_event(name, data, req, &mut state, on_chunk)
                         })?;
+                    }
+                    if !done {
+                        return Err(ModelError::StreamInterrupted(
+                            "stream ended before message_stop".into(),
+                        ));
                     }
                     state
                         .reasoning_tail
@@ -600,6 +682,7 @@ impl Anthropic {
         &self,
         name: &str,
         data: &str,
+        req: &Request,
         state: &mut StreamState,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<bool, ModelError> {
@@ -624,11 +707,8 @@ impl Anthropic {
                 self.redact(&format!("stream error: {data}")),
             )),
             "message_start" => {
-                if let Some(tokens) = value
-                    .pointer("/message/usage/input_tokens")
-                    .and_then(Value::as_u64)
-                {
-                    state.input_tokens = tokens;
+                if let Some(usage) = value.pointer("/message/usage") {
+                    state.apply_usage_obj(usage);
                 }
                 Ok(true)
             }
@@ -637,15 +717,25 @@ impl Anthropic {
                 Ok(true)
             }
             "content_block_delta" => {
-                note_block_delta(&value, state, on_chunk)?;
+                note_block_delta(&value, state, &mut |chunk| match chunk {
+                    StreamChunk::ToolArguments {
+                        name,
+                        argument_bytes,
+                    } => {
+                        if req.tools.iter().any(|tool| tool.name == name) {
+                            on_chunk(StreamChunk::ToolArguments {
+                                name,
+                                argument_bytes,
+                            });
+                        }
+                    }
+                    other => on_chunk(other),
+                })?;
                 Ok(true)
             }
             "message_delta" => {
-                if let Some(tokens) = value
-                    .pointer("/usage/output_tokens")
-                    .and_then(Value::as_u64)
-                {
-                    state.output_tokens = tokens;
+                if let Some(usage) = value.get("usage") {
+                    state.apply_usage_obj(usage);
                 }
                 Ok(true)
             }
@@ -655,6 +745,7 @@ impl Anthropic {
     }
 
     fn assemble_stream(&self, state: StreamState, req: &Request) -> Result<Response, ModelError> {
+        let usage = state.to_usage();
         let mut calls = Vec::new();
         for (_, slot) in state.tools {
             let name = slot
@@ -694,10 +785,7 @@ impl Anthropic {
         Ok(Response {
             text,
             tool_calls: calls,
-            usage: Usage {
-                input_tokens: state.input_tokens,
-                output_tokens: state.output_tokens,
-            },
+            usage,
         })
     }
 }
@@ -794,6 +882,12 @@ fn note_block_delta(
                 .and_then(Value::as_str)
             {
                 slot.arguments.push_str(partial);
+                if let Some(name) = &slot.name {
+                    on_chunk(StreamChunk::ToolArguments {
+                        name,
+                        argument_bytes: slot.arguments.len(),
+                    });
+                }
             }
         }
         _ => {}
@@ -818,6 +912,43 @@ fn attach_thinking(calls: &mut [ToolCall], thinking: Vec<Value>) -> Result<(), M
         first.thought_signature = Some(format!("{ANTHROPIC_THINKING_TAG}{raw}"));
     }
     Ok(())
+}
+
+/// Attaches `cache_control: {"type": "ephemeral"}` to the last non-empty content block of a message.
+fn attach_cache_breakpoint(message: &mut Value) {
+    let Some(obj) = message.as_object_mut() else {
+        return;
+    };
+    let Some(content) = obj.get_mut("content") else {
+        return;
+    };
+    if let Some(text) = content
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    {
+        *content = json!([{
+            "type": "text",
+            "text": text,
+            "cache_control": {"type": "ephemeral"}
+        }]);
+        return;
+    }
+    if let Some(blocks) = content.as_array_mut() {
+        for block in blocks.iter_mut().rev() {
+            let Some(b) = block.as_object_mut() else {
+                continue;
+            };
+            let is_empty_text = b.get("type").and_then(Value::as_str) == Some("text")
+                && b.get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(str::is_empty);
+            if !is_empty_text {
+                b.insert("cache_control".into(), json!({"type": "ephemeral"}));
+                return;
+            }
+        }
+    }
 }
 
 /// Thinking blocks stored by `attach_thinking` on an assistant turn's tool calls.
@@ -866,6 +997,14 @@ impl Model for Anthropic {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
+        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        if caps.streaming == crate::model_catalog::SupportState::Unsupported {
+            let resp = self.complete_cancellable(req, cancel)?;
+            if let Some(text) = &resp.text {
+                on_chunk(StreamChunk::Text(text));
+            }
+            return Ok(resp);
+        }
         self.complete_stream_inner(req, cancel, on_chunk)
     }
 
@@ -879,9 +1018,7 @@ impl Model for Anthropic {
                 .map_err(|e| ModelError::FormatError(self.redact(&e.to_string())))?,
             Err(ureq::Error::Status(code, response)) => {
                 let body = response.into_string().unwrap_or_default();
-                return Err(ModelError::Network(
-                    self.redact(&format!("HTTP {code}: {body}")),
-                ));
+                return Err(ModelError::http(code, self.redact(&body)));
             }
             Err(err) => return Err(ModelError::Network(self.redact(&err.to_string()))),
         };
@@ -896,5 +1033,37 @@ impl Model for Anthropic {
         ids.sort();
         ids.dedup();
         Ok(ids)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compacted_consecutive_assistant_turns_merge_cleanly() {
+        let msgs = vec![
+            Message::user("goal"),
+            Message::assistant("summary", Vec::new()),
+            Message::assistant(
+                "",
+                vec![ToolCall {
+                    id: "t1".into(),
+                    name: "read".into(),
+                    arguments: r#"{"path":"a"}"#.into(),
+                    thought_signature: None,
+                }],
+            ),
+            Message::tool("contents", "t1"),
+        ];
+        let encoded = Anthropic::anthropic_messages(&msgs, false).unwrap();
+        assert_eq!(encoded.len(), 3, "assistant turns must merge: {encoded:?}");
+        assert_eq!(encoded[0]["role"], "user");
+        assert_eq!(encoded[1]["role"], "assistant");
+        assert_eq!(encoded[2]["role"], "user");
+        let blocks = encoded[1]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[1]["type"], "tool_use");
     }
 }

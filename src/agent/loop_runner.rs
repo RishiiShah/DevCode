@@ -1,7 +1,11 @@
-use crate::agent::model::{CancelToken, Message, Model, ModelError, Request, Role, StreamChunk};
+use crate::agent::model::{
+    CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Role,
+    StreamChunk, UsageTotals,
+};
 use crate::agent::tool::ToolRegistry;
 use crate::discipline::summary::TaskSummary;
 use crate::profile::Profile;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +21,7 @@ pub enum ExitReason {
     FormatErrorLimitExceeded,
     RateLimited,
     NoProgress,
+    BudgetExceeded,
     Cancelled,
 }
 
@@ -31,6 +36,8 @@ pub enum ProgressEvent {
     Assistant { text: String },
     /// A tool call is about to run.
     ToolCall { name: String, summary: String },
+    /// Preparation only; arguments remain untrusted until response validation finishes.
+    ToolArguments { name: String, argument_bytes: usize },
     /// A tool call finished; `preview` is the first line(s) of its output.
     ToolResult {
         name: String,
@@ -41,6 +48,15 @@ pub enum ProgressEvent {
     },
     /// Cumulative token usage after a model response.
     Usage { input: u64, output: u64 },
+    /// Detailed per-request usage, overhead, and verified cost (if pricing is known).
+    UsageDetail(Box<RequestUsage>),
+    /// Estimated active context occupancy when the provider omits usage metrics.
+    ContextEstimate { tokens: u64 },
+    /// Conversation history was compacted.
+    Compacted {
+        before_tokens: u64,
+        after_tokens: u64,
+    },
     /// The model request failed on a dropped connection and is being retried from the start;
     /// text streamed by the failed attempt is void.
     Retry {
@@ -48,12 +64,107 @@ pub enum ProgressEvent {
         max: usize,
         reason: String,
     },
+    /// A configured same-provider fallback is about to receive the current request.
+    ModelFallback { model: String },
     /// A message the user sent during the run went to the model.
     Steered { text: String },
 }
 
 /// Retries for a model request that fails on a dropped connection (reset, timeout, early end).
 const NETWORK_RETRIES: usize = 3;
+
+/// Exponential backoff (1, 2, 4, ... seconds, capped) with bounded ±20% jitter so parallel
+/// sessions do not retry in lockstep. `attempt` is 1-based; `entropy` only selects the offset.
+pub fn retry_backoff(attempt: usize, entropy: u64) -> Duration {
+    let shift = attempt.saturating_sub(1).min(4) as u32;
+    let base_ms = 1_000u64 << shift;
+    let span = base_ms / 5;
+    let offset = if span == 0 {
+        0
+    } else {
+        entropy % (span * 2 + 1)
+    };
+    Duration::from_millis(base_ms - span + offset)
+}
+
+pub(crate) fn retry_entropy() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos() as u64
+}
+
+/// Replaces old turns with the bounded deterministic summary. Shared by the pre-flight
+/// budget check and the post-response safety check.
+#[allow(clippy::too_many_arguments)]
+fn compact_history(
+    messages: &mut Vec<Message>,
+    full_messages: &[Message],
+    tools: &ToolRegistry,
+    context: Option<(&std::path::Path, &crate::config::Config)>,
+    window: u64,
+    system_prompt: &str,
+    tool_schemas_json: &str,
+    reserve: u64,
+    conversation_id: Option<&str>,
+) -> Result<(), ModelError> {
+    let state = crate::agent::session::session_state(tools)?;
+    let default_config = crate::config::Config::default();
+    let config = context.map(|(_, config)| config).unwrap_or(&default_config);
+    let diff = state
+        .changes
+        .iter()
+        .map(|(path, old, new)| crate::approval::format_diff(old, new, &path.to_string_lossy()))
+        .collect::<String>();
+    let archive_ref = context.and_then(|(root, _)| {
+        let id = conversation_id?;
+        let path = crate::conversation::archive_path(root, id);
+        if !path.exists() {
+            let _ = crate::conversation::save_archive(root, id, full_messages);
+        }
+        Some(path.display().to_string())
+    });
+    let ctx = crate::discipline::compaction::CompactionContext {
+        context_window: window,
+        active_manifest: state.manifest.as_ref(),
+        current_diff: &diff,
+        config,
+        tool_log: &state.log,
+    };
+    let tasks = tools.task_tracker().map(|t| t.snapshot());
+    *messages = crate::discipline::compaction::compact_messages_bounded_with_tasks(
+        messages,
+        &ctx,
+        system_prompt,
+        tool_schemas_json,
+        reserve,
+        archive_ref.as_deref(),
+        tasks.as_ref(),
+    )
+    .map_err(ModelError::Other)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::retry_backoff;
+    use std::time::Duration;
+
+    #[test]
+    fn backoff_is_bounded_jittered_exponential() {
+        // attempt 1: 800-1200ms, attempt 2: 1600-2400ms, attempt 3: 3200-4800ms.
+        for (attempt, low, high) in [(1, 800, 1_200), (2, 1_600, 2_400), (3, 3_200, 4_800)] {
+            for entropy in [0, 1, 17, 999, u64::MAX] {
+                let delay = retry_backoff(attempt, entropy);
+                assert!(delay >= Duration::from_millis(low), "{attempt} {delay:?}");
+                assert!(delay <= Duration::from_millis(high), "{attempt} {delay:?}");
+            }
+        }
+        // A cap keeps a long retry ladder from stalling a turn indefinitely.
+        assert!(retry_backoff(50, u64::MAX) <= Duration::from_millis(19_200));
+        assert!(retry_backoff(0, 0) >= Duration::from_millis(800));
+    }
+}
 
 /// Connection-level failures are worth retrying; HTTP status errors were already retried (or
 /// are final, like 401) inside the provider.
@@ -122,6 +233,7 @@ pub struct LoopLimits {
     pub max_wall_time: Duration,
     pub max_consecutive_format_errors: usize,
     pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u64>,
     pub trace: bool,
     pub progress: Option<ProgressSink>,
     /// When a progress sink is set, deliver assistant text as it arrives.
@@ -131,6 +243,17 @@ pub struct LoopLimits {
     /// Earlier turns of the conversation; the new user message is appended to them.
     pub history: Vec<Message>,
     pub steer: Option<SteerInbox>,
+    pub conversation_id: Option<String>,
+    /// Bounded recovery prompts injected for alternating/stalled tool loops before NoProgress.
+    pub max_no_progress_recoveries: usize,
+    /// Optional session budget overrides (merged with `Config::budget`).
+    pub budget: crate::config::BudgetConfig,
+    /// Verified pricing metadata used to compute per-request cost.
+    pub pricing: Option<crate::model_catalog::ModelPricing>,
+    /// Prior cumulative usage carried into this run (for session-wide budgets).
+    pub initial_usage: UsageTotals,
+    /// Optional per-tool execution timeout ceiling.
+    pub tool_timeout: Option<Duration>,
 }
 
 impl LoopLimits {
@@ -168,12 +291,19 @@ impl Default for LoopLimits {
             max_wall_time: Duration::from_secs(30 * 60), // 30 minutes
             max_consecutive_format_errors: 3,
             context_window: None,
+            max_output_tokens: None,
             trace: false,
             progress: None,
             stream: true,
             cancel: None,
             history: Vec::new(),
             steer: None,
+            conversation_id: None,
+            max_no_progress_recoveries: 2,
+            budget: Default::default(),
+            pricing: None,
+            initial_usage: Default::default(),
+            tool_timeout: None,
         }
     }
 }
@@ -184,10 +314,70 @@ pub struct LoopResult {
     pub steps: usize,
     pub total_input_tokens: u64,
     pub total_output_tokens: u64,
+    pub usage: UsageTotals,
+    pub last_request_usage: Option<RequestUsage>,
+    pub compactions: usize,
     pub messages: Vec<Message>,
+    /// Full uncompacted conversation messages when compaction ran during this run.
+    pub full_messages: Option<Vec<Message>>,
     pub summary: Option<TaskSummary>,
     pub verification: Option<String>,
     pub no_progress: Option<(String, usize)>,
+    pub fallback_models: Vec<String>,
+}
+
+/// Measures token overhead of a complete model request by prompt component.
+pub fn measure_prompt_overhead(req: &Request) -> RequestOverhead {
+    let sys_tokens = crate::discipline::compaction::estimate_tokens(&req.system_prompt);
+    let schemas_json = serde_json::to_string(&req.tools).unwrap_or_default();
+    let schema_tokens = crate::discipline::compaction::estimate_tokens(&schemas_json);
+    let total = crate::discipline::compaction::estimate_request_tokens(
+        &req.system_prompt,
+        &req.messages,
+        &schemas_json,
+    );
+    let msg_tokens = total
+        .saturating_sub(sys_tokens)
+        .saturating_sub(schema_tokens);
+    RequestOverhead {
+        system_prompt_tokens: sys_tokens,
+        tool_schema_tokens: schema_tokens,
+        message_tokens: msg_tokens,
+        estimated_total_input_tokens: total,
+    }
+}
+
+/// Builds the loop system prompt from the profile, project test command, active model,
+/// and initial task list so prompt prefixes stay identical across steps in a turn.
+pub fn system_prompt_for_config(
+    profile: Profile,
+    config: Option<&crate::config::Config>,
+    tasks_summary: Option<&str>,
+) -> String {
+    let test_cmd = config.and_then(|c| c.verification.test_command.as_deref());
+    let mut system_prompt = profile.system_prompt_for(test_cmd);
+    if let Some(p) = config
+        .and_then(|c| c.provider.as_ref())
+        .filter(|p| !p.model.trim().is_empty())
+    {
+        let provider_label = p
+            .connector
+            .as_deref()
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or(match p.kind {
+                crate::config::ProviderKind::OpenaiCompat => "openai-compatible",
+                crate::config::ProviderKind::Anthropic => "anthropic",
+            });
+        system_prompt.push_str(&format!(
+            "\nActive model: {} ({provider_label})",
+            p.model.trim()
+        ));
+    }
+    if let Some(summary) = tasks_summary {
+        system_prompt.push_str("\nActive tasks:\n");
+        system_prompt.push_str(summary);
+    }
+    system_prompt
 }
 
 /// Executes the core agent loop with profile-based permissions and system prompts.
@@ -233,11 +423,14 @@ fn run_loop(
     let mut verification = None;
     let mut no_progress = None;
     let mut seen = std::collections::HashMap::<(String, String), usize>::new();
-    let mut last_tool_fingerprint: Option<(String, String, String)> = None;
-    let mut identical_tool_streak = 0usize;
+    let mut tracker = ProgressTracker::default();
+    let mut active_reads: Vec<ActiveRead> = Vec::new();
 
     let mut messages = limits.history.clone();
     messages.push(Message::user(initial_user_message));
+    let mut full_messages = messages.clone();
+    let mut compacted_in_run = false;
+    let mut tool_output_bounded = false;
     // The tool log spans the whole session; this run's summary counts only its own entries.
     let log_start = crate::agent::session::session_state(tools)
         .map(|s| s.log.entries.len())
@@ -245,19 +438,59 @@ fn run_loop(
     let mut steps = 0;
     let mut total_input_tokens = 0;
     let mut total_output_tokens = 0;
+    let mut run_usage = UsageTotals::default();
+    let mut last_request_usage: Option<RequestUsage> = None;
+    let mut compactions = 0usize;
     let mut consecutive_format_errors = 0;
+    let mut total_format_errors = 0usize;
+    let max_total_format_errors = limits.max_consecutive_format_errors.saturating_mul(3);
+    let mut task_nudges = 0usize;
     let start_time = Instant::now();
+    let mut last_compaction_step: Option<usize> = None;
+    let mut used_fallback_models = Vec::new();
 
-    // Filter tool schemas based on the active profile's allowlist
-    let tool_schemas: Vec<_> = tools
-        .schemas()
-        .into_iter()
-        .filter(|t| profile.is_tool_allowed(&t.name))
-        .collect();
+    let effective_budget = merge_budget(&limits.budget, context.map(|(_, c)| &c.budget));
+    let effective_pricing = limits
+        .pricing
+        .clone()
+        .or_else(|| context.and_then(|(_, c)| c.provider.as_ref().and_then(|p| p.pricing.clone())));
+
+    // Filter tool schemas based on the active profile's allowlist and model capabilities.
+    let tools_unsupported = context
+        .and_then(|(_, c)| c.provider.as_ref())
+        .is_some_and(|p| {
+            crate::model_catalog::resolve(p, None).capabilities.tools
+                == crate::model_catalog::SupportState::Unsupported
+        });
+    let tool_schemas: Vec<_> = if tools_unsupported {
+        Vec::new()
+    } else {
+        tools
+            .schemas()
+            .into_iter()
+            .filter(|t| profile.is_tool_allowed(&t.name))
+            .collect()
+    };
+    let tool_schemas_json = serde_json::to_string(&tool_schemas).unwrap_or_default();
+
+    // Build system_prompt once before the loop so prompt prefixes remain byte-identical
+    // across steps for provider prompt caching.
+    let initial_tasks_summary = tools.task_tracker().and_then(|t| {
+        let list = t.snapshot();
+        (!list.is_empty()).then(|| list.format_summary())
+    });
+    let system_prompt = system_prompt_for_config(
+        profile,
+        context.map(|(_, c)| c),
+        initial_tasks_summary.as_deref(),
+    );
 
     let exit_reason = 'agent: loop {
         if limits.is_cancelled() {
             break ExitReason::Cancelled;
+        }
+        if budget_exceeded(&effective_budget, &limits.initial_usage, &run_usage) {
+            break ExitReason::BudgetExceeded;
         }
         if steps >= limits.max_steps {
             break ExitReason::StepLimitExceeded;
@@ -267,18 +500,85 @@ fn run_loop(
             break ExitReason::TimeLimitExceeded;
         }
         if steps > 0 {
+            let before = messages.len();
             limits.take_steering(&mut messages);
+            if messages.len() > before {
+                full_messages.extend_from_slice(&messages[before..]);
+            }
         }
 
+        // Budget the complete next request before sending it: system prompt, every message
+        // (including tool results appended since the last response), tool schemas, and a
+        // reserve for the answer. Provider usage is only known after a request, so waiting for
+        // the post-response check lets the next request overflow.
+        let mut request_input_tokens = crate::discipline::compaction::estimate_request_tokens(
+            &system_prompt,
+            &messages,
+            &tool_schemas_json,
+        );
+        let mut step_compaction: Option<(u64, u64)> = None;
+        if let Some(window) = limits.context_window.filter(|w| *w > 0) {
+            let reserve =
+                crate::discipline::compaction::output_reserve_for(window, limits.max_output_tokens);
+            let mut estimated = request_input_tokens.saturating_add(reserve);
+            let hard_overflow = estimated > window;
+            let cooled_due = crate::discipline::compaction::compaction_due(
+                steps,
+                last_compaction_step,
+                estimated,
+                window,
+            );
+            if messages.len() > 1 && (hard_overflow || cooled_due) {
+                let before_est = request_input_tokens;
+                compact_history(
+                    &mut messages,
+                    &full_messages,
+                    tools,
+                    context,
+                    window,
+                    &system_prompt,
+                    &tool_schemas_json,
+                    reserve,
+                    limits.conversation_id.as_deref(),
+                )?;
+                active_reads.clear();
+                compacted_in_run = true;
+                compactions += 1;
+                run_usage.compactions += 1;
+                last_compaction_step = Some(steps);
+                request_input_tokens = crate::discipline::compaction::estimate_request_tokens(
+                    &system_prompt,
+                    &messages,
+                    &tool_schemas_json,
+                );
+                step_compaction = Some((before_est, request_input_tokens));
+                estimated = request_input_tokens.saturating_add(reserve);
+                limits.emit(ProgressEvent::Compacted {
+                    before_tokens: before_est,
+                    after_tokens: request_input_tokens,
+                });
+            }
+            if estimated > window {
+                return Err(ModelError::Other(format!(
+                    "request (~{estimated} tokens incl. {reserve}-token output reserve) exceeds the {window}-token context window; shorten it or set provider.context_window"
+                )));
+            }
+        }
+
+        let sys_tokens = crate::discipline::compaction::estimate_tokens(&system_prompt);
+        let schema_tokens = crate::discipline::compaction::estimate_tokens(&tool_schemas_json);
+        let msg_tokens = request_input_tokens
+            .saturating_sub(sys_tokens)
+            .saturating_sub(schema_tokens);
+        let overhead = RequestOverhead {
+            system_prompt_tokens: sys_tokens,
+            tool_schema_tokens: schema_tokens,
+            message_tokens: msg_tokens,
+            estimated_total_input_tokens: request_input_tokens,
+        };
+
         let req = Request {
-            system_prompt: match context.and_then(|(_, c)| c.verification.test_command.as_deref()) {
-                Some(cmd) if profile == Profile::Build => format!(
-                    "{}\nConfigured test command: {}",
-                    profile.system_prompt(),
-                    cmd
-                ),
-                _ => profile.system_prompt().to_string(),
-            },
+            system_prompt: system_prompt.clone(),
             messages: messages.clone(),
             tools: tool_schemas.clone(),
         };
@@ -286,46 +586,41 @@ fn run_loop(
         let step_start = Instant::now();
         limits.emit(ProgressEvent::Thinking { step: steps + 1 });
         let mut network_retries = 0;
-        let completion = loop {
-            let attempt = if limits.stream && limits.progress.is_some() {
-                let mut buffer = String::new();
-                let mut reasoning_buffer = String::new();
-                model.complete_stream_cancellable(&req, limits.cancel.as_ref(), &mut |chunk| {
-                    match chunk {
-                        StreamChunk::Text(delta) => {
-                            buffer.push_str(delta);
-                            if !buffer.trim().is_empty() {
-                                limits.emit(ProgressEvent::Assistant {
-                                    text: buffer.clone(),
-                                });
-                            }
-                        }
-                        StreamChunk::Reasoning(delta) => {
-                            reasoning_buffer.push_str(delta);
-                            if !reasoning_buffer.trim().is_empty() {
-                                limits.emit(ProgressEvent::Reasoning {
-                                    text: reasoning_buffer.clone(),
-                                });
-                            }
-                        }
-                    }
-                })
-            } else {
-                model.complete_cancellable(&req, limits.cancel.as_ref())
-            };
-            match attempt {
-                Err(ModelError::Network(reason))
-                    if network_retries < NETWORK_RETRIES && retryable_network_error(&reason) =>
+        let base_cancel = limits.cancel.clone().unwrap_or_default();
+        let request_cancel = start_time.checked_add(limits.max_wall_time).map_or_else(
+            || base_cancel.clone(),
+            |deadline| base_cancel.until(deadline),
+        );
+        let mut last_streamed = false;
+        let mut first_output_ms = None;
+        let mut stream_callback_us = None;
+        let mut completion = loop {
+            if request_cancel.is_cancelled() {
+                break Err(ModelError::Cancelled);
+            }
+            let attempt = complete_request(model, &req, &request_cancel, limits);
+            first_output_ms = attempt.first_output_ms;
+            stream_callback_us = attempt.callback_us;
+            let streamed = attempt.first_output_ms.is_some();
+            if request_cancel.is_cancelled() {
+                break Err(ModelError::Cancelled);
+            }
+            last_streamed |= streamed;
+            match attempt.result {
+                Err(ModelError::Network(reason) | ModelError::Timeout(reason))
+                    if !streamed
+                        && network_retries < NETWORK_RETRIES
+                        && retryable_network_error(&reason) =>
                 {
                     network_retries += 1;
                     limits.emit(ProgressEvent::Retry {
                         attempt: network_retries,
                         max: NETWORK_RETRIES,
-                        reason: reason.clone(),
+                        reason: model.redact_sensitive(&reason),
                     });
-                    let backoff = Duration::from_secs(1 << (network_retries - 1));
+                    let backoff = retry_backoff(network_retries, retry_entropy());
                     if let Err(e) =
-                        crate::agent::sse::sleep_cancellable(limits.cancel.as_ref(), backoff)
+                        crate::agent::sse::sleep_cancellable(Some(&request_cancel), backoff)
                     {
                         break Err(e);
                     }
@@ -333,26 +628,110 @@ fn run_loop(
                 other => break other,
             }
         };
+        let mut response_pricing = effective_pricing.clone();
+        let mut response_model = context
+            .and_then(|(_, c)| c.provider.as_ref())
+            .map(|p| p.model.clone());
+        if let Some((_, config)) = context {
+            if let Some(provider) = &config.provider {
+                let mut tried = std::collections::HashSet::from([provider.model.clone()]);
+                for id in config.fallback_models.iter().take(3) {
+                    if last_streamed
+                        || request_cancel.is_cancelled()
+                        || !fallback_eligible(&completion)
+                    {
+                        break;
+                    }
+                    if !tried.insert(id.clone()) {
+                        continue;
+                    }
+                    let mut candidate = provider.clone();
+                    candidate.model = id.clone();
+                    candidate.context_window = 0;
+                    candidate.capabilities = None;
+                    candidate.pricing = None;
+                    candidate.extra_body.remove("thinking");
+                    candidate.extra_body.remove("reasoning_effort");
+                    candidate.extra_body.remove("reasoning");
+                    let cache = crate::credentials::config_dir()
+                        .ok()
+                        .and_then(|dir| crate::model_catalog::load(&dir, &candidate));
+                    let resolved = crate::model_catalog::resolve(&candidate, cache.as_ref());
+                    let reserve = crate::discipline::compaction::output_reserve_for(
+                        resolved.context_window,
+                        Some(resolved.max_output_tokens),
+                    );
+                    if (effective_budget.max_cost_usd_micros.is_some()
+                        && resolved.pricing.is_none())
+                        || request_input_tokens.saturating_add(reserve) > resolved.context_window
+                        || resolved.capabilities.chat
+                            == crate::model_catalog::SupportState::Unsupported
+                        || (!req.tools.is_empty()
+                            && resolved.capabilities.tools
+                                == crate::model_catalog::SupportState::Unsupported)
+                    {
+                        continue;
+                    }
+                    let fallback = crate::build_model(candidate)
+                        .map_err(|e| ModelError::Other(e.to_string()))?;
+                    limits.emit(ProgressEvent::ModelFallback { model: id.clone() });
+                    used_fallback_models.push(id.clone());
+                    network_retries += 1;
+                    response_model = Some(id.clone());
+                    response_pricing = resolved.pricing;
+                    let attempt =
+                        complete_request(fallback.as_ref(), &req, &request_cancel, limits);
+                    first_output_ms = attempt.first_output_ms;
+                    stream_callback_us = attempt.callback_us;
+                    last_streamed |= attempt.first_output_ms.is_some();
+                    completion = attempt.result;
+                }
+            }
+        }
+        if request_cancel.is_cancelled() {
+            completion = Err(ModelError::Cancelled);
+        }
         let mut response = match completion {
             Ok(resp) => {
                 consecutive_format_errors = 0;
                 resp
             }
-            Err(ModelError::Cancelled) => break ExitReason::Cancelled,
+            Err(ModelError::Cancelled) => {
+                break if limits.is_cancelled() {
+                    ExitReason::Cancelled
+                } else if start_time.elapsed() >= limits.max_wall_time {
+                    ExitReason::TimeLimitExceeded
+                } else {
+                    ExitReason::Cancelled
+                };
+            }
             Err(ModelError::FormatError(err_msg)) => {
+                run_usage.retries += 1;
                 consecutive_format_errors += 1;
-                if consecutive_format_errors >= limits.max_consecutive_format_errors {
+                total_format_errors += 1;
+                if consecutive_format_errors >= limits.max_consecutive_format_errors
+                    || (max_total_format_errors > 0
+                        && total_format_errors >= max_total_format_errors)
+                {
                     break ExitReason::FormatErrorLimitExceeded;
                 }
-                messages.push(Message {
-                    role: Role::User,
-                    content: format!("Format error: {}. Please output valid format.", err_msg),
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
-                });
+                let recovery = format!(
+                    "Format error: {err_msg}. Please reply with plain text or a valid tool call matching the declared JSON schema."
+                );
+                if let Some(last) = messages
+                    .last_mut()
+                    .filter(|m| m.role == Role::User && m.content.starts_with("Format error:"))
+                {
+                    last.content = recovery.clone();
+                } else {
+                    messages.push(Message::user(recovery.clone()));
+                }
+                full_messages.push(Message::user(recovery));
                 continue;
             }
-            Err(ModelError::RateLimited) => break ExitReason::RateLimited,
+            Err(ModelError::RateLimited | ModelError::Http { status: 429, .. }) => {
+                break ExitReason::RateLimited;
+            }
             Err(e) => return Err(e),
         };
 
@@ -363,13 +742,46 @@ fn run_loop(
             call.arguments = model.redact_sensitive(&call.arguments);
         }
         let model_time = step_start.elapsed();
-        total_input_tokens += response.usage.input_tokens;
-        total_output_tokens += response.usage.output_tokens;
+        run_usage.retries += network_retries as u64;
+        let provider_reported = response.usage.is_reported();
+        let out_est = estimate_response_output_tokens(&response);
+        let cost_pico_usd = response_pricing
+            .as_ref()
+            .and_then(|p| p.cost_pico_usd(&response.usage));
+        let req_usage = RequestUsage {
+            model: response_model,
+            first_output_ms,
+            stream_callback_us,
+            usage: response.usage.clone(),
+            estimated_input_tokens: request_input_tokens,
+            estimated_output_tokens: out_est,
+            overhead,
+            cost_pico_usd,
+            provider_reported,
+        };
+        run_usage.record_request(&req_usage);
+        last_request_usage = Some(req_usage.clone());
+        total_input_tokens += if provider_reported {
+            response.usage.input_tokens
+        } else {
+            0
+        };
+        total_output_tokens += if provider_reported {
+            response.usage.output_tokens
+        } else {
+            0
+        };
         steps += 1;
         limits.emit(ProgressEvent::Usage {
             input: total_input_tokens,
             output: total_output_tokens,
         });
+        limits.emit(ProgressEvent::UsageDetail(Box::new(req_usage.clone())));
+        if !provider_reported {
+            limits.emit(ProgressEvent::ContextEstimate {
+                tokens: request_input_tokens.saturating_add(out_est),
+            });
+        }
         if let Some(text) = response.text.as_deref().filter(|t| !t.trim().is_empty()) {
             limits.emit(ProgressEvent::Assistant {
                 text: text.to_string(),
@@ -385,43 +797,101 @@ fn run_loop(
                         "(final)",
                         0,
                         response.text.as_ref().map_or(0, String::len),
-                        &response.usage,
+                        &req_usage,
+                        network_retries as u64,
+                        compactions as u64,
+                        step_compaction,
                         (model_time, Duration::ZERO, Duration::ZERO),
                     )?;
                 }
             }
             // Model produced a final response without any tool calls
             if let Some(text) = response.text {
-                messages.push(Message {
+                let msg = Message {
                     role: Role::Assistant,
                     content: text,
                     tool_calls: Vec::new(),
                     tool_call_id: None,
-                });
+                };
+                full_messages.push(msg.clone());
+                messages.push(msg);
             }
             // A message sent while the model wrote its answer continues the same run.
+            let before = messages.len();
             if limits.take_steering(&mut messages) {
+                full_messages.extend_from_slice(&messages[before..]);
                 continue 'agent;
             }
             if profile == Profile::Build {
+                let task_list = tools
+                    .task_tracker()
+                    .map(|t| t.snapshot())
+                    .unwrap_or_default();
+                let unfinished = task_list.unfinished_required();
+                if !unfinished.is_empty() {
+                    let details = unfinished
+                        .iter()
+                        .map(|t| format!("- {} ({}): {}", t.id, t.status.as_str(), t.title))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if task_nudges < 2 {
+                        task_nudges += 1;
+                        verification = Some(format!(
+                            "Verification Summary: UNVERIFIED. Unfinished required tasks:\n{details}"
+                        ));
+                        let msg = Message::user(format!(
+                            "Unfinished required tasks remain:\n{details}\nComplete them or update task status before finishing."
+                        ));
+                        full_messages.push(msg.clone());
+                        messages.push(msg);
+                        continue;
+                    }
+                    verification = Some(format!(
+                        "Verification Summary: UNVERIFIED. Unfinished required tasks:\n{details}"
+                    ));
+                    break ExitReason::Completed;
+                }
                 if let Some((root, config)) = context {
                     let state = crate::agent::session::session_state(tools)?;
+                    if let Some((task, cmd)) =
+                        task_list
+                            .required_verifications()
+                            .into_iter()
+                            .find(|(_, cmd)| {
+                                state.log.check_status_for_command(cmd)
+                                    != crate::gate::CheckStatus::Fresh
+                            })
+                    {
+                        let reason = format!(
+                            "Task '{}' requires fresh verification command '{}'. Run it before finishing.",
+                            task.id, cmd
+                        );
+                        verification = Some(format!("Verification Summary: UNVERIFIED. {reason}"));
+                        if task_nudges < 2 {
+                            task_nudges += 1;
+                            let msg = Message::user(format!("Verification blocked: {reason}"));
+                            full_messages.push(msg.clone());
+                            messages.push(msg);
+                            continue;
+                        }
+                        break ExitReason::Completed;
+                    }
                     if let Some(hash) = &state.log.test_workspace_hash {
-                        if crate::gate::classify_diff(&state.changes)
-                            == crate::gate::ChangeClass::ClassA
-                            && config
-                                .verification
-                                .test_command
-                                .as_deref()
-                                .is_some_and(|cmd| {
-                                    state.log.check_status_for_command(cmd)
-                                        == crate::gate::CheckStatus::Fresh
-                                })
+                        if config
+                            .verification
+                            .test_command
+                            .as_deref()
+                            .is_some_and(|cmd| {
+                                state.log.check_status_for_command(cmd)
+                                    == crate::gate::CheckStatus::Fresh
+                            })
                             && *hash != crate::agent::session::workspace_hash(root)?
                         {
                             let reason = "Workspace changed since the test command ran. Run the test command again.";
                             verification = Some(format!("Verification Summary: {}", reason));
-                            messages.push(Message::user(reason));
+                            let msg = Message::user(reason);
+                            full_messages.push(msg.clone());
+                            messages.push(msg);
                             continue;
                         }
                     }
@@ -447,7 +917,9 @@ fn run_loop(
                         }
                         Err(e) => {
                             verification = Some(format!("Verification Summary: {}", e));
-                            messages.push(Message::user(format!("Verification blocked: {}", e)));
+                            let msg = Message::user(format!("Verification blocked: {}", e));
+                            full_messages.push(msg.clone());
+                            messages.push(msg);
                             continue;
                         }
                     }
@@ -457,40 +929,126 @@ fn run_loop(
         }
 
         // Assistant invoked one or more tools
-        messages.push(Message {
+        let assistant_call_msg = Message {
             role: Role::Assistant,
             content: response.text.unwrap_or_default(),
             tool_calls: response.tool_calls.clone(),
             tool_call_id: None,
-        });
+        };
+        full_messages.push(assistant_call_msg.clone());
+        messages.push(assistant_call_msg);
 
         let tool_start = Instant::now();
         let wait_before = tools.approval_wait();
         let mut output_bytes = 0;
-        for call in &response.tool_calls {
+        let mut turn_tool_tokens = 0u64;
+        let mut recovery_note: Option<String> = None;
+        let total_calls = response.tool_calls.len();
+        let mut call_idx = 0usize;
+        while call_idx < total_calls {
             if limits.is_cancelled() {
                 break 'agent ExitReason::Cancelled;
             }
-            let edit_path = if matches!(call.name.as_str(), "write_file" | "edit_file") {
+            if start_time.elapsed() >= limits.max_wall_time {
+                break 'agent ExitReason::TimeLimitExceeded;
+            }
+            let first = &response.tool_calls[call_idx];
+            if profile.is_tool_allowed(&first.name) && tools.is_read_only(&first.name) {
+                let mut end_idx = call_idx + 1;
+                while end_idx < total_calls
+                    && profile.is_tool_allowed(&response.tool_calls[end_idx].name)
+                    && tools.is_read_only(&response.tool_calls[end_idx].name)
+                {
+                    end_idx += 1;
+                }
+                if end_idx - call_idx >= 2 {
+                    let batch = &response.tool_calls[call_idx..end_idx];
+                    for call in batch {
+                        limits.emit(ProgressEvent::ToolCall {
+                            name: call.name.clone(),
+                            summary: call_summary(&call.arguments),
+                        });
+                    }
+                    let outcomes = execute_read_batch(tools, batch, limits, start_time);
+                    for (offset, outcome) in outcomes.into_iter().enumerate() {
+                        let call = &batch[offset];
+                        let Some(res) = outcome else {
+                            if limits.is_cancelled() {
+                                break 'agent ExitReason::Cancelled;
+                            }
+                            break 'agent ExitReason::TimeLimitExceeded;
+                        };
+                        let (tool_ok, observation) = match res {
+                            Ok(output) => (true, output),
+                            Err(err) => (
+                                false,
+                                format!("Error executing tool '{}': {}", call.name, err),
+                            ),
+                        };
+                        let observation = model.redact_sensitive(&observation);
+                        record_tool_observation(
+                            call,
+                            tool_ok,
+                            &observation,
+                            None,
+                            context.map(|(r, _)| r),
+                            limits,
+                            total_calls.saturating_sub(call_idx + offset + 1) as u64,
+                            &mut output_bytes,
+                            &mut turn_tool_tokens,
+                            &mut tool_output_bounded,
+                            &mut active_reads,
+                            &mut full_messages,
+                            &mut messages,
+                        );
+                        match tracker.record(
+                            call,
+                            &observation,
+                            tool_ok,
+                            limits.max_no_progress_recoveries,
+                        ) {
+                            ProgressOutcome::Continue(note) => {
+                                if note.is_some() {
+                                    recovery_note = note;
+                                }
+                            }
+                            ProgressOutcome::Halt(label, count) => {
+                                no_progress = Some((label, count));
+                                break 'agent ExitReason::NoProgress;
+                            }
+                        }
+                    }
+                    call_idx = end_idx;
+                    continue;
+                }
+            }
+
+            let call = &response.tool_calls[call_idx];
+            let is_read_only_call = tools.is_read_only(&call.name);
+            let is_file_edit = matches!(call.name.as_str(), "write_file" | "edit_file");
+            let edit_path = if is_file_edit {
                 serde_json::from_str::<serde_json::Value>(&call.arguments)
                     .ok()
                     .and_then(|v| v.get("path").and_then(|p| p.as_str()).map(str::to_owned))
             } else {
                 None
             };
-            let log = crate::agent::session::session_state(tools)?.log;
-            let baseline_required = if profile == Profile::Build
-                && matches!(call.name.as_str(), "write_file" | "edit_file")
-            {
-                context
-                    .and_then(|(_, config)| config.verification.test_command.as_deref())
-                    .filter(|cmd| {
-                        !log.entries.iter().any(|e| {
-                            e.kind == crate::gate::ToolKind::RunCommand && e.detail == *cmd
+            let (baseline_required, edits_before) = if !is_read_only_call {
+                let log = crate::agent::session::session_state(tools)?.log;
+                let baseline = if profile == Profile::Build && is_file_edit {
+                    context
+                        .and_then(|(_, config)| config.verification.test_command.as_deref())
+                        .filter(|cmd| {
+                            !log.entries.iter().any(|e| {
+                                e.kind == crate::gate::ToolKind::RunCommand && e.detail == *cmd
+                            })
                         })
-                    })
+                } else {
+                    None
+                };
+                (baseline, log.entries.len())
             } else {
-                None
+                (None, 0)
             };
             let before = if baseline_required.is_none() {
                 if let (Some((root, _)), Some(path)) = (context, edit_path.as_deref()) {
@@ -501,7 +1059,6 @@ fn run_loop(
             } else {
                 None
             };
-            let edits_before = log.entries.len();
             // Defense in depth: reject any tool outside profile allowlist
             limits.emit(ProgressEvent::ToolCall {
                 name: call.name.clone(),
@@ -517,85 +1074,138 @@ fn run_loop(
                 )
             } else if let Some(cmd) = baseline_required {
                 tool_ok = false;
-                format!("Run the configured test command first: {}. This records whether the problem reproduces.", cmd)
+                format!(
+                    "Run the configured test command first: {}. This records whether the problem reproduces.",
+                    cmd
+                )
             } else {
-                tools.take_diff();
-                match tools.execute(call) {
-                    Ok(output) => output,
-                    Err(err) => {
+                if !is_read_only_call {
+                    tools.take_diff();
+                }
+                let exec_start = Instant::now();
+                let res = tools.execute(call);
+                let dur = exec_start.elapsed();
+                match limits.tool_timeout.filter(|t| dur > *t) {
+                    Some(t) => {
                         tool_ok = false;
-                        format!("Error executing tool '{}': {}", call.name, err)
+                        format!(
+                            "Error executing tool '{}': timed out after {:?}",
+                            call.name, t
+                        )
                     }
+                    None => match res {
+                        Ok(output) => output,
+                        Err(err) => {
+                            tool_ok = false;
+                            format!("Error executing tool '{}': {}", call.name, err)
+                        }
+                    },
                 }
             };
 
             let observation = model.redact_sensitive(&observation);
-            limits.emit(ProgressEvent::ToolResult {
-                name: call.name.clone(),
-                ok: tool_ok,
-                preview: preview_lines(&observation),
-                diff: tools.take_diff().map(|d| model.redact_sensitive(&d)),
-            });
-            output_bytes += observation.len();
-            messages.push(Message::tool(observation.clone(), &call.id));
-            if let Some((root, config)) = context {
-                let state = crate::agent::session::session_state(tools)?;
-                if call.name == "run_command" {
-                    if let Some(cmd) = config.verification.test_command.as_deref() {
+            let diff = if is_read_only_call {
+                None
+            } else {
+                tools.take_diff().map(|d| model.redact_sensitive(&d))
+            };
+            record_tool_observation(
+                call,
+                tool_ok,
+                &observation,
+                diff,
+                context.map(|(r, _)| r),
+                limits,
+                total_calls.saturating_sub(call_idx + 1) as u64,
+                &mut output_bytes,
+                &mut turn_tool_tokens,
+                &mut tool_output_bounded,
+                &mut active_reads,
+                &mut full_messages,
+                &mut messages,
+            );
+            if !is_read_only_call {
+                if let Some((root, config)) = context {
+                    let state = crate::agent::session::session_state(tools)?;
+                    if call.name == "run_command" {
+                        if let Some(cmd) = config.verification.test_command.as_deref() {
+                            if state.log.entries.iter().skip(edits_before).any(|e| {
+                                e.kind == crate::gate::ToolKind::RunCommand && e.detail == cmd
+                            }) {
+                                tools
+                                    .set_test_workspace_hash(crate::agent::session::workspace_hash(
+                                        root,
+                                    )?)
+                                    .map_err(ModelError::Other)?;
+                            }
+                        }
+                    }
+                    let mutated_files = state.log.entries.iter().skip(edits_before).any(|e| {
+                        matches!(
+                            e.kind,
+                            crate::gate::ToolKind::FileEdit
+                                | crate::gate::ToolKind::CommandFileChange
+                        )
+                    });
+                    if mutated_files {
+                        tracker.on_workspace_edit();
+                        active_reads.clear();
+                    }
+                    if let Some(path) = edit_path {
                         if state
                             .log
                             .entries
                             .iter()
                             .skip(edits_before)
-                            .any(|e| e.kind == crate::gate::ToolKind::RunCommand && e.detail == cmd)
+                            .any(|e| e.kind == crate::gate::ToolKind::FileEdit)
                         {
-                            tools
-                                .set_test_workspace_hash(crate::agent::session::workspace_hash(
-                                    root,
-                                )?)
-                                .map_err(ModelError::Other)?;
-                        }
-                    }
-                }
-                if let Some(path) = edit_path {
-                    if state
-                        .log
-                        .entries
-                        .iter()
-                        .skip(edits_before)
-                        .any(|e| e.kind == crate::gate::ToolKind::FileEdit)
-                    {
-                        if let Some(hash) = before {
-                            seen.entry((path.clone(), hash)).or_insert(1);
-                        }
-                        if let Some(hash) = state_hash(root, &path)? {
-                            let count = seen.entry((path.clone(), hash)).or_default();
-                            if *count >= 2 {
-                                no_progress = Some((path, *count + 1));
-                                break 'agent ExitReason::NoProgress;
+                            if let Some(hash) = before {
+                                seen.entry((path.clone(), hash)).or_insert(1);
                             }
-                            *count += 1;
+                            if let Some(hash) = state_hash(root, &path)? {
+                                let count = seen.entry((path.clone(), hash)).or_default();
+                                if *count >= 2 {
+                                    no_progress = Some((path, *count + 1));
+                                    break 'agent ExitReason::NoProgress;
+                                }
+                                *count += 1;
+                                if *count == 2 && recovery_note.is_none() {
+                                    recovery_note = Some(format!(
+                                        "Note: '{path}' returned to an earlier state. Avoid edit-revert-edit cycles; verify what failed before editing again."
+                                    ));
+                                }
+                            }
                         }
                     }
+                } else if tool_ok
+                    && matches!(call.name.as_str(), "write_file" | "edit_file" | "patch")
+                {
+                    tracker.on_workspace_edit();
+                    active_reads.clear();
                 }
             }
-            if tool_ok && matches!(call.name.as_str(), "read_file" | "glob" | "grep") {
-                let fingerprint = (call.name.clone(), call.arguments.clone(), observation);
-                if last_tool_fingerprint.as_ref() == Some(&fingerprint) {
-                    identical_tool_streak += 1;
-                } else {
-                    identical_tool_streak = 1;
-                    last_tool_fingerprint = Some(fingerprint);
+            match tracker.record(
+                call,
+                &observation,
+                tool_ok,
+                limits.max_no_progress_recoveries,
+            ) {
+                ProgressOutcome::Continue(note) => {
+                    if note.is_some() {
+                        recovery_note = note;
+                    }
                 }
-                if identical_tool_streak >= 3 {
-                    let label = format!("{} {}", call.name, call_summary(&call.arguments));
-                    no_progress = Some((label.trim().to_string(), identical_tool_streak));
+                ProgressOutcome::Halt(label, count) => {
+                    no_progress = Some((label, count));
                     break 'agent ExitReason::NoProgress;
                 }
-            } else {
-                last_tool_fingerprint = None;
-                identical_tool_streak = 0;
             }
+            call_idx += 1;
+        }
+        if let Some(note) = recovery_note {
+            let msg = Message::user(note);
+            full_messages.push(msg.clone());
+            messages.push(msg);
         }
 
         if limits.trace {
@@ -619,41 +1229,74 @@ fn run_loop(
                     &names,
                     response.tool_calls.iter().map(|c| c.arguments.len()).sum(),
                     output_bytes,
-                    &response.usage,
+                    &req_usage,
+                    network_retries as u64,
+                    compactions as u64,
+                    step_compaction,
                     (model_time, tool_start.elapsed().saturating_sub(wait), wait),
                 )?;
             }
         }
         // Context compaction check if context_window limit is set
-        if let Some(window) = limits.context_window {
-            if crate::discipline::compaction::should_compact(
+        if let Some(window) = limits.context_window.filter(|w| *w > 0) {
+            if crate::discipline::compaction::compaction_due(
+                steps,
+                last_compaction_step,
                 response
                     .usage
                     .input_tokens
                     .saturating_add(response.usage.output_tokens),
                 window,
             ) {
-                let state = crate::agent::session::session_state(tools)?;
-                let default_config = crate::config::Config::default();
-                let config = context.map(|(_, config)| config).unwrap_or(&default_config);
-                let diff = state
-                    .changes
-                    .iter()
-                    .map(|(path, old, new)| {
-                        crate::approval::format_diff(old, new, &path.to_string_lossy())
-                    })
-                    .collect::<String>();
-                let ctx = crate::discipline::compaction::CompactionContext {
-                    context_window: window,
-                    active_manifest: state.manifest.as_ref(),
-                    current_diff: &diff,
-                    config,
-                    tool_log: &state.log,
-                };
-                messages = crate::discipline::compaction::compact_messages(&messages, &ctx);
+                let reserve = crate::discipline::compaction::output_reserve_for(
+                    window,
+                    limits.max_output_tokens,
+                );
+                let before_est = request_input_tokens;
+                compact_history(
+                    &mut messages,
+                    &full_messages,
+                    tools,
+                    context,
+                    window,
+                    &system_prompt,
+                    &tool_schemas_json,
+                    reserve,
+                    limits.conversation_id.as_deref(),
+                )?;
+                active_reads.clear();
+                compacted_in_run = true;
+                compactions += 1;
+                run_usage.compactions += 1;
+                last_compaction_step = Some(steps);
+                let after_est = crate::discipline::compaction::estimate_request_tokens(
+                    &system_prompt,
+                    &messages,
+                    &tool_schemas_json,
+                );
+                if limits.trace {
+                    if let Some((root, _)) = context {
+                        let _ = trace_compaction(
+                            root,
+                            steps,
+                            before_est,
+                            after_est,
+                            compactions as u64,
+                        );
+                    }
+                }
+                limits.emit(ProgressEvent::Compacted {
+                    before_tokens: before_est,
+                    after_tokens: after_est,
+                });
             }
         }
     };
+
+    close_dangling_tool_calls(&mut messages);
+    if compacted_in_run || tool_output_bounded {
+        close_dangling_tool_calls(&mut full_messages);
+    }
 
     let state = crate::agent::session::session_state(tools)?;
     let turn_log = crate::gate::tool_log::ToolLog {
@@ -667,6 +1310,7 @@ fn run_loop(
     };
     let (files_edited, files_changed_by_commands, files_outside_scope, dependencies_added) =
         crate::agent::session::summary_counts(&turn_log);
+    let generated_artifacts = crate::agent::session::artifact_count(&turn_log);
     let default_config = crate::config::Config::default();
     let (root, config) = context.unwrap_or((std::path::Path::new("."), &default_config));
     let tests_changed = crate::gate::agent_test_changes(root, config, &turn_log, &state.changes)
@@ -681,6 +1325,7 @@ fn run_loop(
         files_changed_by_commands,
         files_outside_scope,
         dependencies_added,
+        generated_artifacts,
     };
 
     Ok(LoopResult {
@@ -688,11 +1333,180 @@ fn run_loop(
         steps,
         total_input_tokens,
         total_output_tokens,
+        usage: run_usage,
+        last_request_usage,
+        compactions,
         messages,
+        full_messages: (compacted_in_run || tool_output_bounded).then_some(full_messages),
         summary: Some(summary),
         verification,
         no_progress,
+        fallback_models: used_fallback_models,
     })
+}
+
+fn fallback_eligible(result: &Result<crate::agent::Response, ModelError>) -> bool {
+    match result {
+        Err(ModelError::Network(reason)) => retryable_network_error(reason),
+        Err(
+            ModelError::Timeout(_)
+            | ModelError::RateLimited
+            | ModelError::Http {
+                status: 408 | 429 | 500 | 502 | 503 | 504 | 529,
+                ..
+            },
+        ) => true,
+        _ => false,
+    }
+}
+
+fn flush_stream_progress(
+    limits: &LoopLimits,
+    text: &str,
+    reasoning: &str,
+    sent: &mut (usize, usize),
+    tool: &mut Option<(String, usize)>,
+) {
+    if text.len() != sent.0 && !text.trim().is_empty() {
+        limits.emit(ProgressEvent::Assistant {
+            text: text.to_owned(),
+        });
+        sent.0 = text.len();
+    }
+    if reasoning.len() != sent.1 && !reasoning.trim().is_empty() {
+        limits.emit(ProgressEvent::Reasoning {
+            text: reasoning.to_owned(),
+        });
+        sent.1 = reasoning.len();
+    }
+    if let Some((name, argument_bytes)) = tool.take() {
+        limits.emit(ProgressEvent::ToolArguments {
+            name,
+            argument_bytes,
+        });
+    }
+}
+
+struct Completion {
+    result: Result<crate::agent::Response, ModelError>,
+    first_output_ms: Option<u64>,
+    callback_us: Option<u64>,
+}
+
+fn complete_request(
+    model: &dyn Model,
+    req: &Request,
+    cancel: &CancelToken,
+    limits: &LoopLimits,
+) -> Completion {
+    if !limits.stream || limits.progress.is_none() {
+        return Completion {
+            result: model.complete_cancellable(req, Some(cancel)),
+            first_output_ms: None,
+            callback_us: None,
+        };
+    }
+    let start = Instant::now();
+    let mut first_output_ms = None;
+    let mut callback_us = 0u64;
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    let mut tool = None;
+    let mut sent = (0, 0);
+    let mut last_flush: Option<Instant> = None;
+    let result = model.complete_stream_cancellable(req, Some(cancel), &mut |chunk| {
+        let callback_start = Instant::now();
+        first_output_ms
+            .get_or_insert_with(|| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
+        match chunk {
+            StreamChunk::Text(delta) => text.push_str(delta),
+            StreamChunk::Reasoning(delta) => reasoning.push_str(delta),
+            StreamChunk::ToolArguments {
+                name,
+                argument_bytes,
+            } => tool = Some((name.to_owned(), argument_bytes)),
+        }
+        // Coalesce snapshots before they enter frontend queues, always flushing the final state.
+        if last_flush.is_none_or(|last| last.elapsed() >= Duration::from_millis(32)) {
+            flush_stream_progress(limits, &text, &reasoning, &mut sent, &mut tool);
+            last_flush = Some(Instant::now());
+        }
+        callback_us = callback_us.saturating_add(
+            u64::try_from(callback_start.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
+    });
+    let flush_start = Instant::now();
+    flush_stream_progress(limits, &text, &reasoning, &mut sent, &mut tool);
+    callback_us = callback_us
+        .saturating_add(u64::try_from(flush_start.elapsed().as_micros()).unwrap_or(u64::MAX));
+    Completion {
+        result,
+        first_output_ms,
+        callback_us: Some(callback_us),
+    }
+}
+
+fn estimate_response_output_tokens(response: &crate::agent::model::Response) -> u64 {
+    let text_toks = response
+        .text
+        .as_deref()
+        .map(crate::discipline::compaction::estimate_tokens)
+        .unwrap_or(0);
+    let call_toks: u64 = response
+        .tool_calls
+        .iter()
+        .map(|c| {
+            crate::discipline::compaction::estimate_tokens(&c.name)
+                .saturating_add(crate::discipline::compaction::estimate_tokens(&c.arguments))
+        })
+        .sum();
+    text_toks.saturating_add(call_toks)
+}
+
+fn merge_budget(
+    overrides: &crate::config::BudgetConfig,
+    from_config: Option<&crate::config::BudgetConfig>,
+) -> crate::config::BudgetConfig {
+    let base = from_config.cloned().unwrap_or_default();
+    crate::config::BudgetConfig {
+        max_input_tokens: overrides.max_input_tokens.or(base.max_input_tokens),
+        max_output_tokens: overrides.max_output_tokens.or(base.max_output_tokens),
+        max_total_tokens: overrides.max_total_tokens.or(base.max_total_tokens),
+        max_cost_usd_micros: overrides.max_cost_usd_micros.or(base.max_cost_usd_micros),
+    }
+}
+
+fn budget_exceeded(
+    budget: &crate::config::BudgetConfig,
+    initial: &UsageTotals,
+    run: &UsageTotals,
+) -> bool {
+    if budget.is_empty() {
+        return false;
+    }
+    let total_in = initial
+        .effective_input_tokens()
+        .saturating_add(run.effective_input_tokens());
+    let total_out = initial
+        .effective_output_tokens()
+        .saturating_add(run.effective_output_tokens());
+    let total_all = total_in.saturating_add(total_out);
+    if budget.max_input_tokens.is_some_and(|max| total_in >= max) {
+        return true;
+    }
+    if budget.max_output_tokens.is_some_and(|max| total_out >= max) {
+        return true;
+    }
+    if budget.max_total_tokens.is_some_and(|max| total_all >= max) {
+        return true;
+    }
+    if let Some(max_micros) = budget.max_cost_usd_micros {
+        let total_pico = initial.cost_pico_usd.saturating_add(run.cost_pico_usd);
+        if total_pico >= (max_micros as u128).saturating_mul(1_000_000) {
+            return true;
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -702,7 +1516,10 @@ fn trace_step(
     tool_name: &str,
     argument_bytes: usize,
     output_bytes: usize,
-    usage: &crate::agent::Usage,
+    req_usage: &RequestUsage,
+    retries: u64,
+    compactions: u64,
+    compaction_stats: Option<(u64, u64)>,
     timings: (Duration, Duration, Duration),
 ) -> Result<(), ModelError> {
     use std::io::Write;
@@ -713,8 +1530,250 @@ fn trace_step(
         .append(true)
         .open(dir.join("trace.jsonl"))
         .map_err(|e| ModelError::Other(e.to_string()))?;
-    let entry = serde_json::json!({"step": step, "tool_name": tool_name, "argument_bytes": argument_bytes, "output_bytes": output_bytes, "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens, "model_ms": timings.0.as_millis(), "tool_ms": timings.1.as_millis(), "approval_wait_ms": timings.2.as_millis()});
+    let entry = serde_json::json!({
+        "step": step,
+        "model": req_usage.model,
+        "first_output_ms": req_usage.first_output_ms,
+        "stream_callback_us": req_usage.stream_callback_us,
+        "tool_name": tool_name,
+        "argument_bytes": argument_bytes,
+        "output_bytes": output_bytes,
+        "input_tokens": req_usage.usage.input_tokens,
+        "output_tokens": req_usage.usage.output_tokens,
+        "cached_input_tokens": req_usage.usage.cached_input_tokens,
+        "cache_write_tokens": req_usage.usage.cache_write_tokens,
+        "reasoning_tokens": req_usage.usage.reasoning_tokens,
+        "usage_reported": req_usage.provider_reported,
+        "estimated_input_tokens": req_usage.estimated_input_tokens,
+        "estimated_output_tokens": req_usage.estimated_output_tokens,
+        "system_prompt_tokens": req_usage.overhead.system_prompt_tokens,
+        "tool_schema_tokens": req_usage.overhead.tool_schema_tokens,
+        "message_tokens": req_usage.overhead.message_tokens,
+        "retries": retries,
+        "compactions": compactions,
+        "compaction_before_tokens": compaction_stats.map(|(b, _)| b),
+        "compaction_after_tokens": compaction_stats.map(|(_, a)| a),
+        "cost_pico_usd": req_usage.cost_pico_usd.map(|p| u64::try_from(p).unwrap_or(u64::MAX)),
+        "model_ms": timings.0.as_millis(),
+        "tool_ms": timings.1.as_millis(),
+        "approval_wait_ms": timings.2.as_millis(),
+    });
     writeln!(file, "{}", entry).map_err(|e| ModelError::Other(e.to_string()))
+}
+
+fn trace_compaction(
+    root: &std::path::Path,
+    step: usize,
+    before_tokens: u64,
+    after_tokens: u64,
+    compactions: u64,
+) -> Result<(), ModelError> {
+    use std::io::Write;
+    let dir = crate::state::dir(root);
+    std::fs::create_dir_all(&dir).map_err(|e| ModelError::Other(e.to_string()))?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("trace.jsonl"))
+        .map_err(|e| ModelError::Other(e.to_string()))?;
+    let entry = serde_json::json!({
+        "step": step,
+        "tool_name": "(compaction)",
+        "compactions": compactions,
+        "compaction_before_tokens": before_tokens,
+        "compaction_after_tokens": after_tokens,
+    });
+    writeln!(file, "{}", entry).map_err(|e| ModelError::Other(e.to_string()))
+}
+
+const MAX_PARALLEL_READ_WORKERS: usize = 4;
+
+fn execute_read_batch(
+    tools: &ToolRegistry,
+    batch: &[crate::agent::ToolCall],
+    limits: &LoopLimits,
+    run_start: Instant,
+) -> Vec<Option<Result<String, String>>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let workers = std::thread::available_parallelism()
+        .map_or(2, |n| n.get().clamp(2, MAX_PARALLEL_READ_WORKERS))
+        .min(batch.len());
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Result<String, String>>>> =
+        (0..batch.len()).map(|_| Mutex::new(None)).collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if limits.is_cancelled() || run_start.elapsed() >= limits.max_wall_time {
+                    break;
+                }
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                if idx >= batch.len() {
+                    break;
+                }
+                let call_start = Instant::now();
+                let mut res = tools.execute(&batch[idx]);
+                let dur = call_start.elapsed();
+                if let Some(t) = limits.tool_timeout.filter(|t| dur > *t) {
+                    res = Err(format!("timed out after {:?}", t));
+                }
+                if let Ok(mut guard) = slots[idx].lock() {
+                    *guard = Some(res);
+                }
+            });
+        }
+    });
+
+    slots
+        .into_iter()
+        .map(|slot| slot.into_inner().ok().flatten())
+        .collect()
+}
+
+fn bound_turn_observation(
+    root: Option<&std::path::Path>,
+    candidate: &str,
+    turn_tool_tokens: &mut u64,
+    remaining_calls: u64,
+) -> String {
+    let reserve_tokens = remaining_calls.saturating_mul(32);
+    let rem_tokens = 6_000u64
+        .saturating_sub(*turn_tool_tokens)
+        .saturating_sub(reserve_tokens);
+    let remaining_bytes =
+        (rem_tokens.saturating_mul(3)).min(crate::tools::TOOL_OUTPUT_CAP as u64) as usize;
+    let bounded = if remaining_bytes < 160 {
+        let ref_line =
+            match root.and_then(|r| crate::tools::cap::save_tool_output(r, candidate).ok()) {
+                Some((ref_id, _)) => format!("[bounded; read_tool_output ref_id=\"{ref_id}\"]"),
+                None => "[bounded: turn tool token budget reached]".to_owned(),
+            };
+        let max_bytes = (6_000u64.saturating_sub(*turn_tool_tokens) * 3) as usize;
+        if ref_line.len() <= max_bytes {
+            ref_line
+        } else {
+            crate::tools::truncate_output(&ref_line, max_bytes)
+        }
+    } else {
+        crate::tools::bound_tool_output_with_ref(root, candidate, remaining_bytes)
+    };
+    *turn_tool_tokens =
+        turn_tool_tokens.saturating_add(crate::discipline::compaction::estimate_tokens(&bounded));
+    bounded
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_tool_observation(
+    call: &crate::agent::ToolCall,
+    tool_ok: bool,
+    observation: &str,
+    diff: Option<String>,
+    root: Option<&std::path::Path>,
+    limits: &LoopLimits,
+    remaining_calls: u64,
+    output_bytes: &mut usize,
+    turn_tool_tokens: &mut u64,
+    tool_output_bounded: &mut bool,
+    active_reads: &mut Vec<ActiveRead>,
+    full_messages: &mut Vec<Message>,
+    messages: &mut Vec<Message>,
+) {
+    limits.emit(ProgressEvent::ToolResult {
+        name: call.name.clone(),
+        ok: tool_ok,
+        preview: preview_lines(observation),
+        diff,
+    });
+    *output_bytes += observation.len();
+    let deduped = if tool_ok && call.name == "read_file" {
+        root.and_then(|r| dedup_or_record_read(r, call, observation, messages, active_reads))
+    } else {
+        None
+    };
+    let candidate = deduped.as_deref().unwrap_or(observation);
+    let bounded = bound_turn_observation(root, candidate, turn_tool_tokens, remaining_calls);
+    if bounded.len() < observation.len() {
+        *tool_output_bounded = true;
+    }
+    full_messages.push(Message::tool(observation.to_owned(), &call.id));
+    messages.push(Message::tool(bounded, &call.id));
+}
+
+#[derive(Debug, Clone)]
+struct ActiveRead {
+    canonical_path: std::path::PathBuf,
+    sha256: String,
+    start_line: usize,
+    end_line: usize,
+    msg_idx: usize,
+}
+
+fn dedup_or_record_read(
+    root: &std::path::Path,
+    call: &crate::agent::ToolCall,
+    observation: &str,
+    messages: &[Message],
+    active_reads: &mut Vec<ActiveRead>,
+) -> Option<String> {
+    let args: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
+    let rel_path = args.get("path").and_then(|v| v.as_str())?;
+    let canonical = crate::guard::canonicalize(root, std::path::Path::new(rel_path)).ok()?;
+    let sha = state_hash(root, rel_path).ok().flatten()?;
+    let req_start = args
+        .get("start_line")
+        .and_then(|v| v.as_u64())
+        .map(|v| (v as usize).max(1))
+        .unwrap_or(1);
+    let mut req_end = args
+        .get("end_line")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .unwrap_or(usize::MAX);
+    if let Some(pos) = observation.find("... [output truncated at line ") {
+        let rest = &observation[pos + "... [output truncated at line ".len()..];
+        if let Some(num) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            req_end = req_end.min(num);
+        }
+    }
+
+    active_reads.retain(|entry| {
+        messages
+            .get(entry.msg_idx)
+            .is_some_and(|m| m.role == Role::Tool && m.tool_call_id.is_some())
+            && (entry.canonical_path != canonical || entry.sha256 == sha)
+    });
+
+    if let Some(hit) = active_reads.iter().find(|entry| {
+        entry.canonical_path == canonical
+            && entry.sha256 == sha
+            && entry.start_line <= req_start
+            && entry.end_line >= req_end
+    }) {
+        let short_sha = &sha[..sha.len().min(12)];
+        let end_label = if hit.end_line == usize::MAX {
+            "EOF".to_owned()
+        } else {
+            hit.end_line.to_string()
+        };
+        return Some(format!(
+            "[unchanged since earlier active read of '{rel_path}' lines {}..={} (sha256:{short_sha}); reuse prior context]",
+            hit.start_line, end_label
+        ));
+    }
+
+    active_reads.push(ActiveRead {
+        canonical_path: canonical,
+        sha256: sha,
+        start_line: req_start,
+        end_line: req_end,
+        msg_idx: messages.len(),
+    });
+    None
 }
 
 fn state_hash(root: &std::path::Path, path: &str) -> Result<Option<String>, ModelError> {
@@ -731,5 +1790,256 @@ fn state_hash(root: &std::path::Path, path: &str) -> Result<Option<String>, Mode
         Ok(data) => Ok(Some(format!("{:x}", Sha256::digest(data)))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ModelError::Other(e.to_string())),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ActionRecord {
+    name: String,
+    args: String,
+    obs_hash: String,
+    tool_ok: bool,
+    edit_epoch: usize,
+}
+
+enum ProgressOutcome {
+    Continue(Option<String>),
+    Halt(String, usize),
+}
+
+#[derive(Default)]
+struct ProgressTracker {
+    edit_epoch: usize,
+    identical_streak: usize,
+    last_fingerprint: Option<(String, String, String)>,
+    prior_reads: HashMap<(String, String), (usize, String)>,
+    redundant_unchanged_reads: usize,
+    recent: VecDeque<ActionRecord>,
+    recovery_attempts: usize,
+}
+
+impl ProgressTracker {
+    fn on_workspace_edit(&mut self) {
+        self.edit_epoch += 1;
+        self.redundant_unchanged_reads = 0;
+        self.last_fingerprint = None;
+        self.identical_streak = 0;
+    }
+
+    fn record(
+        &mut self,
+        call: &crate::agent::model::ToolCall,
+        observation: &str,
+        tool_ok: bool,
+        max_recoveries: usize,
+    ) -> ProgressOutcome {
+        let args = canonical_tool_args(&call.name, &call.arguments);
+        let obs_hash = sha256_str(observation);
+        let is_read_search = matches!(call.name.as_str(), "read_file" | "glob" | "grep");
+
+        if tool_ok && is_read_search {
+            let fp = (call.name.clone(), args.clone(), obs_hash.clone());
+            if self.last_fingerprint.as_ref() == Some(&fp) {
+                self.identical_streak += 1;
+            } else {
+                self.identical_streak = 1;
+                self.last_fingerprint = Some(fp);
+            }
+            if self.identical_streak >= 3 {
+                let label = format!("{} {}", call.name, call_summary(&call.arguments));
+                return ProgressOutcome::Halt(label.trim().to_string(), self.identical_streak);
+            }
+        } else {
+            self.last_fingerprint = None;
+            self.identical_streak = 0;
+        }
+
+        let mut note = (self.identical_streak == 2).then(|| {
+            format!(
+                "Note: repeated identical '{} {}' with unchanged output. Use the prior result or try a different target.",
+                call.name,
+                call_summary(&call.arguments)
+            )
+        });
+
+        if tool_ok && is_read_search {
+            let key = (call.name.clone(), args.clone());
+            if let Some((prev_epoch, prev_obs)) = self.prior_reads.get(&key) {
+                if *prev_epoch == self.edit_epoch && *prev_obs == obs_hash {
+                    self.redundant_unchanged_reads += 1;
+                    if self.redundant_unchanged_reads >= 2 && note.is_none() {
+                        note = Some(format!(
+                            "Loop detected: repeated unchanged '{} {}' without edits. Apply changes or inspect a different file.",
+                            call.name,
+                            call_summary(&call.arguments)
+                        ));
+                    }
+                } else {
+                    self.redundant_unchanged_reads = 0;
+                    self.prior_reads
+                        .insert(key, (self.edit_epoch, obs_hash.clone()));
+                }
+            } else {
+                self.redundant_unchanged_reads = 0;
+                self.prior_reads
+                    .insert(key, (self.edit_epoch, obs_hash.clone()));
+            }
+        }
+
+        if self.recent.len() >= 16 {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(ActionRecord {
+            name: call.name.clone(),
+            args,
+            obs_hash,
+            tool_ok,
+            edit_epoch: self.edit_epoch,
+        });
+
+        let len = self.recent.len();
+        let abab = len >= 4 && {
+            let (r0, r1, r2, r3) = (
+                &self.recent[len - 4],
+                &self.recent[len - 3],
+                &self.recent[len - 2],
+                &self.recent[len - 1],
+            );
+            r0 == r2 && r1 == r3 && r0 != r1 && r0.edit_epoch == r3.edit_epoch
+        };
+        let failing_cmd_repeat = len >= 3 && {
+            let (r0, r1, r2) = (
+                &self.recent[len - 3],
+                &self.recent[len - 2],
+                &self.recent[len - 1],
+            );
+            r0.name == "run_command"
+                && r0 == r1
+                && r1 == r2
+                && (!r0.tool_ok || observation_looks_failed(observation))
+        };
+
+        let redundant_reads_stall = self.redundant_unchanged_reads >= 3;
+        if abab || failing_cmd_repeat || redundant_reads_stall {
+            self.recovery_attempts += 1;
+            if self.recovery_attempts > max_recoveries {
+                let label = if abab {
+                    let a = &self.recent[len - 2].name;
+                    let b = &self.recent[len - 1].name;
+                    format!("{a} <-> {b}")
+                } else if redundant_reads_stall {
+                    format!("{} {}", call.name, call_summary(&call.arguments))
+                } else {
+                    format!("run_command {}", call_summary(&call.arguments))
+                };
+                return ProgressOutcome::Halt(label.trim().to_string(), self.recovery_attempts);
+            }
+            let feedback = if abab {
+                let a = &self.recent[len - 2];
+                let b = &self.recent[len - 1];
+                format!(
+                    "Loop detected (recovery {}/{}): alternating calls ({} <-> {}) produced identical outputs without workspace changes. Change approach, edit code, or answer.",
+                    self.recovery_attempts, max_recoveries, a.name, b.name
+                )
+            } else if redundant_reads_stall {
+                format!(
+                    "Loop detected (recovery {}/{}): repeated unchanged reads/searches without workspace edits. Use the collected context to edit code or answer.",
+                    self.recovery_attempts, max_recoveries
+                )
+            } else {
+                format!(
+                    "Loop detected (recovery {}/{}): '{}' failed identically 3 times without intervening edits. Inspect the failure and change code or command.",
+                    self.recovery_attempts,
+                    max_recoveries,
+                    call_summary(&call.arguments)
+                )
+            };
+            self.recent.clear();
+            self.redundant_unchanged_reads = 0;
+            note = Some(feedback);
+        }
+
+        ProgressOutcome::Continue(note)
+    }
+}
+
+fn observation_looks_failed(obs: &str) -> bool {
+    let lower = obs.trim().to_ascii_lowercase();
+    lower.starts_with("error")
+        || lower.starts_with("failed")
+        || lower.contains("exit code: some(")
+        || lower.contains("command exited with code ")
+}
+
+fn sha256_str(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+fn canonical_tool_args(name: &str, raw: &str) -> String {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return raw.trim().to_string();
+    };
+    if let Some(obj) = val.as_object_mut() {
+        let keys: Vec<String> = obj.keys().cloned().collect();
+        for k in keys {
+            if obj.get(&k).is_some_and(serde_json::Value::is_null) {
+                obj.remove(&k);
+            }
+        }
+        if let Some(path) = obj
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(normalize_rel_path)
+        {
+            if name == "grep" && (path.is_empty() || path == ".") {
+                obj.remove("path");
+            } else {
+                obj.insert("path".into(), serde_json::Value::String(path));
+            }
+        }
+        if name == "glob" {
+            if let Some(pat) = obj
+                .get("pattern")
+                .and_then(|v| v.as_str())
+                .map(normalize_rel_path)
+            {
+                obj.insert("pattern".into(), serde_json::Value::String(pat));
+            }
+        }
+    }
+    serde_json::to_string(&val).unwrap_or_else(|_| raw.trim().to_string())
+}
+
+fn normalize_rel_path(path: &str) -> String {
+    let mut p = path.trim();
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest;
+    }
+    if p.len() > 1 {
+        p = p.trim_end_matches('/');
+    }
+    p.to_string()
+}
+
+fn close_dangling_tool_calls(messages: &mut Vec<Message>) {
+    let Some(last_call) = messages
+        .iter()
+        .rposition(|m| m.role == Role::Assistant && !m.tool_calls.is_empty())
+    else {
+        return;
+    };
+    let answered: std::collections::HashSet<String> = messages[last_call + 1..]
+        .iter()
+        .filter_map(|m| m.tool_call_id.clone())
+        .collect();
+    let missing: Vec<String> = messages[last_call]
+        .tool_calls
+        .iter()
+        .map(|call| call.id.clone())
+        .filter(|id| !answered.contains(id))
+        .collect();
+    for id in missing {
+        messages.push(Message::tool("Error: not run (the turn stopped)", id));
     }
 }

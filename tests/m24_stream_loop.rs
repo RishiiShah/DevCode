@@ -130,6 +130,48 @@ fn no_sink_or_stream_off_uses_complete_only() {
 }
 
 #[test]
+fn burst_stream_preserves_output_with_bounded_progress_and_timing() {
+    struct Burst;
+    impl Model for Burst {
+        fn complete(&self, _: &Request) -> Result<Response, ModelError> {
+            unreachable!()
+        }
+        fn complete_stream(
+            &self,
+            _: &Request,
+            delta: &mut dyn FnMut(&str),
+        ) -> Result<Response, ModelError> {
+            for _ in 0..5000 {
+                delta("x");
+            }
+            Ok(Response {
+                text: Some("x".repeat(5000)),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            })
+        }
+    }
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    let result = run(
+        &Burst,
+        true,
+        Some(ProgressSink(Arc::new(move |e| {
+            sink.lock().unwrap().push(e)
+        }))),
+    );
+    assert_eq!(result.messages.last().unwrap().content.len(), 5000);
+    let events = events.lock().unwrap();
+    assert!(
+        assistant_texts(&events).len() < 100,
+        "unbounded progress snapshots"
+    );
+    let usage = result.last_request_usage.unwrap();
+    assert!(usage.first_output_ms.is_some());
+    assert!(usage.stream_callback_us.is_some());
+}
+
+#[test]
 fn rate_limited_model_with_sink_calls_inner_stream_once() {
     let (inner, completes, streams) = SplitModel::new();
     let model = RateLimitedModel::new(Box::new(inner), Duration::ZERO);

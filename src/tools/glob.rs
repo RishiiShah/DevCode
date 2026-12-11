@@ -64,6 +64,8 @@ pub struct GlobTool {
 #[derive(Deserialize)]
 struct GlobArgs {
     pattern: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
 }
 
 impl Tool for GlobTool {
@@ -72,17 +74,20 @@ impl Tool for GlobTool {
     }
 
     fn description(&self) -> &str {
-        "Finds files in the workspace matching a glob pattern (e.g. '**/*.rs', 'src/**/*.ts'). Respects .gitignore."
+        "Find files matching a glob pattern; supports offset/limit pagination"
+    }
+
+    fn is_read_only(&self) -> bool {
+        true
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "pattern": {
-                    "type": "string",
-                    "description": "Glob pattern to match file paths relative to root"
-                }
+                "pattern": {"type": "string"},
+                "offset": {"type": "integer"},
+                "limit": {"type": "integer"}
             },
             "required": ["pattern"]
         })
@@ -92,17 +97,74 @@ impl Tool for GlobTool {
         let args: GlobArgs =
             serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {}", e))?;
 
-        let paths = glob_paths(&self.root, &args.pattern).map_err(|e| e.to_string())?;
+        let mut paths = glob_paths(&self.root, &args.pattern).map_err(|e| e.to_string())?;
         if paths.is_empty() {
             return Ok("No files matched pattern.".to_string());
         }
+        // Rank production source / shallow files ahead of deep test/fixture noise while
+        // keeping same-depth entries deterministic.
+        paths.sort_by(|a, b| {
+            let a_noise = is_noise_path(a);
+            let b_noise = is_noise_path(b);
+            a_noise
+                .cmp(&b_noise)
+                .then_with(|| a.components().count().cmp(&b.components().count()))
+                .then_with(|| a.cmp(b))
+        });
 
-        let mut out = String::new();
-        for p in paths {
-            out.push_str(&p.display().to_string());
-            out.push('\n');
+        let total = paths.len();
+        let offset = args.offset.unwrap_or(0);
+        if offset >= total {
+            return Ok(format!(
+                "No matches at offset={offset} (total {total} matched files)."
+            ));
         }
-
-        Ok(truncate_output(&out, TOOL_OUTPUT_CAP))
+        let max_items = args.limit.unwrap_or(total);
+        let mut out = String::new();
+        let mut shown = 0usize;
+        for p in paths.into_iter().skip(offset).take(max_items) {
+            let line = format!("{}\n", p.display());
+            let next = offset + shown + 1;
+            let footer = format!(
+                "\n[showing {}..{} of {total} files; pass offset={next} to paginate]",
+                offset + 1,
+                offset + shown
+            );
+            if out.len() + line.len() + footer.len() > TOOL_OUTPUT_CAP {
+                if shown == 0 {
+                    return Ok(truncate_output(&line, TOOL_OUTPUT_CAP));
+                }
+                out.push_str(&format!(
+                    "\n[showing {}..{} of {total} files; pass offset={} to paginate]",
+                    offset + 1,
+                    offset + shown,
+                    offset + shown
+                ));
+                return Ok(out);
+            }
+            out.push_str(&line);
+            shown += 1;
+        }
+        let end = offset + shown;
+        if end < total {
+            let footer = format!(
+                "\n[showing {}..{end} of {total} files; pass offset={end} to paginate]",
+                offset + 1
+            );
+            if out.len() + footer.len() <= TOOL_OUTPUT_CAP {
+                out.push_str(&footer);
+            }
+        }
+        Ok(out)
     }
+}
+
+fn is_noise_path(path: &Path) -> bool {
+    path.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        matches!(
+            s.as_ref(),
+            "tests" | "test" | "__tests__" | "fixtures" | "examples" | "benches"
+        )
+    })
 }

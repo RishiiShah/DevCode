@@ -50,6 +50,21 @@ pub fn dir(root: &Path) -> PathBuf {
         .join(format!("{name}-{}", &hash[..12]))
 }
 
+/// One startup line when a workspace still has the old in-tree `.devcode/` directory while
+/// state now lives elsewhere. Never deletes it: a command such as `rm -rf .devcode` could still
+/// hold data the user wants, and only the user can decide.
+pub fn legacy_state_note(root: &Path, current_state_dir: &Path) -> Option<String> {
+    let legacy = root.join(".devcode");
+    if !legacy.is_dir() || current_state_dir == legacy {
+        return None;
+    }
+    Some(format!(
+        "Unused old state directory {} (state now lives at {}). It is safe to delete.",
+        legacy.display(),
+        current_state_dir.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -64,5 +79,20 @@ mod tests {
         );
         assert_ne!(da, db);
         assert_eq!(da, super::dir(a.path()), "stable for one project");
+    }
+
+    #[test]
+    fn legacy_state_directory_is_reported_not_deleted() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("elsewhere");
+        assert!(super::legacy_state_note(root.path(), &state).is_none());
+        std::fs::create_dir(root.path().join(".devcode")).unwrap();
+        let note = super::legacy_state_note(root.path(), &state).unwrap();
+        assert!(note.contains("safe to delete"), "{note}");
+        assert!(root.path().join(".devcode").exists(), "never deleted");
+        assert!(
+            super::legacy_state_note(root.path(), &root.path().join(".devcode")).is_none(),
+            "no note when the state dir is the legacy dir"
+        );
     }
 }

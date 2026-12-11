@@ -9,6 +9,7 @@ pub mod discipline;
 pub mod gate;
 pub mod guard;
 pub mod manifest;
+pub mod model_catalog;
 pub mod profile;
 mod settings;
 pub mod state;
@@ -54,6 +55,8 @@ pub fn stream_enabled(value: Option<&str>) -> bool {
 pub struct Session {
     pub profile: Profile,
     config: Config,
+    /// Trusted pre-step verification baseline; preserved if the agent edits `.devcode.json`.
+    trusted_verification: config::VerificationConfig,
     root: std::path::PathBuf,
     tools: agent::ToolRegistry,
     model: Box<dyn agent::Model>,
@@ -62,11 +65,29 @@ pub struct Session {
     pub cancel: agent::CancelToken,
     /// Conversation so far, carried into the next prompt.
     history: Vec<agent::Message>,
+    /// Uncompacted conversation history (persisted to archive when compaction runs).
+    full_history: Vec<agent::Message>,
+    /// Cumulative token, request, cache, retry, compaction, and cost accounting across turns.
+    usage: agent::UsageTotals,
+    /// Per-request breakdown from the most recent completed model request.
+    last_request_usage: Option<agent::RequestUsage>,
     /// Messages typed during a run; the loop reads them at its next step.
     pub steer: agent::SteerInbox,
     /// Id and title under which the conversation is saved (`conversation`).
     conversation: String,
     title: String,
+    /// UI-only tool outcomes, kept outside model messages and context.
+    tool_results: Vec<conversation::SavedToolResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionReport {
+    pub compacted: bool,
+    pub before_messages: usize,
+    pub after_messages: usize,
+    pub before_tokens: u64,
+    pub after_tokens: u64,
+    pub archive_path: Option<std::path::PathBuf>,
 }
 
 /// A turn cut short (cancel, step limit) can end on tool calls without results, which providers
@@ -95,6 +116,76 @@ fn close_dangling_tool_calls(messages: &mut Vec<agent::Message>) {
         ));
     }
 }
+
+fn recover_tool_results(messages: &[agent::Message]) -> Vec<conversation::SavedToolResult> {
+    let mut names = std::collections::VecDeque::new();
+    let mut results = Vec::new();
+    for message in messages {
+        match message.role {
+            agent::Role::Assistant => {
+                names.extend(message.tool_calls.iter().map(|c| c.name.clone()))
+            }
+            agent::Role::Tool => {
+                let preview = message
+                    .content
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let text = message.content.trim_start().to_ascii_lowercase();
+                let failed = text.starts_with("error:")
+                    || text.starts_with("error executing tool ")
+                    || (text.starts_with("tool '") && text.contains(" disabled in '"))
+                    || text.starts_with("run the configured test command first:");
+                results.push(conversation::SavedToolResult {
+                    name: names.pop_front().unwrap_or_default(),
+                    ok: !failed,
+                    preview,
+                    diff: None,
+                });
+            }
+            _ => {}
+        }
+    }
+    results
+}
+
+fn git_metadata_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        std::fs::canonicalize(dot_git).ok()
+    } else {
+        std::fs::read_to_string(dot_git).ok().and_then(|text| {
+            let value = text.trim().strip_prefix("gitdir:")?.trim();
+            let path = std::path::PathBuf::from(value);
+            std::fs::canonicalize(if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            })
+            .ok()
+        })
+    };
+    let Some(git_dir) = git_dir else {
+        return Vec::new();
+    };
+    let mut dirs = vec![git_dir.clone()];
+    if let Ok(value) = std::fs::read_to_string(git_dir.join("commondir")) {
+        let path = std::path::PathBuf::from(value.trim());
+        let common = if path.is_absolute() {
+            path
+        } else {
+            git_dir.join(path)
+        };
+        if let Ok(common) = std::fs::canonicalize(common) {
+            if !dirs.contains(&common) {
+                dirs.push(common);
+            }
+        }
+    }
+    dirs
+}
 impl Session {
     pub fn new(
         root: std::path::PathBuf,
@@ -104,9 +195,11 @@ impl Session {
         tools: agent::ToolRegistry,
     ) -> Self {
         let cancel = tools.cancel_token().unwrap_or_default();
+        let trusted_verification = config.verification.clone();
         Self {
             profile,
             config,
+            trusted_verification,
             root,
             tools,
             model,
@@ -114,23 +207,74 @@ impl Session {
             progress: None,
             cancel,
             history: Vec::new(),
+            full_history: Vec::new(),
+            usage: agent::UsageTotals::default(),
+            last_request_usage: None,
             steer: Default::default(),
             conversation: conversation::new_id(),
             title: String::new(),
+            tool_results: Vec::new(),
         }
     }
     /// Runs one user turn on top of the conversation so far and records the turn in it.
     pub fn prompt(&mut self, prompt: &str) -> Result<agent::LoopResult, DevCodeError> {
+        let resolved = self.resolved_model();
+        let prev_len = self.history.len();
+        let pricing = resolved
+            .as_ref()
+            .and_then(|m| m.pricing.clone())
+            .or_else(|| {
+                self.config
+                    .provider
+                    .as_ref()
+                    .and_then(|p| p.pricing.clone())
+            });
+        let collected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let progress = Some({
+            let sink = self.progress.clone();
+            let collected = collected.clone();
+            agent::ProgressSink(std::sync::Arc::new(move |event| {
+                if let agent::ProgressEvent::ToolResult {
+                    name,
+                    ok,
+                    preview,
+                    diff,
+                } = &event
+                {
+                    if let Ok(mut results) = collected.lock() {
+                        results.push(conversation::SavedToolResult {
+                            name: name.clone(),
+                            ok: *ok,
+                            preview: preview.clone(),
+                            diff: diff.clone(),
+                        });
+                    }
+                }
+                if let Some(sink) = &sink {
+                    (sink.0)(event);
+                }
+            }))
+        });
         let limits = agent::LoopLimits {
             history: self.history.clone(),
-            context_window: self.config.provider.as_ref().map(|p| p.context_window),
+            // Catalog-aware window (config, provider metadata, built-in table, or fallback),
+            // not the raw preset value: a 32k default was compacting every few steps.
+            context_window: resolved.as_ref().map(|m| m.context_window),
+            max_output_tokens: resolved.as_ref().map(|m| m.max_output_tokens),
             trace: self.trace,
-            progress: self.progress.clone(),
-            stream: stream_enabled(std::env::var("DEVCODE_STREAM").ok().as_deref()),
+            progress,
+            stream: self.progress.is_some()
+                && stream_enabled(std::env::var("DEVCODE_STREAM").ok().as_deref()),
             cancel: Some(self.cancel.clone()),
             steer: Some(self.steer.clone()),
+            conversation_id: Some(self.conversation.clone()),
+            budget: self.config.budget.clone(),
+            pricing,
+            initial_usage: self.usage.clone(),
             ..Default::default()
         };
+        let mut active_config = self.config.clone();
+        active_config.verification = self.trusted_verification.clone();
         let result = agent::run_agent_with_config(
             self.profile,
             self.model.as_ref(),
@@ -138,40 +282,372 @@ impl Session {
             prompt,
             &limits,
             &self.root,
-            &self.config,
+            &active_config,
         )
         .map_err(|e| DevCodeError::Config(e.to_string()));
+        let mut compacted_in_run = false;
         match &result {
-            Ok(run) => self.history = run.messages.clone(),
+            Ok(run) => {
+                self.usage.merge(&run.usage);
+                if let Some(last) = &run.last_request_usage {
+                    self.last_request_usage = Some(last.clone());
+                }
+                if let Some(full) = &run.full_messages {
+                    compacted_in_run = true;
+                    if self.full_history.is_empty() {
+                        self.full_history = full.clone();
+                    } else if full.len() >= prev_len {
+                        self.full_history.extend_from_slice(&full[prev_len..]);
+                    }
+                } else if !self.full_history.is_empty() {
+                    if run.messages.len() >= prev_len {
+                        self.full_history
+                            .extend_from_slice(&run.messages[prev_len..]);
+                    }
+                } else {
+                    self.full_history = run.messages.clone();
+                }
+                self.history = run.messages.clone();
+            }
             Err(e) => {
                 // The run's own messages are lost with the error; keep the request and the
                 // failure so the next turn ("continue") still knows what was asked.
-                self.history.push(agent::Message::user(prompt));
-                self.history.push(agent::Message::assistant(
-                    format!("(This turn stopped early: {e}. Changes made before the stop are still on disk.)"),
+                let user_msg = agent::Message::user(prompt);
+                let err_msg = agent::Message::assistant(
+                    format!(
+                        "(This turn stopped early: {e}. Changes made before the stop are still on disk.)"
+                    ),
                     Vec::new(),
-                ));
+                );
+                self.history.push(user_msg.clone());
+                self.history.push(err_msg.clone());
+                if !self.full_history.is_empty() {
+                    self.full_history.push(user_msg);
+                    self.full_history.push(err_msg);
+                } else {
+                    self.full_history = self.history.clone();
+                }
+            }
+        }
+        if result.is_ok() {
+            if let Ok(mut results) = collected.lock() {
+                self.tool_results.extend(std::mem::take(&mut *results));
+            }
+            let full = if self.full_history.is_empty() {
+                &self.history
+            } else {
+                &self.full_history
+            };
+            let recovered = recover_tool_results(full);
+            if self.tool_results.len() < recovered.len() {
+                self.tool_results
+                    .extend_from_slice(&recovered[self.tool_results.len()..]);
             }
         }
         close_dangling_tool_calls(&mut self.history);
+        close_dangling_tool_calls(&mut self.full_history);
         if self.title.is_empty() {
             self.title = conversation::title_for(prompt);
         }
         // Saving is best effort: a full disk must not fail the turn that already ran.
-        let _ = conversation::save(&self.root, &self.conversation, &self.title, &self.history);
+        let tasks = self.tasks();
+        let _ = conversation::save_with_metadata(
+            &self.root,
+            &self.conversation,
+            &self.title,
+            &self.history,
+            &tasks,
+            &self.tool_results,
+        );
+        if compacted_in_run || conversation::archive_path(&self.root, &self.conversation).exists() {
+            let _ = conversation::save_archive_with_metadata(
+                &self.root,
+                &self.conversation,
+                &self.full_history,
+                &self.tool_results,
+            );
+        }
         result
+    }
+
+    /// Cumulative session usage accounting across turns and provider switches.
+    pub fn usage(&self) -> &agent::UsageTotals {
+        &self.usage
+    }
+
+    /// Most recent model request's detailed usage and prompt overhead breakdown.
+    pub fn last_request_usage(&self) -> Option<&agent::RequestUsage> {
+        self.last_request_usage.as_ref()
+    }
+
+    /// Multi-line usage summary for `/usage`.
+    pub fn usage_lines(&self) -> Vec<String> {
+        let u = &self.usage;
+        let mut lines = Vec::new();
+        let reported = format!(
+            "session     {} in / {} out reported ({} reported req, {} total req)",
+            u.input_tokens, u.output_tokens, u.reported_requests, u.requests
+        );
+        lines.push(reported);
+        if u.unreported_requests > 0 {
+            lines.push(format!(
+                "unreported  {} req without provider usage (~{} in / ~{} out est.)",
+                u.unreported_requests, u.estimated_input_tokens, u.estimated_output_tokens
+            ));
+        }
+        let mut details = Vec::new();
+        if u.cached_input_reported_requests > 0 || u.cached_input_tokens > 0 {
+            details.push(format!("{} cached", u.cached_input_tokens));
+        }
+        if u.cache_write_reported_requests > 0 || u.cache_write_tokens > 0 {
+            details.push(format!("{} cache write", u.cache_write_tokens));
+        }
+        if u.reasoning_reported_requests > 0 || u.reasoning_tokens > 0 {
+            details.push(format!("{} reasoning", u.reasoning_tokens));
+        }
+        if u.retries > 0 {
+            details.push(format!("{} retries", u.retries));
+        }
+        if u.compactions > 0 {
+            details.push(format!("{} compactions", u.compactions));
+        }
+        if !details.is_empty() {
+            lines.push(format!("breakdown   {}", details.join(" · ")));
+        }
+        lines.push(format!("cost        {}", u.format_cost()));
+        if let Some(last) = &self.last_request_usage {
+            if let Some(model) = &last.model {
+                lines.push(format!("last model  {model}"));
+            }
+            if let Some(first) = last.first_output_ms {
+                lines.push(format!(
+                    "stream      first output {first} ms · callbacks {} us",
+                    last.stream_callback_us.unwrap_or(0)
+                ));
+            }
+            let last_toks = if last.provider_reported {
+                format!(
+                    "{} in / {} out (reported)",
+                    last.usage.input_tokens, last.usage.output_tokens
+                )
+            } else {
+                format!(
+                    "~{} in / ~{} out (est., unreported)",
+                    last.estimated_input_tokens, last.estimated_output_tokens
+                )
+            };
+            lines.push(format!(
+                "last req    {last_toks} · overhead ~{} sys / ~{} tools / ~{} msgs",
+                last.overhead.system_prompt_tokens,
+                last.overhead.tool_schema_tokens,
+                last.overhead.message_tokens
+            ));
+        }
+        let b = &self.config.budget;
+        if !b.is_empty() {
+            let mut bparts = Vec::new();
+            if let Some(t) = b.max_total_tokens {
+                bparts.push(format!("total <= {t}"));
+            }
+            if let Some(i) = b.max_input_tokens {
+                bparts.push(format!("in <= {i}"));
+            }
+            if let Some(o) = b.max_output_tokens {
+                bparts.push(format!("out <= {o}"));
+            }
+            if let Some(m) = b.max_cost_usd_micros {
+                bparts.push(format!(
+                    "cost <= {}",
+                    model_catalog::format_usd_pico((m as u128) * 1_000_000)
+                ));
+            }
+            lines.push(format!("budget      {}", bparts.join(" · ")));
+        }
+        lines
+    }
+
+    pub fn format_usage(&self) -> String {
+        self.usage_lines().join("\n")
+    }
+
+    /// Full uncompacted conversation history (recovers turns dropped by compaction).
+    pub fn full_history(&self) -> &[agent::Message] {
+        if self.full_history.is_empty() {
+            &self.history
+        } else {
+            &self.full_history
+        }
+    }
+
+    /// Manually compacts the current conversation history without an extra model call (`/compact`).
+    pub fn compact(&mut self) -> Result<CompactionReport, DevCodeError> {
+        if self.history.is_empty() {
+            return Ok(CompactionReport {
+                compacted: false,
+                before_messages: 0,
+                after_messages: 0,
+                before_tokens: 0,
+                after_tokens: 0,
+                archive_path: None,
+            });
+        }
+        if self.full_history.is_empty() {
+            self.full_history = self.history.clone();
+        }
+        let archive = conversation::save_archive_with_metadata(
+            &self.root,
+            &self.conversation,
+            &self.full_history,
+            &self.tool_results,
+        )
+        .map_err(|e| DevCodeError::Config(e.to_string()))?;
+        let state = agent::session::session_state(&self.tools)
+            .map_err(|e| DevCodeError::Config(e.to_string()))?;
+        let diff = state
+            .changes
+            .iter()
+            .map(|(path, old, new)| approval::format_diff(old, new, &path.to_string_lossy()))
+            .collect::<String>();
+        let resolved = self.resolved_model();
+        let window = resolved
+            .as_ref()
+            .map(|m| m.context_window)
+            .unwrap_or(model_catalog::DEFAULT_CONTEXT_WINDOW);
+        let max_output = resolved.as_ref().map(|m| m.max_output_tokens);
+        let reserve = discipline::output_reserve_for(window, max_output);
+        let system_prompt =
+            agent::loop_runner::system_prompt_for_config(self.profile, Some(&self.config), None);
+        let tool_schemas: Vec<_> = self
+            .tools
+            .schemas()
+            .into_iter()
+            .filter(|t| self.profile.is_tool_allowed(&t.name))
+            .collect();
+        let tool_schemas_json = serde_json::to_string(&tool_schemas).unwrap_or_default();
+        let before_messages = self.history.len();
+        let before_tokens = discipline::estimate_message_tokens(&self.history);
+        let ctx = discipline::CompactionContext {
+            context_window: window,
+            active_manifest: state.manifest.as_ref(),
+            current_diff: &diff,
+            config: &self.config,
+            tool_log: &state.log,
+        };
+        let archive_str = archive.display().to_string();
+        let tasks = self.tasks();
+        let compacted = discipline::compact_messages_bounded_with_tasks(
+            &self.history,
+            &ctx,
+            &system_prompt,
+            &tool_schemas_json,
+            reserve,
+            Some(&archive_str),
+            (!tasks.is_empty()).then_some(&tasks),
+        )
+        .map_err(DevCodeError::Config)?;
+        let after_messages = compacted.len();
+        let after_tokens = discipline::estimate_message_tokens(&compacted);
+        self.history = compacted;
+        let _ = conversation::save_with_metadata(
+            &self.root,
+            &self.conversation,
+            &self.title,
+            &self.history,
+            &tasks,
+            &self.tool_results,
+        );
+        Ok(CompactionReport {
+            compacted: true,
+            before_messages,
+            after_messages,
+            before_tokens,
+            after_tokens,
+            archive_path: Some(archive),
+        })
+    }
+
+    /// Current structured task list (empty for trivial sessions).
+    pub fn tasks(&self) -> discipline::TaskList {
+        self.tools
+            .task_tracker()
+            .map(|t| t.snapshot())
+            .unwrap_or_default()
+    }
+
+    /// Adds or replaces a task from user steering (`/tasks add ...`) and saves it if started.
+    pub fn add_task(&mut self, item: discipline::TaskItem) -> Result<(), DevCodeError> {
+        let tracker = self.tools.task_tracker().ok_or_else(|| {
+            DevCodeError::Config("task tracker unavailable for this session".into())
+        })?;
+        tracker.upsert(item);
+        self.persist_tasks();
+        Ok(())
+    }
+
+    /// Updates a task status from user steering (`/tasks done|fail|block|pending <id>`) and saves.
+    pub fn set_task_status(
+        &mut self,
+        id: &str,
+        status: discipline::TaskStatus,
+        note: Option<String>,
+    ) -> Result<(), DevCodeError> {
+        let tracker = self.tools.task_tracker().ok_or_else(|| {
+            DevCodeError::Config("task tracker unavailable for this session".into())
+        })?;
+        if !tracker.set_status(id, status, note) {
+            return Err(DevCodeError::Config(format!("unknown task id '{id}'")));
+        }
+        self.persist_tasks();
+        Ok(())
+    }
+
+    /// Removes a task from user steering (`/tasks rm <id>`) and saves.
+    pub fn remove_task(&mut self, id: &str) -> Result<(), DevCodeError> {
+        let tracker = self.tools.task_tracker().ok_or_else(|| {
+            DevCodeError::Config("task tracker unavailable for this session".into())
+        })?;
+        if !tracker.remove(id) {
+            return Err(DevCodeError::Config(format!("unknown task id '{id}'")));
+        }
+        self.persist_tasks();
+        Ok(())
+    }
+
+    fn persist_tasks(&self) {
+        if !self.history.is_empty() || !self.title.is_empty() {
+            let _ = conversation::save_with_metadata(
+                &self.root,
+                &self.conversation,
+                &self.title,
+                &self.history,
+                &self.tasks(),
+                &self.tool_results,
+            );
+        }
     }
 
     /// Forgets the conversation (`/clear`); the next prompt starts a new saved one.
     pub fn clear_history(&mut self) {
         self.history.clear();
+        self.full_history.clear();
+        self.usage = agent::UsageTotals::default();
+        self.last_request_usage = None;
+        if let Some(tracker) = self.tools.task_tracker() {
+            tracker.replace(discipline::TaskList::default());
+        }
         self.conversation = conversation::new_id();
         self.title.clear();
+        self.tool_results.clear();
     }
 
     /// Saved conversations for this project, newest first.
     pub fn conversations(&self) -> Vec<conversation::Summary> {
         conversation::list(&self.root)
+    }
+
+    /// Saved conversation files that failed to load; left untouched for manual recovery.
+    pub fn conversation_diagnostics(&self) -> Vec<(std::path::PathBuf, String)> {
+        conversation::diagnostics(&self.root)
     }
 
     /// Continues a saved conversation: its messages become the history of the next prompt.
@@ -187,17 +663,230 @@ impl Session {
         } else {
             id.to_string()
         };
-        let (id, title, mut messages) =
-            conversation::load(&self.root, &id).map_err(|e| DevCodeError::Config(e.to_string()))?;
+        let (id, title, mut messages, tasks, tool_results) =
+            conversation::load_with_metadata(&self.root, &id)
+                .map_err(|e| DevCodeError::Config(e.to_string()))?;
         close_dangling_tool_calls(&mut messages);
+        let archive_path = conversation::archive_path(&self.root, &id);
+        let (full_history, archived_results) =
+            match conversation::load_archive_with_metadata(&self.root, &id) {
+                Ok(archive) => archive,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    (messages.clone(), Vec::new())
+                }
+                Err(error) => {
+                    return Err(DevCodeError::Config(format!(
+                        "cannot recover conversation archive at {}: {error}",
+                        archive_path.display()
+                    )))
+                }
+            };
         self.history = messages.clone();
+        self.full_history = full_history;
+        if let Some(tracker) = self.tools.task_tracker() {
+            tracker.replace(tasks);
+        }
         self.conversation = id;
         self.title = title;
+        self.tool_results = if archived_results.is_empty() {
+            tool_results
+        } else {
+            archived_results
+        };
+        let recovered = recover_tool_results(&self.full_history);
+        if self.tool_results.len() < recovered.len() {
+            self.tool_results
+                .extend_from_slice(&recovered[self.tool_results.len()..]);
+        }
         Ok(messages)
+    }
+
+    /// Presentation-only historical tool outcomes from the most recent `resume`.
+    pub fn resume_tool_results(&self) -> &[conversation::SavedToolResult] {
+        let visible = self
+            .history
+            .iter()
+            .filter(|m| m.role == agent::Role::Tool)
+            .count();
+        &self.tool_results[self.tool_results.len().saturating_sub(visible)..]
+    }
+
+    /// Current uncommitted workspace diff, formatted for `/diff`.
+    pub fn diff(&self) -> Result<String, DevCodeError> {
+        let state = agent::session::session_state(&self.tools)
+            .map_err(|e| DevCodeError::Config(e.to_string()))?;
+        Ok(state
+            .changes
+            .iter()
+            .map(|(path, old, new)| approval::format_diff(old, new, &path.to_string_lossy()))
+            .collect())
+    }
+
+    /// Forks a saved conversation, or the active one when `id` is empty, and switches to it.
+    pub fn fork(&mut self, id: &str) -> Result<String, DevCodeError> {
+        let source_id = if id.is_empty() {
+            self.conversation.clone()
+        } else {
+            id.to_owned()
+        };
+        let (source_id, title, messages, tasks, tool_results) =
+            conversation::load_with_metadata(&self.root, &source_id)
+                .map_err(|e| DevCodeError::Config(e.to_string()))?;
+        let fork_id = loop {
+            let id = conversation::new_id();
+            match conversation::save_fork(&self.root, &id, &title, &messages, &tasks, &tool_results)
+            {
+                Ok(()) => break id,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(DevCodeError::Config(e.to_string())),
+            }
+        };
+        if let Ok((full, archived_results)) =
+            conversation::load_archive_with_metadata(&self.root, &source_id)
+        {
+            conversation::save_archive_with_metadata(
+                &self.root,
+                &fork_id,
+                &full,
+                &if archived_results.is_empty() {
+                    tool_results.clone()
+                } else {
+                    archived_results
+                },
+            )
+            .map_err(|e| DevCodeError::Config(e.to_string()))?;
+        }
+        self.conversation = fork_id.clone();
+        self.history = messages.clone();
+        self.full_history = conversation::load_archive(&self.root, &fork_id).unwrap_or(messages);
+        if let Some(tracker) = self.tools.task_tracker() {
+            tracker.replace(tasks);
+        }
+        self.title = title;
+        self.tool_results = tool_results;
+        Ok(fork_id)
+    }
+
+    /// Exports the active conversation as Markdown without overwriting any existing file.
+    pub fn export(&self, path: &std::path::Path) -> Result<(), DevCodeError> {
+        let path = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        };
+        let state_dir = state::dir(&self.root);
+        let parent = path.parent().unwrap_or(&self.root);
+        let parent =
+            std::fs::canonicalize(parent).map_err(|e| DevCodeError::Config(e.to_string()))?;
+        let state_dir = std::fs::canonicalize(&state_dir).unwrap_or(state_dir);
+        let git_dirs = git_metadata_dirs(&self.root);
+        let credentials_dir = credentials::config_dir()
+            .ok()
+            .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+        let private_dirs = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .map(|h| {
+                [h.join(".ssh"), h.join(".aws")].map(|p| std::fs::canonicalize(&p).unwrap_or(p))
+            });
+        let target_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if parent.starts_with(&state_dir)
+            || git_dirs.iter().any(|p| parent.starts_with(p))
+            || credentials_dir
+                .as_ref()
+                .is_some_and(|p| parent.starts_with(p))
+            || private_dirs
+                .as_ref()
+                .is_some_and(|dirs| dirs.iter().any(|p| parent.starts_with(p)))
+            || target_name == ".env"
+            || target_name.starts_with(".env.")
+            || target_name == ".devcode.json"
+        {
+            return Err(DevCodeError::Config(
+                "refusing to export into a sensitive path".into(),
+            ));
+        }
+        let mut body = String::new();
+        let messages = if self.full_history.is_empty() {
+            &self.history
+        } else {
+            &self.full_history
+        };
+        let mut result_index = 0;
+        for message in messages {
+            match message.role {
+                agent::Role::User => body.push_str(&format!(
+                    "## User\n\n{}\n\n",
+                    self.model.redact_sensitive(&message.content)
+                )),
+                agent::Role::Assistant => {
+                    body.push_str(&format!(
+                        "## Assistant\n\n{}\n",
+                        self.model.redact_sensitive(&message.content)
+                    ));
+                    for call in &message.tool_calls {
+                        body.push_str(&format!("\n- Tool call: `{}`\n", call.name));
+                    }
+                    body.push('\n');
+                }
+                agent::Role::Tool => {
+                    body.push_str(&format!(
+                        "## Tool result\n\n{}\n",
+                        self.model.redact_sensitive(&message.content)
+                    ));
+                    if let Some(result) = self.tool_results.get(result_index) {
+                        if let Some(diff) = &result.diff {
+                            body.push_str(&format!(
+                                "\n```diff\n{}```\n",
+                                self.model.redact_sensitive(diff)
+                            ));
+                        }
+                    }
+                    body.push('\n');
+                    result_index += 1;
+                }
+                agent::Role::System => {}
+            }
+        }
+        let target = parent.join(
+            path.file_name()
+                .ok_or_else(|| DevCodeError::Config("invalid export path".into()))?,
+        );
+        let temp = parent.join(format!(".devcode-export-{}.tmp", conversation::new_id()));
+        let result = (|| {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
+            file.write_all(body.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::hard_link(&temp, &target)?;
+            std::fs::remove_file(&temp)?;
+            conversation::sync_directory(&parent)?;
+            Ok::<_, std::io::Error>(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result.map_err(|e| DevCodeError::Config(format!("export failed: {e}")))
     }
     /// Re-reads `.devcode.json` and rebuilds the model; keeps tools and approval state.
     pub fn reload(&mut self, cli: &Cli) -> Result<(), DevCodeError> {
-        let (config, model) = load_provider(&self.root, cli)?;
+        let (mut config, model) = load_provider(&self.root, cli)?;
+        let agent_edited_config =
+            agent::session::session_state(&self.tools)
+                .ok()
+                .is_some_and(|st| {
+                    st.changes
+                        .iter()
+                        .any(|(p, _, _)| p == std::path::Path::new(".devcode.json"))
+                });
+        if agent_edited_config {
+            config.verification = self.trusted_verification.clone();
+        } else {
+            self.trusted_verification = config.verification.clone();
+        }
         self.config = config;
         self.model = model;
         Ok(())
@@ -220,9 +909,27 @@ impl Session {
             "No API key for {name}. Run /connect to add one, or /provider to choose another provider."
         ))
     }
+    /// Startup note for an old in-tree `.devcode/` directory (S2). Reported, never deleted.
+    pub fn legacy_state_note(&self) -> Option<String> {
+        state::legacy_state_note(&self.root, &state::dir(&self.root))
+    }
     /// Configured context window of the current model, in tokens.
     pub fn context_window(&self) -> Option<u64> {
-        self.config.provider.as_ref().map(|p| p.context_window)
+        self.resolved_model().map(|m| m.context_window)
+    }
+
+    /// Where that window came from (`config`, `provider catalog`, `built-in catalog`,
+    /// `default fallback`), for `/status`.
+    pub fn context_window_source(&self) -> Option<&'static str> {
+        self.resolved_model().map(|m| m.window_source.as_str())
+    }
+
+    fn resolved_model(&self) -> Option<model_catalog::ResolvedModel> {
+        let provider = self.config.provider.as_ref()?;
+        let cached = credentials::config_dir()
+            .ok()
+            .and_then(|dir| model_catalog::load(&dir, provider));
+        Some(model_catalog::resolve(provider, cached.as_ref()))
     }
 
     /// Status line items saved by `/statusline`, if any.
@@ -283,9 +990,46 @@ impl Session {
             .unwrap_or_default()
     }
     pub fn list_models(&self) -> Result<Vec<String>, DevCodeError> {
-        self.model
-            .list_models()
-            .map_err(|e| DevCodeError::Config(e.to_string()))
+        match credentials::config_dir() {
+            Ok(dir) => self.list_models_in(&dir),
+            Err(_) => {
+                let entries = self
+                    .model
+                    .list_model_entries()
+                    .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                Ok(model_catalog::chat_models(entries)
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect())
+            }
+        }
+    }
+
+    /// Lists chat/coding models using cache persistence in `dir` and falling back to cached
+    /// catalog entries when the provider endpoint fails during an outage.
+    pub fn list_models_in(&self, dir: &std::path::Path) -> Result<Vec<String>, DevCodeError> {
+        match self.model.list_model_entries() {
+            Ok(entries) => {
+                if let Some(provider) = &self.config.provider {
+                    let _ = model_catalog::save(dir, provider, entries.clone());
+                }
+                Ok(model_catalog::chat_models(entries)
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect())
+            }
+            Err(err) => {
+                if let Some(provider) = &self.config.provider {
+                    if let Some(cached) = model_catalog::load_stale_fallback(dir, provider) {
+                        let filtered = model_catalog::chat_models(cached.entries);
+                        if !filtered.is_empty() {
+                            return Ok(filtered.into_iter().map(|entry| entry.id).collect());
+                        }
+                    }
+                }
+                Err(DevCodeError::Config(err.to_string()))
+            }
+        }
     }
     /// Switches the model id. Session only; `.devcode.json` is not rewritten.
     pub fn set_model(&mut self, id: &str) -> Result<Option<String>, DevCodeError> {
@@ -323,10 +1067,12 @@ impl Session {
             api_key_env: preset.api_key_env.into(),
             connector: Some(preset.name.into()),
             model: preset.default_model.into(),
-            context_window: old.as_ref().map_or(32000, |p| p.context_window.max(1)),
+            context_window: old.as_ref().map_or(0, |p| p.context_window),
             max_rpm: old.and_then(|p| p.max_rpm),
             // Provider-specific options such as reasoning_effort do not carry over.
             extra_body: Default::default(),
+            pricing: None,
+            capabilities: None,
         };
         let warning = self.apply_provider(provider.clone());
         if let Ok(dir) = credentials::config_dir() {
@@ -519,6 +1265,7 @@ where
     W: std::io::Write + Send + 'static,
 {
     let root = std::env::current_dir().map_err(|e| DevCodeError::Config(e.to_string()))?;
+    let _ = manifest::gc(&root);
     let (config, model) = load_provider(&root, cli)?;
     let tools = tools::registry_with_context(tools::MutationContext::new(
         root.clone(),
@@ -546,12 +1293,21 @@ fn load_provider(
 
 pub enum RunOutput {
     Rollback(manifest::RollbackReport),
-    Prompt(agent::LoopResult),
-    Repl(Session),
+    Prompt(Box<agent::LoopResult>),
+    Repl(Box<Session>),
     Auth(Vec<String>),
 }
 
 pub fn run(cli: Cli) -> Result<RunOutput, DevCodeError> {
+    run_with_runtime(cli, None, None)
+}
+
+/// Frontends may observe progress and share cancellation with providers and tools.
+pub fn run_with_runtime(
+    cli: Cli,
+    progress: Option<agent::ProgressSink>,
+    cancel: Option<agent::CancelToken>,
+) -> Result<RunOutput, DevCodeError> {
     let root = std::env::current_dir().map_err(|e| DevCodeError::Config(e.to_string()))?;
     if let Some(Command::Recover { ref session, step }) = cli.command {
         return manifest::recover_snapshot(&root, session, step)
@@ -569,6 +1325,17 @@ pub fn run(cli: Cli) -> Result<RunOutput, DevCodeError> {
                 other => DevCodeError::Config(other.to_string()),
             });
     }
+    if let Some(Command::Gc { dry_run }) = cli.command.as_ref() {
+        let report = if *dry_run {
+            manifest::gc::gc_dry_run(&root)
+        } else {
+            manifest::gc(&root)
+        }
+        .map_err(|e| DevCodeError::Config(e.to_string()))?;
+        return Ok(RunOutput::Auth(vec![report.summary()]));
+    }
+    // Housekeeping at session start: expired checkpoints must not accumulate forever (NFR-7).
+    let _ = manifest::gc(&root);
     let config = resolve_config(&root, &cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
     let model = match config
         .provider
@@ -580,16 +1347,25 @@ pub fn run(cli: Cli) -> Result<RunOutput, DevCodeError> {
         Err(err) if cli.prompt.is_none() => Box::new(UnavailableModel(err.to_string())),
         Err(err) => return Err(err),
     };
-    let tools = tools::registry(root.clone(), cli.yes);
+    let mut context = tools::MutationContext::new(
+        root.clone(),
+        tools::new_session_id(),
+        approval::terminal_prompt(cli.yes),
+    );
+    if let Some(cancel) = cancel {
+        context.cancel = cancel;
+    }
+    let tools = tools::registry_with_context(context);
     let mut session = Session::new(root, config, cli.profile, model, tools);
     session.trace = cli.trace;
+    session.progress = progress;
     if cli.continue_last || cli.resume.is_some() {
         // Plain mode has no picker, so a bare `--resume` takes the latest, like `--continue`.
         session.resume(cli.resume.as_deref().unwrap_or(""))?;
     }
     match cli.prompt {
-        Some(prompt) => session.prompt(&prompt).map(RunOutput::Prompt),
-        None => Ok(RunOutput::Repl(session)),
+        Some(prompt) => session.prompt(&prompt).map(Box::new).map(RunOutput::Prompt),
+        None => Ok(RunOutput::Repl(Box::new(session))),
     }
 }
 

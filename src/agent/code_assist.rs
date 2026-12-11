@@ -2,7 +2,8 @@ use super::model::{
     CancelToken, Model, ModelError, Request, Response, Role, StreamChunk, ToolCall, Usage,
 };
 use super::sse::{
-    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, RedactTail, SseParser,
+    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, HttpRetries, RedactTail,
+    SseParser,
 };
 use crate::auth::{self, StoredOAuth, DEFAULT_TOKEN_URL};
 use crate::config::ProviderConfig;
@@ -302,16 +303,19 @@ impl CodeAssist {
                     refreshed = true;
                 }
                 Some(HttpEvent::Status { code, body, .. }) => {
-                    return Err(ModelError::Network(Self::redact_token(
-                        token,
-                        &format!("HTTP {code}: {body}"),
-                    )))
+                    return Err(ModelError::http(code, Self::redact_token(token, &body)));
                 }
                 Some(HttpEvent::Format(err)) => {
-                    return Err(ModelError::FormatError(Self::redact_token(token, &err)))
+                    return Err(ModelError::FormatError(Self::redact_token(token, &err)));
                 }
-                Some(HttpEvent::Transport(err)) => {
-                    return Err(ModelError::Network(Self::redact_token(token, &err)))
+                Some(HttpEvent::Transport {
+                    message: err,
+                    timed_out,
+                }) => {
+                    return Err(ModelError::transport(
+                        Self::redact_token(token, &err),
+                        timed_out,
+                    ));
                 }
                 _ => return Err(ModelError::Network("unexpected end of response".into())),
             }
@@ -319,73 +323,8 @@ impl CodeAssist {
     }
 
     pub fn request_body(&self, req: &Request, project_id: Option<&str>) -> Value {
-        // Filled while walking history in order, so a tool result resolves to the most recent
-        // call with its id. Fallback ids (`ca_{index}`) repeat across turns.
-        let mut tool_names: HashMap<String, String> = HashMap::new();
-        let mut contents = Vec::new();
-        let mut i = 0;
-        while i < req.messages.len() {
-            let msg = &req.messages[i];
-            match msg.role {
-                Role::User => {
-                    contents.push(json!({
-                        "role": "user",
-                        "parts": [{"text": msg.content}],
-                    }));
-                }
-                Role::Assistant => {
-                    let mut parts = Vec::new();
-                    if !msg.content.is_empty() {
-                        parts.push(json!({"text": msg.content}));
-                    }
-                    for call in &msg.tool_calls {
-                        tool_names.insert(call.id.clone(), call.name.clone());
-                        let args: Value =
-                            serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
-                        let mut part = json!({
-                            "functionCall": {
-                                "name": call.name,
-                                "args": args,
-                            }
-                        });
-                        if let Some(sig) = call.gemini_signature() {
-                            part["thoughtSignature"] = json!(sig);
-                        }
-                        parts.push(part);
-                    }
-                    if !parts.is_empty() {
-                        contents.push(json!({"role": "model", "parts": parts}));
-                    }
-                }
-                Role::Tool => {
-                    let mut parts = Vec::new();
-                    while i < req.messages.len() && req.messages[i].role == Role::Tool {
-                        let tool_msg = &req.messages[i];
-                        let fn_name = tool_msg
-                            .tool_call_id
-                            .as_deref()
-                            .and_then(|id| tool_names.get(id).map(String::as_str))
-                            .unwrap_or("tool");
-                        parts.push(json!({
-                            "functionResponse": {
-                                "name": fn_name,
-                                "response": { "result": tool_msg.content }
-                            }
-                        }));
-                        i += 1;
-                    }
-                    // A message the user sent mid-run follows the results in the same turn.
-                    while i < req.messages.len() && req.messages[i].role == Role::User {
-                        parts.push(json!({"text": req.messages[i].content}));
-                        i += 1;
-                    }
-                    contents.push(json!({"role": "user", "parts": parts}));
-                    continue;
-                }
-                Role::System => {}
-            }
-            i += 1;
-        }
+        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let contents = encode_contents(req);
         let mut inner = json!({ "contents": contents });
         if !req.system_prompt.is_empty() {
             inner["systemInstruction"] = json!({
@@ -393,7 +332,7 @@ impl CodeAssist {
                 "parts": [{"text": req.system_prompt}],
             });
         }
-        if !req.tools.is_empty() {
+        if !req.tools.is_empty() && caps.tools != crate::model_catalog::SupportState::Unsupported {
             let decls: Vec<_> = req
                 .tools
                 .iter()
@@ -408,15 +347,32 @@ impl CodeAssist {
             inner["tools"] = json!([{ "functionDeclarations": decls }]);
             inner["toolConfig"] = json!({ "functionCallingConfig": { "mode": "AUTO" } });
         }
-        if let Some(effort) = self
-            .config
-            .extra_body
-            .get("reasoning_effort")
-            .and_then(Value::as_str)
-        {
-            if let Some(thinking) = gemini_thinking_config(&self.config.model, effort) {
-                inner["generationConfig"] = json!({ "thinkingConfig": thinking });
+        let mut generation_config = serde_json::Map::new();
+        if caps.reasoning != crate::model_catalog::SupportState::Unsupported {
+            if let Some(effort) = self
+                .config
+                .extra_body
+                .get("reasoning_effort")
+                .and_then(Value::as_str)
+            {
+                if let Some(thinking) = gemini_thinking_config(&self.config.model, effort) {
+                    generation_config.insert("thinkingConfig".into(), thinking);
+                }
             }
+        }
+        for (src, dst) in [
+            ("temperature", "temperature"),
+            ("top_p", "topP"),
+            ("topP", "topP"),
+            ("top_k", "topK"),
+            ("topK", "topK"),
+        ] {
+            if let Some(val) = self.config.extra_body.get(src).filter(|v| v.is_number()) {
+                generation_config.insert(dst.into(), val.clone());
+            }
+        }
+        if !generation_config.is_empty() {
+            inner["generationConfig"] = Value::Object(generation_config);
         }
         let mut envelope = json!({
             "model": self.config.model,
@@ -444,8 +400,7 @@ impl CodeAssist {
         } else {
             self.method_url("generateContent")
         };
-        let mut rate_attempts = 0u32;
-        let mut server_attempts = 0u32;
+        let mut http_retries = HttpRetries::default();
         let mut refreshed_401 = false;
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -477,44 +432,32 @@ impl CodeAssist {
                             continue;
                         }
                     }
-                    return Err(ModelError::Network(Self::redact_token(
-                        &token,
-                        &format!("HTTP 401: {err_body}"),
-                    )));
+                    return Err(ModelError::http(401, Self::redact_token(&token, &err_body)));
                 }
                 Some(HttpEvent::Status {
                     code,
                     retry_after,
                     body: err_body,
                 }) => {
-                    let count = if code == 429 {
-                        rate_attempts += 1;
-                        rate_attempts
-                    } else if code >= 500 {
-                        server_attempts += 1;
-                        server_attempts
-                    } else {
-                        0
-                    };
-                    let limit = if code == 429 { 5 } else { 2 };
-                    if count > 0 && count <= limit {
-                        let delay = Duration::from_secs(retry_after.unwrap_or(1u64 << (count - 1)));
-                        sleep_cancellable(cancel, delay)?;
-                        continue;
-                    }
-                    if code == 429 {
-                        return Err(ModelError::RateLimited);
-                    }
-                    return Err(ModelError::Network(Self::redact_token(
-                        &token,
-                        &format!("HTTP {code}: {err_body}"),
-                    )));
+                    http_retries.pause(
+                        code,
+                        retry_after,
+                        ModelError::http(code, Self::redact_token(&token, &err_body)),
+                        true,
+                        cancel,
+                    )?;
                 }
                 Some(HttpEvent::Format(err)) => {
                     return Err(ModelError::FormatError(Self::redact_token(&token, &err)));
                 }
-                Some(HttpEvent::Transport(err)) => {
-                    return Err(ModelError::Network(Self::redact_token(&token, &err)));
+                Some(HttpEvent::Transport {
+                    message: err,
+                    timed_out,
+                }) => {
+                    return Err(ModelError::transport(
+                        Self::redact_token(&token, &err),
+                        timed_out,
+                    ));
                 }
                 Some(first) => {
                     let mut parser = SseParser::new();
@@ -533,8 +476,10 @@ impl CodeAssist {
                                 }
                             }
                             HttpEvent::Eof => break,
-                            HttpEvent::Transport(err) => {
-                                return Err(ModelError::Network(Self::redact_token(&token, &err)));
+                            HttpEvent::Transport { message: err, .. } => {
+                                return Err(ModelError::StreamInterrupted(Self::redact_token(
+                                    &token, &err,
+                                )));
                             }
                             HttpEvent::Format(err) => {
                                 return Err(ModelError::FormatError(Self::redact_token(
@@ -564,6 +509,101 @@ impl CodeAssist {
     }
 }
 
+fn encode_contents(req: &Request) -> Vec<Value> {
+    // Filled while walking history in order, so a tool result resolves to the most recent
+    // call with its id. Fallback ids (`ca_{index}`) repeat across turns.
+    let mut tool_names: HashMap<String, String> = HashMap::new();
+    let mut contents: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < req.messages.len() {
+        let msg = &req.messages[i];
+        match msg.role {
+            Role::User => {
+                let part = json!({"text": msg.content});
+                if let Some(last) = contents.last_mut().filter(|c| c["role"] == "user") {
+                    if let Some(arr) = last["parts"].as_array_mut() {
+                        arr.push(part);
+                    }
+                } else {
+                    contents.push(json!({
+                        "role": "user",
+                        "parts": [part],
+                    }));
+                }
+            }
+            Role::Assistant => {
+                let mut parts = Vec::new();
+                if !msg.content.is_empty() {
+                    parts.push(json!({"text": msg.content}));
+                }
+                for call in &msg.tool_calls {
+                    tool_names.insert(call.id.clone(), call.name.clone());
+                    let parsed =
+                        serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+                    let args = if parsed.is_object() {
+                        parsed
+                    } else {
+                        json!({})
+                    };
+                    let mut part = json!({
+                        "functionCall": {
+                            "name": call.name,
+                            "args": args,
+                        }
+                    });
+                    if let Some(sig) = call.gemini_signature() {
+                        part["thoughtSignature"] = json!(sig);
+                    }
+                    parts.push(part);
+                }
+                if !parts.is_empty() {
+                    if let Some(last) = contents.last_mut().filter(|c| c["role"] == "model") {
+                        if let Some(arr) = last["parts"].as_array_mut() {
+                            arr.extend(parts);
+                        }
+                    } else {
+                        contents.push(json!({"role": "model", "parts": parts}));
+                    }
+                }
+            }
+            Role::Tool => {
+                let mut parts = Vec::new();
+                while i < req.messages.len() && req.messages[i].role == Role::Tool {
+                    let tool_msg = &req.messages[i];
+                    let fn_name = tool_msg
+                        .tool_call_id
+                        .as_deref()
+                        .and_then(|id| tool_names.get(id).map(String::as_str))
+                        .unwrap_or("tool");
+                    parts.push(json!({
+                        "functionResponse": {
+                            "name": fn_name,
+                            "response": { "result": tool_msg.content }
+                        }
+                    }));
+                    i += 1;
+                }
+                // A message the user sent mid-run follows the results in the same turn.
+                while i < req.messages.len() && req.messages[i].role == Role::User {
+                    parts.push(json!({"text": req.messages[i].content}));
+                    i += 1;
+                }
+                if let Some(last) = contents.last_mut().filter(|c| c["role"] == "user") {
+                    if let Some(arr) = last["parts"].as_array_mut() {
+                        arr.extend(parts);
+                    }
+                } else {
+                    contents.push(json!({"role": "user", "parts": parts}));
+                }
+                continue;
+            }
+            Role::System => {}
+        }
+        i += 1;
+    }
+    contents
+}
+
 fn gemini_thinking_config(model: &str, effort: &str) -> Option<Value> {
     if model.starts_with("gemini-3") {
         let level = match effort {
@@ -588,6 +628,7 @@ fn gemini_thinking_config(model: &str, effort: &str) -> Option<Value> {
 struct CaStreamState {
     text: String,
     calls: Vec<ToolCall>,
+    finish_reason: Option<String>,
     usage: Usage,
     text_tail: RedactTail,
     reasoning_tail: RedactTail,
@@ -598,6 +639,7 @@ impl CaStreamState {
         Self {
             text: String::new(),
             calls: Vec::new(),
+            finish_reason: None,
             usage: Usage::default(),
             text_tail: RedactTail::new(token),
             reasoning_tail: RedactTail::new(token),
@@ -618,6 +660,12 @@ fn apply_ca_event(
     let value: Value =
         serde_json::from_str(trimmed).map_err(|e| ModelError::FormatError(e.to_string()))?;
     let resp = value.get("response").unwrap_or(&value);
+    if let Some(reason) = resp
+        .pointer("/candidates/0/finishReason")
+        .and_then(Value::as_str)
+    {
+        state.finish_reason = Some(reason.to_owned());
+    }
     if let Some(parts) = resp
         .pointer("/candidates/0/content/parts")
         .and_then(Value::as_array)
@@ -636,33 +684,34 @@ fn apply_ca_event(
                 }
             }
             if let Some(fc) = part.get("functionCall") {
-                state
-                    .calls
-                    .push(parse_function_call(part, fc, req, state.calls.len())?);
+                let call = parse_function_call(part, fc, req, state.calls.len())?;
+                on_chunk(StreamChunk::ToolArguments {
+                    name: &call.name,
+                    argument_bytes: call.arguments.len(),
+                });
+                state.calls.push(call);
             }
         }
     }
-    if let Some(prompt) = resp
-        .pointer("/usageMetadata/promptTokenCount")
-        .and_then(Value::as_u64)
-    {
-        state.usage.input_tokens = prompt;
-    }
-    if let Some(cand) = resp
-        .pointer("/usageMetadata/candidatesTokenCount")
-        .and_then(Value::as_u64)
-    {
-        state.usage.output_tokens = cand;
-    }
+    apply_code_assist_usage(resp, &mut state.usage);
     Ok(true)
+}
+
+fn empty_ca_error(finish_reason: Option<&str>) -> ModelError {
+    match finish_reason {
+        Some(reason) if !reason.is_empty() => ModelError::FormatError(format!(
+            "response has no text or tool calls (finishReason: {reason}); model may have emitted an invalid call"
+        )),
+        _ => ModelError::FormatError(
+            "response has no text or tool calls; model may lack tool-calling support".into(),
+        ),
+    }
 }
 
 fn finish_ca_stream(state: CaStreamState) -> Result<Response, ModelError> {
     let text = (!state.text.is_empty()).then_some(state.text);
     if text.is_none() && state.calls.is_empty() {
-        return Err(ModelError::FormatError(
-            "response has no text or tool calls; model may lack tool-calling support".into(),
-        ));
+        return Err(empty_ca_error(state.finish_reason.as_deref()));
     }
     Ok(Response {
         text,
@@ -673,6 +722,9 @@ fn finish_ca_stream(state: CaStreamState) -> Result<Response, ModelError> {
 
 fn parse_ca_response(value: &Value, req: &Request) -> Result<Response, ModelError> {
     let resp = value.get("response").unwrap_or(value);
+    let finish_reason = resp
+        .pointer("/candidates/0/finishReason")
+        .and_then(Value::as_str);
     let parts = resp
         .pointer("/candidates/0/content/parts")
         .and_then(Value::as_array)
@@ -691,24 +743,54 @@ fn parse_ca_response(value: &Value, req: &Request) -> Result<Response, ModelErro
     }
     let text = (!text.is_empty()).then_some(text);
     if text.is_none() && calls.is_empty() {
-        return Err(ModelError::FormatError(
-            "response has no text or tool calls; model may lack tool-calling support".into(),
-        ));
+        return Err(empty_ca_error(finish_reason));
     }
+    let mut usage = Usage::default();
+    apply_code_assist_usage(resp, &mut usage);
     Ok(Response {
         text,
         tool_calls: calls,
-        usage: Usage {
-            input_tokens: resp
-                .pointer("/usageMetadata/promptTokenCount")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-            output_tokens: resp
-                .pointer("/usageMetadata/candidatesTokenCount")
-                .and_then(Value::as_u64)
-                .unwrap_or_default(),
-        },
+        usage,
     })
+}
+
+fn apply_code_assist_usage(resp: &Value, usage: &mut Usage) {
+    let Some(meta) = resp.get("usageMetadata").filter(|v| v.is_object()) else {
+        return;
+    };
+    let prompt = meta.get("promptTokenCount").and_then(Value::as_u64);
+    let cand = meta.get("candidatesTokenCount").and_then(Value::as_u64);
+    let cached = meta.get("cachedContentTokenCount").and_then(Value::as_u64);
+    let thoughts = meta.get("thoughtsTokenCount").and_then(Value::as_u64);
+    let total = meta.get("totalTokenCount").and_then(Value::as_u64);
+
+    if let Some(p) = prompt {
+        usage.input_tokens = p;
+        usage.reported = true;
+    }
+    if let Some(cached) = cached {
+        usage.cached_input_tokens = Some(cached);
+        usage.reported = true;
+    }
+    if let Some(thoughts) = thoughts {
+        usage.reasoning_tokens = Some(thoughts);
+        usage.reported = true;
+    }
+    if let Some(c) = cand {
+        let p = prompt.unwrap_or(usage.input_tokens);
+        let t = thoughts.unwrap_or(0);
+        // Gemini reports thoughtsTokenCount separately from candidatesTokenCount when
+        // totalTokenCount >= prompt + candidates + thoughts. Normalize output_tokens = cand + thoughts.
+        usage.output_tokens = if t > 0 && total.is_none_or(|tot| tot >= p + c + t) {
+            c.saturating_add(t)
+        } else {
+            c
+        };
+        usage.reported = true;
+    } else if let Some(t) = thoughts {
+        usage.output_tokens = t;
+        usage.reported = true;
+    }
 }
 
 fn parse_function_call(
@@ -737,12 +819,14 @@ fn parse_function_call(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("ca_{index}"));
-    Ok(ToolCall {
-        id,
-        name: name.to_owned(),
-        arguments,
-        thought_signature: sig,
-    })
+    crate::agent::model::validate_adapter_tool_call(
+        req,
+        Some(&id),
+        Some(name),
+        &args,
+        &arguments,
+        sig,
+    )
 }
 
 impl Model for CodeAssist {
@@ -785,6 +869,14 @@ impl Model for CodeAssist {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
+        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        if caps.streaming == crate::model_catalog::SupportState::Unsupported {
+            let resp = self.complete_cancellable(req, cancel)?;
+            if let Some(text) = &resp.text {
+                on_chunk(StreamChunk::Text(text));
+            }
+            return Ok(resp);
+        }
         self.complete_inner(req, true, cancel, on_chunk)
     }
 
@@ -793,5 +885,38 @@ impl Model for CodeAssist {
             .iter()
             .map(|s| (*s).to_owned())
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::Message;
+
+    #[test]
+    fn compacted_consecutive_model_turns_merge_cleanly() {
+        let req = Request {
+            system_prompt: String::new(),
+            messages: vec![
+                Message::user("goal"),
+                Message::assistant("summary", Vec::new()),
+                Message::assistant(
+                    "",
+                    vec![ToolCall {
+                        id: "t1".into(),
+                        name: "read_file".into(),
+                        arguments: r#"{"path":"a"}"#.into(),
+                        thought_signature: None,
+                    }],
+                ),
+                Message::tool("contents", "t1"),
+            ],
+            tools: Vec::new(),
+        };
+        let contents = encode_contents(&req);
+        assert_eq!(contents.len(), 3, "model turns must merge: {contents:?}");
+        assert_eq!(contents[0]["role"], "user");
+        assert_eq!(contents[1]["role"], "model");
+        assert_eq!(contents[2]["role"], "user");
     }
 }

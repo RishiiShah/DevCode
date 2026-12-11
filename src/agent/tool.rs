@@ -7,6 +7,10 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn parameters_schema(&self) -> serde_json::Value;
+    /// True only for strictly read-only, stateless tools safe for bounded parallel execution.
+    fn is_read_only(&self) -> bool {
+        false
+    }
     fn execute(&self, arguments: &str) -> Result<String, String>;
 }
 
@@ -54,6 +58,13 @@ impl ToolRegistry {
             .map(|c| c.cancel.clone())
     }
 
+    pub(crate) fn task_tracker(&self) -> Option<crate::discipline::TaskTracker> {
+        self.context
+            .as_ref()
+            .and_then(|c| c.lock().ok())
+            .map(|c| c.tasks.clone())
+    }
+
     /// Runs `f` on the managed processes and tool log, for UI commands between model turns.
     /// Handle for listing and stopping managed processes from another thread.
     pub(crate) fn process_control(&self) -> Option<crate::tools::managed::ProcessControl> {
@@ -91,9 +102,20 @@ impl ToolRegistry {
             .collect()
     }
 
+    pub fn is_read_only(&self, name: &str) -> bool {
+        self.tools.get(name).is_some_and(|t| t.is_read_only())
+    }
+
     pub fn execute(&self, call: &ToolCall) -> Result<String, String> {
         match self.tools.get(&call.name) {
-            Some(tool) => tool.execute(&call.arguments),
+            Some(tool) => {
+                crate::agent::model::validate_tool_arguments(
+                    &tool.parameters_schema(),
+                    &call.arguments,
+                )
+                .map_err(|err| format!("invalid arguments: {err}"))?;
+                tool.execute(&call.arguments)
+            }
             None => Err(format!("unknown tool '{}'", call.name)),
         }
     }

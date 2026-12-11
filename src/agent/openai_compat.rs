@@ -2,7 +2,8 @@ use super::model::{
     CancelToken, Model, ModelError, Request, Response, StreamChunk, ToolCall, Usage,
 };
 use super::sse::{
-    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, RedactTail, SseParser,
+    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, HttpRetries, RedactTail,
+    SseParser,
 };
 use crate::config::ProviderConfig;
 use serde_json::{json, Value};
@@ -110,6 +111,7 @@ impl OpenAiCompat {
     }
 
     pub fn request_body(&self, req: &Request, max_tokens: Option<u32>) -> Value {
+        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
         let mut messages = Vec::new();
         if !req.system_prompt.is_empty() {
             messages.push(json!({"role":"system","content":req.system_prompt}));
@@ -121,16 +123,51 @@ impl OpenAiCompat {
                 let mut call = json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}});
                 if let Some(sig) = c.gemini_signature() { call["extra_content"] = json!({"google":{"thought_signature":sig}}); }
                 call
-            }).collect::<Vec<_>>()); }
+            }).collect::<Vec<_>>());
+                if let Some(reasoning) = m.tool_calls.iter().find_map(|call| call.openai_reasoning()) {
+                    v["reasoning_content"] = json!(reasoning);
+                }
+            }
             v
         }));
-        let tools: Vec<_> = req.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
-        let mut body = json!({"model":self.config.model,"messages":messages,"tools":tools,"tool_choice":"auto","stream":false});
+        let mut body = json!({"model":self.config.model,"messages":messages,"stream":false});
+        if !req.tools.is_empty() && caps.tools != crate::model_catalog::SupportState::Unsupported {
+            let tools: Vec<_> = req.tools.iter().map(|t| json!({"type":"function","function":{"name":t.name,"description":t.description,"parameters":t.parameters}})).collect();
+            body["tools"] = json!(tools);
+            body["tool_choice"] = json!("auto");
+        }
+        let mut extra = self.config.extra_body.clone();
+        if caps.reasoning == crate::model_catalog::SupportState::Unsupported {
+            extra.remove("reasoning_effort");
+            extra.remove("reasoning");
+        }
+        if self.config.model.starts_with("deepseek-reasoner")
+            || self.config.model.starts_with("o1")
+            || self.config.model.starts_with("o3")
+            || self.config.model.starts_with("o4")
+            || self.config.model.starts_with("gpt-5")
+        {
+            extra.remove("temperature");
+            extra.remove("top_p");
+            extra.remove("presence_penalty");
+            extra.remove("frequency_penalty");
+        }
+        if self.config.model.starts_with("deepseek-reasoner") {
+            extra.remove("reasoning_effort");
+        }
         if let Some(object) = body.as_object_mut() {
-            object.extend(self.config.extra_body.clone());
+            object.extend(extra);
         }
         if let Some(max_tokens) = max_tokens {
-            body["max_tokens"] = json!(max_tokens);
+            body[if self.config.model.starts_with("o1")
+                || self.config.model.starts_with("o3")
+                || self.config.model.starts_with("o4")
+                || self.config.model.starts_with("gpt-5")
+            {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            }] = json!(max_tokens);
         }
         body
     }
@@ -154,41 +191,6 @@ impl OpenAiCompat {
         Ok(())
     }
 
-    /// `Ok(delay)` retries the same request. Rate-limit exhaustion and every
-    /// other status are errors. Limits match `complete`: retry while the 429
-    /// count is <= 5 and the 5xx count is <= 2.
-    fn handle_status_parts(
-        &self,
-        code: u16,
-        retry_after: Option<u64>,
-        body: String,
-        retries: bool,
-        rate_attempts: &mut u32,
-        server_attempts: &mut u32,
-    ) -> Result<Duration, ModelError> {
-        let count = if code == 429 {
-            *rate_attempts += 1;
-            *rate_attempts
-        } else if code >= 500 {
-            *server_attempts += 1;
-            *server_attempts
-        } else {
-            0
-        };
-        let limit = if code == 429 { 5 } else { 2 };
-        if retries && count > 0 && count <= limit {
-            return Ok(Duration::from_secs(
-                retry_after.unwrap_or(1u64 << (count - 1)),
-            ));
-        }
-        if code == 429 && retries {
-            return Err(ModelError::RateLimited);
-        }
-        Err(ModelError::Network(
-            self.redact(&format!("HTTP {code}: {body}")),
-        ))
-    }
-
     fn complete_inner(
         &self,
         req: &Request,
@@ -201,8 +203,7 @@ impl OpenAiCompat {
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
         );
-        let mut rate_attempts = 0;
-        let mut server_attempts = 0;
+        let mut http_retries = HttpRetries::default();
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
@@ -226,21 +227,22 @@ impl OpenAiCompat {
                     retry_after,
                     body,
                 }) => {
-                    let delay = self.handle_status_parts(
+                    http_retries.pause(
                         code,
                         retry_after,
-                        body,
+                        ModelError::http(code, self.redact(&body)),
                         retries,
-                        &mut rate_attempts,
-                        &mut server_attempts,
+                        cancel,
                     )?;
-                    sleep_cancellable(cancel, delay)?;
                 }
                 Some(HttpEvent::Format(err)) => {
                     return Err(ModelError::FormatError(self.redact(&err)));
                 }
-                Some(HttpEvent::Transport(err)) => {
-                    return Err(ModelError::Network(self.redact(&err)));
+                Some(HttpEvent::Transport {
+                    message: err,
+                    timed_out,
+                }) => {
+                    return Err(ModelError::transport(self.redact(&err), timed_out));
                 }
                 Some(HttpEvent::Bytes(_)) | Some(HttpEvent::Eof) | None => {
                     return Err(ModelError::Network("unexpected end of response".into()));
@@ -252,6 +254,7 @@ impl OpenAiCompat {
     fn on_sse_data(
         &self,
         data: &str,
+        req: &Request,
         accum: &mut StreamAccum,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<bool, ModelError> {
@@ -269,6 +272,7 @@ impl OpenAiCompat {
                     .and_then(Value::as_str)
             })
         {
+            accum.reasoning.push_str(reasoning);
             accum.reasoning_redact.push(reasoning, &mut |piece| {
                 on_chunk(StreamChunk::Reasoning(piece))
             });
@@ -288,20 +292,29 @@ impl OpenAiCompat {
         {
             for item in items {
                 apply_tool_call(item, &mut accum.calls)?;
+                if let Some(call) = item
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .and_then(|index| accum.calls.get(&index))
+                {
+                    if let Some(name) = call
+                        .name
+                        .as_deref()
+                        .filter(|name| req.tools.iter().any(|tool| tool.name == *name))
+                    {
+                        on_chunk(StreamChunk::ToolArguments {
+                            name: &self.redact(name),
+                            argument_bytes: call.arguments.as_ref().map_or(0, String::len),
+                        });
+                    }
+                }
             }
         }
-        if let Some(prompt) = value
-            .pointer("/usage/prompt_tokens")
-            .and_then(Value::as_u64)
-        {
-            accum.usage.input_tokens = prompt;
-        }
-        if let Some(completion) = value
-            .pointer("/usage/completion_tokens")
-            .and_then(Value::as_u64)
-        {
-            accum.usage.output_tokens = completion;
-        }
+        accum.finished |= value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .is_some_and(|reason| !reason.is_empty());
+        apply_openai_usage(&value, &mut accum.usage);
         Ok(true)
     }
 
@@ -318,8 +331,7 @@ impl OpenAiCompat {
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
         );
-        let mut rate_attempts = 0;
-        let mut server_attempts = 0;
+        let mut http_retries = HttpRetries::default();
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
@@ -348,28 +360,31 @@ impl OpenAiCompat {
                     retry_after,
                     body,
                 }) => {
-                    let delay = self.handle_status_parts(
+                    http_retries.pause(
                         code,
                         retry_after,
-                        body,
+                        ModelError::http(code, self.redact(&body)),
                         true,
-                        &mut rate_attempts,
-                        &mut server_attempts,
+                        cancel,
                     )?;
-                    sleep_cancellable(cancel, delay)?;
                 }
                 Some(HttpEvent::Format(err)) => {
                     return Err(ModelError::FormatError(self.redact(&err)));
                 }
-                Some(HttpEvent::Transport(err)) => {
-                    return Err(ModelError::Network(self.redact(&err)));
+                Some(HttpEvent::Transport {
+                    message: err,
+                    timed_out,
+                }) => {
+                    return Err(ModelError::transport(self.redact(&err), timed_out));
                 }
                 Some(first) => {
                     let mut parser = SseParser::new();
                     let mut accum = StreamAccum {
                         raw: String::new(),
+                        reasoning: String::new(),
                         calls: BTreeMap::new(),
                         usage: Usage::default(),
+                        finished: false,
                         redact: RedactTail::new(&self.key),
                         reasoning_redact: RedactTail::new(&self.key),
                     };
@@ -379,7 +394,7 @@ impl OpenAiCompat {
                         match ev {
                             HttpEvent::Bytes(chunk) => {
                                 let keep_going = parser.push(&chunk, &mut |_event, data| {
-                                    self.on_sse_data(data, &mut accum, on_chunk)
+                                    self.on_sse_data(data, req, &mut accum, on_chunk)
                                 })?;
                                 if !keep_going {
                                     done = true;
@@ -387,8 +402,8 @@ impl OpenAiCompat {
                                 }
                             }
                             HttpEvent::Eof => break,
-                            HttpEvent::Transport(err) => {
-                                return Err(ModelError::Network(self.redact(&err)));
+                            HttpEvent::Transport { message: err, .. } => {
+                                return Err(ModelError::StreamInterrupted(self.redact(&err)));
                             }
                             HttpEvent::Format(err) => {
                                 return Err(ModelError::FormatError(self.redact(&err)));
@@ -398,9 +413,14 @@ impl OpenAiCompat {
                         current = rx.recv()?;
                     }
                     if !done {
-                        parser.finish(&mut |_event, data| {
-                            self.on_sse_data(data, &mut accum, on_chunk)
+                        done = !parser.finish(&mut |_event, data| {
+                            self.on_sse_data(data, req, &mut accum, on_chunk)
                         })?;
+                    }
+                    if !done && !accum.finished {
+                        return Err(ModelError::StreamInterrupted(
+                            "stream ended before completion marker".into(),
+                        ));
                     }
                     accum
                         .reasoning_redact
@@ -408,7 +428,13 @@ impl OpenAiCompat {
                     accum
                         .redact
                         .finish(&mut |piece| on_chunk(StreamChunk::Text(piece)));
-                    return assemble_stream(req, accum.raw, accum.calls, accum.usage);
+                    return assemble_stream(
+                        req,
+                        accum.raw,
+                        accum.reasoning,
+                        accum.calls,
+                        accum.usage,
+                    );
                 }
                 None => return Err(ModelError::Network("unexpected end of response".into())),
             }
@@ -448,9 +474,25 @@ impl Model for OpenAiCompat {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
+        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        if caps.streaming == crate::model_catalog::SupportState::Unsupported {
+            let resp = self.complete_cancellable(req, cancel)?;
+            if let Some(text) = &resp.text {
+                on_chunk(StreamChunk::Text(text));
+            }
+            return Ok(resp);
+        }
         self.stream_via_channel(req, cancel, on_chunk)
     }
     fn list_models(&self) -> Result<Vec<String>, ModelError> {
+        Ok(self
+            .list_model_entries()?
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect())
+    }
+
+    fn list_model_entries(&self) -> Result<Vec<crate::model_catalog::ModelEntry>, ModelError> {
         let url = format!("{}/models", self.config.base_url.trim_end_matches('/'));
         let mut call = self.client.get(&url);
         if !self.key.is_empty() {
@@ -462,25 +504,187 @@ impl Model for OpenAiCompat {
                 .map_err(|e| ModelError::FormatError(self.redact(&e.to_string())))?,
             Err(ureq::Error::Status(code, response)) => {
                 let body = response.into_string().unwrap_or_default();
-                return Err(ModelError::Network(
-                    self.redact(&format!("HTTP {code}: {body}")),
-                ));
+                return Err(ModelError::http(code, self.redact(&body)));
             }
             Err(err) => return Err(ModelError::Network(self.redact(&err.to_string()))),
         };
-        let mut ids: Vec<String> = value
-            .get("data")
-            .and_then(Value::as_array)
-            .ok_or_else(|| ModelError::FormatError("model list has no data array".into()))?
-            .iter()
-            .filter_map(|m| m.get("id").and_then(Value::as_str))
-            // Gemini's compatibility endpoint prefixes ids with "models/".
-            .map(|id| id.strip_prefix("models/").unwrap_or(id).to_owned())
-            .collect();
-        ids.sort();
-        ids.dedup();
-        Ok(ids)
+        let mut entries = model_entries(&value)?;
+        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        entries.dedup_by(|a, b| a.id == b.id);
+        Ok(entries)
     }
+}
+
+fn model_entries(value: &Value) -> Result<Vec<crate::model_catalog::ModelEntry>, ModelError> {
+    Ok(value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ModelError::FormatError("model list has no data array".into()))?
+        .iter()
+        .filter_map(|model| {
+            let id = model.get("id").and_then(Value::as_str)?;
+            // Gemini's compatibility endpoint prefixes ids with "models/".
+            let id = id.strip_prefix("models/").unwrap_or(id).to_owned();
+            Some(crate::model_catalog::ModelEntry {
+                id,
+                context_window: positive_int(model, &CONTEXT_WINDOW_FIELDS),
+                max_output_tokens: positive_int(model, &OUTPUT_TOKEN_FIELDS),
+                pricing: parse_catalog_pricing(model),
+                capabilities: parse_catalog_capabilities(model),
+            })
+        })
+        .collect())
+}
+
+/// Catalog fields seen in the wild: OpenAI-compatible gateways, vLLM, NIM, OpenRouter.
+const CONTEXT_WINDOW_FIELDS: [&str; 5] = [
+    "context_window",
+    "context_length",
+    "max_context_length",
+    "max_model_len",
+    "max_sequence_length",
+];
+const OUTPUT_TOKEN_FIELDS: [&str; 3] = ["max_output_tokens", "max_completion_tokens", "max_tokens"];
+
+fn parse_catalog_capabilities(model: &Value) -> crate::model_catalog::ModelCapabilities {
+    use crate::model_catalog::{ModelCapabilities, SupportState};
+    let mut caps = ModelCapabilities::default();
+
+    if let Some(kind) = model.get("type").and_then(Value::as_str) {
+        let lower = kind.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "embedding" | "embeddings" | "rerank" | "moderation" | "audio" | "tts" | "image"
+        ) {
+            caps.chat = SupportState::Unsupported;
+        }
+    }
+    if let Some(out_mods) = model
+        .pointer("/architecture/output_modalities")
+        .and_then(Value::as_array)
+    {
+        let has_text = out_mods.iter().any(|v| v.as_str() == Some("text"));
+        if !out_mods.is_empty() && !has_text {
+            caps.chat = SupportState::Unsupported;
+        }
+    }
+    if let Some(in_mods) = model
+        .pointer("/architecture/input_modalities")
+        .and_then(Value::as_array)
+    {
+        if in_mods
+            .iter()
+            .any(|v| matches!(v.as_str(), Some("image" | "audio" | "video" | "file")))
+        {
+            caps.multimodal = SupportState::Supported;
+        } else if !in_mods.is_empty() {
+            caps.multimodal = SupportState::Unsupported;
+        }
+    } else if let Some(modality) = model
+        .pointer("/architecture/modality")
+        .and_then(Value::as_str)
+    {
+        if modality.contains("image") || modality.contains("audio") || modality.contains("video") {
+            caps.multimodal = SupportState::Supported;
+        } else if modality == "text->text" {
+            caps.multimodal = SupportState::Unsupported;
+        }
+    }
+    if let Some(params) = model.get("supported_parameters").and_then(Value::as_array) {
+        let has = |name: &str| params.iter().any(|v| v.as_str() == Some(name));
+        if has("tools") || has("tool_choice") {
+            caps.tools = SupportState::Supported;
+        }
+        if has("reasoning") || has("include_reasoning") || has("reasoning_effort") {
+            caps.reasoning = SupportState::Supported;
+        }
+    }
+    if let Some(obj) = model.get("capabilities").and_then(Value::as_object) {
+        let map_bool = |key: &str, cur: &mut SupportState| {
+            if let Some(b) = obj.get(key).and_then(Value::as_bool) {
+                *cur = if b {
+                    SupportState::Supported
+                } else {
+                    SupportState::Unsupported
+                };
+            }
+        };
+        map_bool("chat", &mut caps.chat);
+        map_bool("tools", &mut caps.tools);
+        map_bool("streaming", &mut caps.streaming);
+        map_bool("reasoning", &mut caps.reasoning);
+        map_bool("vision", &mut caps.multimodal);
+        map_bool("multimodal", &mut caps.multimodal);
+    }
+    caps
+}
+
+fn parse_catalog_pricing(model: &Value) -> Option<crate::model_catalog::ModelPricing> {
+    let pricing = model.get("pricing")?;
+    let as_str = |k: &str| pricing.get(k).and_then(Value::as_str);
+    crate::model_catalog::ModelPricing::from_per_token_usd_strs(
+        as_str("prompt"),
+        as_str("input_cache_read"),
+        as_str("input_cache_write"),
+        as_str("completion"),
+        "catalog",
+    )
+}
+
+fn apply_openai_usage(value: &Value, usage: &mut Usage) {
+    let Some(usage_obj) = value.get("usage").filter(|v| v.is_object()) else {
+        return;
+    };
+    if let Some(prompt) = usage_obj.get("prompt_tokens").and_then(Value::as_u64) {
+        usage.input_tokens = prompt;
+        usage.reported = true;
+    } else if let Some(input) = usage_obj.get("input_tokens").and_then(Value::as_u64) {
+        usage.input_tokens = input;
+        usage.reported = true;
+    }
+    if let Some(completion) = usage_obj.get("completion_tokens").and_then(Value::as_u64) {
+        usage.output_tokens = completion;
+        usage.reported = true;
+    } else if let Some(output) = usage_obj.get("output_tokens").and_then(Value::as_u64) {
+        usage.output_tokens = output;
+        usage.reported = true;
+    }
+    if let Some(cached) = usage_obj
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            usage_obj
+                .pointer("/input_tokens_details/cached_tokens")
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| {
+            usage_obj
+                .get("prompt_cache_hit_tokens")
+                .and_then(Value::as_u64)
+        })
+    {
+        usage.cached_input_tokens = Some(cached);
+        usage.reported = true;
+    }
+    if let Some(reasoning) = usage_obj
+        .pointer("/completion_tokens_details/reasoning_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            usage_obj
+                .pointer("/output_tokens_details/reasoning_tokens")
+                .and_then(Value::as_u64)
+        })
+    {
+        usage.reasoning_tokens = Some(reasoning);
+        usage.reported = true;
+    }
+}
+
+fn positive_int(value: &Value, fields: &[&str]) -> Option<u64> {
+    fields
+        .iter()
+        .find_map(|field| value.get(field).and_then(Value::as_u64))
+        .filter(|n| *n > 0)
 }
 
 #[derive(Default)]
@@ -493,8 +697,10 @@ struct PartialTool {
 
 struct StreamAccum {
     raw: String,
+    reasoning: String,
     calls: BTreeMap<u64, PartialTool>,
     usage: Usage,
+    finished: bool,
     redact: RedactTail,
     reasoning_redact: RedactTail,
 }
@@ -512,6 +718,12 @@ fn parse_chat_completion(
         .filter(|text| !text.is_empty())
         .map(str::to_owned);
     let mut calls = Vec::new();
+    let reasoning = message
+        .get("reasoning_content")
+        .or_else(|| message.get("reasoning"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{}{}", crate::agent::model::OPENAI_REASONING_TAG, s));
     if let Some(items) = message.get("tool_calls").and_then(Value::as_array) {
         for item in items {
             calls.push(validated_tool(
@@ -521,7 +733,8 @@ fn parse_chat_completion(
                 item.pointer("/function/arguments").and_then(Value::as_str),
                 item.pointer("/extra_content/google/thought_signature")
                     .and_then(Value::as_str)
-                    .map(str::to_owned),
+                    .map(str::to_owned)
+                    .or_else(|| reasoning.clone()),
             )?);
         }
     }
@@ -529,16 +742,8 @@ fn parse_chat_completion(
         .pointer("/choices/0/finish_reason")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let usage = Usage {
-        input_tokens: value
-            .pointer("/usage/prompt_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        output_tokens: value
-            .pointer("/usage/completion_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-    };
+    let mut usage = Usage::default();
+    apply_openai_usage(value, &mut usage);
     finish_response(text, calls, usage, finish_reason)
 }
 
@@ -555,15 +760,16 @@ fn validated_tool(
     }
     let arguments =
         arguments.ok_or_else(|| ModelError::FormatError("missing tool arguments".into()))?;
-    serde_json::from_str::<Value>(arguments)
+    let value = serde_json::from_str::<Value>(arguments)
         .map_err(|_| ModelError::FormatError("invalid tool arguments JSON".into()))?;
-    let id = id.ok_or_else(|| ModelError::FormatError("missing tool call id".into()))?;
-    Ok(ToolCall {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        arguments: arguments.to_owned(),
+    crate::agent::model::validate_adapter_tool_call(
+        req,
+        id,
+        Some(name),
+        &value,
+        arguments,
         thought_signature,
-    })
+    )
 }
 
 fn finish_response(
@@ -590,11 +796,14 @@ fn finish_response(
 fn assemble_stream(
     req: &Request,
     raw_text: String,
+    reasoning: String,
     calls: BTreeMap<u64, PartialTool>,
     usage: Usage,
 ) -> Result<Response, ModelError> {
     let text = (!raw_text.is_empty()).then_some(raw_text);
     let mut tool_calls = Vec::with_capacity(calls.len());
+    let reasoning_tag = (!reasoning.is_empty())
+        .then(|| format!("{}{}", crate::agent::model::OPENAI_REASONING_TAG, reasoning));
     for (_, call) in calls {
         let id = (!call.id.is_empty()).then_some(call.id);
         // A streamed no-argument call can finish with "" or no arguments chunk at all.
@@ -607,7 +816,7 @@ fn assemble_stream(
             id.as_deref(),
             call.name.as_deref(),
             Some(arguments),
-            call.thought_signature,
+            call.thought_signature.or_else(|| reasoning_tag.clone()),
         )?);
     }
     finish_response(text, tool_calls, usage, None).map(|(response, _)| response)
@@ -643,5 +852,33 @@ fn append_piece(slot: &mut Option<String>, piece: &str) {
     match slot {
         Some(existing) => existing.push_str(piece),
         None => *slot = Some(piece.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::model_entries;
+    use serde_json::json;
+
+    #[test]
+    fn model_list_reads_window_fields_from_gateways() {
+        let value = json!({"data": [
+            {"id": "models/gemini-3-flash-preview", "context_length": 1_048_576, "max_output_tokens": 65_536},
+            {"id": "nvidia/nemotron-3.5-super-vl-120b-a12b", "max_model_len": 131_072},
+            {"id": "mystery", "context_window": 0, "max_tokens": 8_192}
+        ]});
+        let entries = model_entries(&value).unwrap();
+        assert_eq!(entries[0].id, "gemini-3-flash-preview");
+        assert_eq!(entries[0].context_window, Some(1_048_576));
+        assert_eq!(entries[0].max_output_tokens, Some(65_536));
+        assert_eq!(entries[1].context_window, Some(131_072));
+        // A zero is not a real window; max_tokens is the output ceiling.
+        assert_eq!(entries[2].context_window, None);
+        assert_eq!(entries[2].max_output_tokens, Some(8_192));
+    }
+
+    #[test]
+    fn model_list_without_data_is_an_error() {
+        assert!(model_entries(&json!({"object": "list"})).is_err());
     }
 }

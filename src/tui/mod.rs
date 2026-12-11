@@ -6,6 +6,7 @@ pub mod app;
 mod clipboard;
 mod fuzzy;
 pub mod markdown;
+pub mod theme;
 pub mod view;
 pub mod worker;
 
@@ -48,7 +49,11 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
     let startup_note = session.startup_note();
     let prefetch = session.has_provider() && startup_note.is_none();
     let mut app = App::new(session.profile, session.provider_label(), startup_note);
+    if let Some(note) = session.legacy_state_note() {
+        app.items.push(crate::tui::app::Item::Info(note));
+    }
     app.context_window = session.context_window();
+    app.context_source = session.context_window_source();
     if let Some(items) = session.statusline() {
         app.statusline = items;
     }

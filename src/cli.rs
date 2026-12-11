@@ -69,6 +69,12 @@ pub enum Command {
         #[arg(long)]
         step: Option<usize>,
     },
+    /// Remove expired checkpoints and unreferenced blobs (NFR-7)
+    Gc {
+        /// Preview expired artifacts without deleting state
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]

@@ -5,8 +5,9 @@ use devcode::agent::{run_agent_loop, ExitReason, LoopLimits};
 use devcode::approval::ApprovalPrompt;
 use devcode::config::Config;
 use devcode::discipline::{
-    apply_disciplined_file_edit, compact_messages, has_dependency_addition, is_dependency_manifest,
-    should_compact, CompactionContext, DeclareScopeTool, ScopeContract, TaskSummary,
+    apply_disciplined_file_edit, compact_messages, compaction_due, has_dependency_addition,
+    is_dependency_manifest, should_compact, CompactionContext, DeclareScopeTool, ScopeContract,
+    TaskSummary,
 };
 use devcode::gate::tool_log::{ToolKind, ToolLog};
 use devcode::manifest::record::{FileType, PathRecord, StepManifest};
@@ -360,6 +361,7 @@ fn test_end_of_task_summary_line_matches_scripted_run() {
             usage: Usage {
                 input_tokens: 120,
                 output_tokens: 35,
+                ..Default::default()
             },
         }),
         Ok(Response {
@@ -368,6 +370,7 @@ fn test_end_of_task_summary_line_matches_scripted_run() {
             usage: Usage {
                 input_tokens: 180,
                 output_tokens: 45,
+                ..Default::default()
             },
         }),
     ];
@@ -434,4 +437,424 @@ fn compaction_pins_the_current_request_not_the_first_question() {
         "all i see is a black screen for frontend"
     );
     assert!(compacted[1].content.contains("- what is this repo?"));
+}
+
+#[test]
+fn compaction_pins_the_original_task_and_verification_outcome() {
+    let mut config = Config::default();
+    config.verification.test_command = Some("cargo test".into());
+    let mut log = ToolLog::new();
+    log.record_command("cargo test", Some(1), 1);
+    log.record_file_edit("src/lib.rs", 2);
+    log.record_command("echo unrelated", Some(0), 3);
+
+    let ctx = CompactionContext {
+        context_window: 1000,
+        active_manifest: None,
+        current_diff: "",
+        config: &config,
+        tool_log: &log,
+    };
+    let messages = vec![
+        Message::user("fix the parser and keep the public API"),
+        Message::assistant("Looking.", vec![]),
+        Message::user("now make it build"),
+    ];
+    let compacted = compact_messages(&messages, &ctx);
+    let summary = &compacted[1].content;
+    assert!(
+        summary.contains("Original task (first request): fix the parser and keep the public API"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("Verification: cargo test: failed (exit 1)"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("Last Test Result: Command: 'cargo test'"),
+        "the test run, not the later unrelated command: {summary}"
+    );
+}
+
+#[test]
+fn compaction_answers_tool_calls_it_could_not_retain() {
+    let config = Config::default();
+    let log = ToolLog::new();
+    let ctx = CompactionContext {
+        context_window: 1000,
+        active_manifest: None,
+        current_diff: "",
+        config: &config,
+        tool_log: &log,
+    };
+    let calls = vec![
+        ToolCall {
+            id: "a".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+            thought_signature: None,
+        },
+        ToolCall {
+            id: "b".into(),
+            name: "grep".into(),
+            arguments: "{}".into(),
+            thought_signature: None,
+        },
+    ];
+    let messages = vec![
+        Message::user("goal"),
+        Message::assistant("", calls),
+        Message::tool("first result", "a"),
+    ];
+    let compacted = compact_messages(&messages, &ctx);
+    let answered: Vec<&str> = compacted
+        .iter()
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    assert!(answered.contains(&"a"));
+    assert!(answered.contains(&"b"), "missing call must be answered");
+    let synthetic = compacted
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("b"))
+        .unwrap();
+    assert!(
+        synthetic.content.contains("not run"),
+        "{}",
+        synthetic.content
+    );
+}
+
+#[test]
+fn compaction_cooldown_skips_the_step_right_after_compaction() {
+    assert!(compaction_due(5, None, 800, 1000));
+    assert!(!compaction_due(6, Some(5), 900, 1000));
+    assert!(compaction_due(7, Some(5), 900, 1000));
+    assert!(!compaction_due(7, Some(5), 700, 1000));
+}
+
+struct RecordingModel {
+    replies:
+        std::sync::Mutex<std::collections::VecDeque<Result<Response, devcode::agent::ModelError>>>,
+    seen: std::sync::Mutex<Vec<devcode::agent::Request>>,
+}
+
+impl RecordingModel {
+    fn new(replies: Vec<Result<Response, devcode::agent::ModelError>>) -> Self {
+        Self {
+            replies: std::sync::Mutex::new(replies.into()),
+            seen: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl devcode::agent::Model for RecordingModel {
+    fn complete(
+        &self,
+        req: &devcode::agent::Request,
+    ) -> Result<Response, devcode::agent::ModelError> {
+        self.seen.lock().unwrap().push(req.clone());
+        self.replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Err(devcode::agent::ModelError::EmptyScript))
+    }
+}
+
+struct BigOutputTool(&'static str, usize);
+
+impl Tool for BigOutputTool {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        "returns a large payload"
+    }
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    fn execute(&self, _arguments: &str) -> Result<String, String> {
+        Ok("z".repeat(self.1))
+    }
+}
+
+#[test]
+fn preflight_hard_overflow_from_large_tool_output_compacts_despite_cooldown() {
+    let mut tools = ToolRegistry::new();
+    tools.register(BigOutputTool("read_file", 12_000));
+    let model = RecordingModel::new(vec![
+        Ok(Response {
+            text: Some("reading".into()),
+            tool_calls: vec![ToolCall {
+                id: "c1".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            }],
+            usage: Usage::default(),
+        }),
+        Ok(Response {
+            text: Some("done".into()),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        }),
+    ]);
+    // Prior history exceeds 75% of 2500 so step 0 compacts, activating the 2-step cooldown.
+    let limits = LoopLimits {
+        context_window: Some(2500),
+        history: vec![
+            Message::user("prior request"),
+            Message::assistant("a ".repeat(2200), Vec::new()),
+        ],
+        ..LoopLimits::default()
+    };
+    let result = run_agent_loop(Profile::Ask, &model, &tools, "inspect", &limits).unwrap();
+    assert_eq!(result.exit_reason, ExitReason::Completed);
+    let seen = model.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    let schemas = serde_json::to_string(&seen[1].tools).unwrap();
+    let req_tokens = devcode::discipline::estimate_request_tokens(
+        &seen[1].system_prompt,
+        &seen[1].messages,
+        &schemas,
+    ) + devcode::discipline::output_reserve(2500);
+    assert!(
+        req_tokens <= 2500,
+        "2nd request must fit in 2500-token budget despite cooldown, got {req_tokens}"
+    );
+}
+
+#[test]
+fn missing_provider_usage_still_triggers_preflight_compaction() {
+    let mut tools = ToolRegistry::new();
+    tools.register(BigOutputTool("read_file", 5_000));
+    let model = RecordingModel::new(vec![
+        Ok(Response {
+            text: None,
+            tool_calls: vec![ToolCall {
+                id: "c1".into(),
+                name: "read_file".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            }],
+            usage: Usage::default(),
+        }),
+        Ok(Response {
+            text: Some("done".into()),
+            tool_calls: Vec::new(),
+            usage: Usage::default(),
+        }),
+    ]);
+    let limits = LoopLimits {
+        context_window: Some(2500),
+        ..LoopLimits::default()
+    };
+    let result = run_agent_loop(Profile::Ask, &model, &tools, "inspect", &limits).unwrap();
+    assert_eq!(result.exit_reason, ExitReason::Completed);
+    let seen = model.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen[1].messages.iter().any(|m| m
+            .content
+            .contains("HARNESS DETERMINISTIC COMPACTION SUMMARY")),
+        "missing provider usage must not disable preflight compaction"
+    );
+}
+
+#[test]
+fn oversized_mandatory_context_errors_explicitly() {
+    let model = RecordingModel::new(Vec::new());
+    let tools = ToolRegistry::new();
+    // ~750 tokens of user prompt + system prompt + 512 output reserve > 1000 window.
+    let limits = LoopLimits {
+        context_window: Some(1000),
+        ..LoopLimits::default()
+    };
+    let err = run_agent_loop(Profile::Ask, &model, &tools, &"a".repeat(2250), &limits).unwrap_err();
+    assert!(
+        err.to_string().contains("context window"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        model.seen.lock().unwrap().is_empty(),
+        "oversized request must not be transmitted"
+    );
+}
+
+#[test]
+fn model_switching_updates_session_context_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    std::env::set_var("DEVCODE_CONFIG_DIR", store.path());
+    let mut config = Config::default();
+    config.provider = devcode::config::provider_from_preset("nim");
+    let mut session = devcode::Session::new(
+        dir.path().to_path_buf(),
+        config,
+        Profile::Ask,
+        Box::new(ScriptedModel::new(Vec::new())),
+        ToolRegistry::new(),
+    );
+    assert_eq!(session.context_window(), Some(128_000));
+    assert_eq!(session.context_window_source(), Some("default fallback"));
+    let _ = session.set_model("claude-sonnet-4-20250514").unwrap();
+    assert_eq!(session.context_window(), Some(200_000));
+    assert_eq!(session.context_window_source(), Some("built-in catalog"));
+    let _ = session.set_model("gemini-3-flash-preview").unwrap();
+    assert_eq!(session.context_window(), Some(1_048_576));
+}
+
+#[test]
+fn repeated_compaction_preserves_original_task_constraints_and_errors() {
+    let config = Config::default();
+    let log = ToolLog::new();
+    let ctx = CompactionContext {
+        context_window: 2000,
+        active_manifest: None,
+        current_diff: "",
+        config: &config,
+        tool_log: &log,
+    };
+    let messages = vec![
+        Message::user("Original task: fix parser.rs. Constraint: never edit Cargo.toml; keep public API unchanged."),
+        Message::assistant("Decided to use zero-copy slicing; rejected regex approach.", Vec::new()),
+        Message::user("step 2: inspect parser"),
+        Message::assistant(
+            "",
+            vec![ToolCall {
+                id: "c1".into(),
+                name: "run_command".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            }],
+        ),
+        Message::tool("Error: parse failed at line 42", "c1"),
+    ];
+    let c1 = compact_messages(&messages, &ctx);
+
+    let mut round2 = c1;
+    round2.push(Message::user("step 3: retry fix"));
+    round2.push(Message::assistant("trying fix", Vec::new()));
+    round2.push(Message::user("step 4: verify"));
+    let c2 = compact_messages(&round2, &ctx);
+
+    let mut round3 = c2;
+    round3.push(Message::assistant("checking", Vec::new()));
+    round3.push(Message::user("step 5: finish"));
+    let c3 = compact_messages(&round3, &ctx);
+
+    let summary = &c3[1].content;
+    assert_eq!(c3[0].content, "step 5: finish");
+    assert!(
+        summary.contains("never edit Cargo.toml"),
+        "repeated compaction lost constraint: {summary}"
+    );
+    assert!(
+        summary.contains("keep public API unchanged"),
+        "repeated compaction lost API constraint: {summary}"
+    );
+    assert!(
+        summary.contains("zero-copy slicing") || summary.contains("rejected regex"),
+        "repeated compaction lost architectural decision: {summary}"
+    );
+    assert!(
+        summary.contains("parse failed at line 42"),
+        "repeated compaction lost unresolved error: {summary}"
+    );
+}
+
+#[test]
+fn compaction_deduplicates_identical_tool_observations_and_adds_recoverable_ref() {
+    let config = Config::default();
+    let log = ToolLog::new();
+    let ctx = CompactionContext {
+        context_window: 2000,
+        active_manifest: None,
+        current_diff: "",
+        config: &config,
+        tool_log: &log,
+    };
+    let payload = "fn alpha() { println!(\"hello\"); }\n".repeat(12);
+    assert!(payload.len() > 300);
+    let calls = vec![
+        ToolCall {
+            id: "r1".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"src/lib.rs"}"#.into(),
+            thought_signature: None,
+        },
+        ToolCall {
+            id: "r2".into(),
+            name: "read_file".into(),
+            arguments: r#"{"path":"src/lib.rs"}"#.into(),
+            thought_signature: None,
+        },
+    ];
+    let messages = vec![
+        Message::user("inspect lib.rs"),
+        Message::assistant("", calls),
+        Message::tool(payload.clone(), "r1"),
+        Message::tool(payload, "r2"),
+    ];
+    let compacted = compact_messages(&messages, &ctx);
+    let r1 = compacted
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("r1"))
+        .unwrap();
+    let r2 = compacted
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("r2"))
+        .unwrap();
+    assert!(
+        r1.content.contains("duplicate") && r1.content.contains("sha256:"),
+        "expected dedup ref on earlier read: {}",
+        r1.content
+    );
+    assert!(
+        r2.content.contains("fn alpha()"),
+        "latest read must remain usable: {}",
+        r2.content
+    );
+}
+
+#[test]
+fn compaction_bounds_oversized_diff_and_rejects_oversized_mandatory_context() {
+    let config = Config::default();
+    let log = ToolLog::new();
+    let big_diff = format!(
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n+{}",
+        "x".repeat(40_000)
+    );
+    let ctx = CompactionContext {
+        context_window: 2000,
+        active_manifest: None,
+        current_diff: &big_diff,
+        config: &config,
+        tool_log: &log,
+    };
+    let messages = vec![
+        Message::user("Constraint: keep API stable"),
+        Message::assistant("ok", Vec::new()),
+        Message::user("finish task"),
+    ];
+    let compacted =
+        devcode::discipline::compact_messages_bounded(&messages, &ctx, "system", "[]", 512, None)
+            .expect("bounded compaction must shed oversized diff to fit budget");
+    let tokens = devcode::discipline::estimate_request_tokens("system", &compacted, "[]") + 512;
+    assert!(tokens <= 2000, "expected <= 2000, got {tokens}");
+    assert!(compacted[1].content.contains("keep API stable"));
+
+    let tiny_ctx = CompactionContext {
+        context_window: 1000,
+        active_manifest: None,
+        current_diff: "",
+        config: &config,
+        tool_log: &log,
+    };
+    let huge_goal = vec![Message::user("x".repeat(3000))];
+    let err = devcode::discipline::compact_messages_bounded(
+        &huge_goal, &tiny_ctx, "system", "[]", 512, None,
+    )
+    .unwrap_err();
+    assert!(err.contains("exceeds"), "{err}");
 }

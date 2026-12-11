@@ -1,4 +1,5 @@
 pub mod env;
+pub mod interrupt;
 pub mod path;
 pub mod process;
 pub mod tty;

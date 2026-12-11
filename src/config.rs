@@ -27,6 +27,81 @@ pub struct Config {
     pub sandbox: SandboxConfig,
     #[serde(default)]
     pub provider: Option<ProviderConfig>,
+    #[serde(default)]
+    pub budget: BudgetConfig,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_fallback_models",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub fallback_models: Vec<String>,
+}
+
+fn deserialize_fallback_models<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let ids = Vec::<String>::deserialize(deserializer)?;
+    if ids.len() > 3
+        || ids
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+    {
+        return Err(serde::de::Error::custom(
+            "fallback_models must contain at most 3 nonempty model ids (max 256 bytes each)",
+        ));
+    }
+    Ok(ids.into_iter().map(|id| id.trim().to_owned()).collect())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_tokens: Option<u64>,
+    #[serde(
+        default,
+        rename = "max_cost_usd",
+        with = "usd_micros",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub max_cost_usd_micros: Option<u64>,
+}
+
+impl BudgetConfig {
+    pub fn is_empty(&self) -> bool {
+        self.max_input_tokens.is_none()
+            && self.max_output_tokens.is_none()
+            && self.max_total_tokens.is_none()
+            && self.max_cost_usd_micros.is_none()
+    }
+}
+
+mod usd_micros {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(val: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(micros) => s.serialize_f64((*micros as f64) / 1_000_000.0),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+        let opt = Option::<f64>::deserialize(d)?;
+        let Some(usd) = opt else {
+            return Ok(None);
+        };
+        if !usd.is_finite() || usd < 0.0 {
+            return Err(serde::de::Error::custom(
+                "budget.max_cost_usd must be a non-negative finite number",
+            ));
+        }
+        Ok(Some((usd * 1_000_000.0).round() as u64))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +122,10 @@ pub struct ProviderConfig {
     pub max_rpm: Option<u32>,
     #[serde(default, deserialize_with = "deserialize_extra_body")]
     pub extra_body: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<crate::model_catalog::ModelPricing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<crate::model_catalog::ModelCapabilities>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,9 +222,12 @@ pub fn provider_from_preset(name: &str) -> Option<ProviderConfig> {
         api_key_env: preset.api_key_env.into(),
         connector: Some(preset.name.into()),
         model: preset.default_model.into(),
-        context_window: 32_000,
+        // 0 means "ask the model catalog"; presets must not pin every model to one window.
+        context_window: 0,
         max_rpm: None,
         extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
     })
 }
 
@@ -193,7 +275,7 @@ pub fn load_config(root: &Path) -> Result<Config, ConfigError> {
             return Err(ConfigError::Io {
                 path: config_path,
                 source,
-            })
+            });
         }
     };
 
@@ -403,7 +485,7 @@ fn deserialize_extra_body<'de, D: serde::Deserializer<'de>>(
 }
 
 /// Extended thinking exists from Claude 3.7 onward; older Claude models reject `thinking`.
-fn claude_supports_thinking(model: &str) -> bool {
+pub(crate) fn claude_supports_thinking(model: &str) -> bool {
     if !model.contains("claude-") {
         return false;
     }

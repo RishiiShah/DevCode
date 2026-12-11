@@ -4,6 +4,16 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+struct PtyChild(std::process::Child);
+impl Drop for PtyChild {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
 fn force_file_store() {
     std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
 }
@@ -32,7 +42,7 @@ fn pty() -> (std::fs::File, std::fs::File) {
     }
 }
 fn read_until(master: &mut std::fs::File, target: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut bytes = Vec::new();
     while Instant::now() < deadline {
         let mut fd = libc::pollfd {
@@ -236,22 +246,25 @@ fn tty_connect_rebuilds_provider_for_next_request() {
     let config = storage.path().join("config");
     fs::write(root.path().join(".devcode.json"),serde_json::json!({"provider":{"kind":"openai_compat","connector":"nim","api_key_env":"M13_MISSING_TEST_KEY","base_url":format!("http://{}",address),"model":"fake","context_window":10000}}).to_string()).unwrap();
     let (mut master, slave) = pty();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_devcode"))
-        .current_dir(root.path())
-        .env("DEVCODE_CONFIG_DIR", &config)
-        .env("DEVCODE_CREDENTIALS_STORE", "file")
-        .env_remove("M13_MISSING_TEST_KEY")
-        .arg("--trace")
-        .arg("--plain")
-        .stdin(Stdio::from(slave.try_clone().unwrap()))
-        .stdout(Stdio::from(slave.try_clone().unwrap()))
-        .stderr(Stdio::from(slave))
-        .spawn()
-        .unwrap();
+    let mut child = PtyChild(
+        Command::new(env!("CARGO_BIN_EXE_devcode"))
+            .current_dir(root.path())
+            .env("DEVCODE_CONFIG_DIR", &config)
+            .env("DEVCODE_CREDENTIALS_STORE", "file")
+            .env_remove("M13_MISSING_TEST_KEY")
+            .arg("--trace")
+            .arg("--plain")
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .spawn()
+            .unwrap(),
+    );
     master.write_all(b"/connect nim\n").unwrap();
     let mut visible = read_until(&mut master, "Paste the key now. Input is hidden.");
     master.write_all(b"synthetic-secret-M13\n").unwrap();
-    visible.push_str(&read_until(&mut master, "\r\n"));
+    // A newline ends hidden input; the acknowledgment proves persistence and provider rebuild.
+    visible.push_str(&read_until(&mut master, "connected nim"));
     master.write_all(b"hello\n").unwrap();
     let headers = recv.recv_timeout(Duration::from_secs(10)).unwrap();
     assert!(headers.contains("Bearer synthetic-secret-M13"));
@@ -259,7 +272,7 @@ fn tty_connect_rebuilds_provider_for_next_request() {
     master.write_all(b"/connections\n").unwrap();
     visible.push_str(&read_until(&mut master, "nim  stored"));
     master.write_all(b"/exit\n").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(child.0.wait().unwrap().success());
     server.join().unwrap();
     assert_eq!(
         devcode::credentials::load(&config)

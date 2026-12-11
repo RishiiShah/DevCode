@@ -149,7 +149,11 @@ impl Managed {
         let mut changed: Vec<String> = Vec::new();
         for p in rec.created.iter().chain(&rec.modified).chain(&rec.deleted) {
             changed.push(p.to_string_lossy().into_owned());
-            log.record_command_file_change(&p.to_string_lossy(), ts);
+            if crate::gate::is_generated_artifact(p) {
+                log.record_generated_artifact(&p.to_string_lossy(), ts);
+            } else {
+                log.record_command_file_change(&p.to_string_lossy(), ts);
+            }
         }
         fs::remove_file(&self.before_path).map_err(|e| format!("{e}; {keep}"))?;
         self.changed = Some(changed);
@@ -289,10 +293,12 @@ impl Tool for ManagedTool {
     }
     fn description(&self) -> &str {
         match self.op {
-            Op::Start => "Start a long-running server (dev server, watcher) in the background with approval. Returns once localhost:port answers or the wait ends; a slow server keeps running. Never run servers with run_command.",
-            Op::Status => "Report a managed process: running or exit status, port state, recent output",
-            Op::Stop => "Stop a managed process group and report workspace changes it made",
-            Op::List => "List managed processes: id, state, address, command",
+            Op::Start => {
+                "Start a background server with approval (returns when port responds; never use run_command for servers)"
+            }
+            Op::Status => "Check managed process status and recent output",
+            Op::Stop => "Stop a managed process and report file changes",
+            Op::List => "List managed processes",
         }
     }
     fn parameters_schema(&self) -> serde_json::Value {
