@@ -10,6 +10,9 @@ jobs:
   check:
     name: Check & Test
     strategy:
+      # Windows is expected to fail until native support lands; never cancel the
+      # meaningful macOS/Linux jobs because of it.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}

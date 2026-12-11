@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1004-TODO
-REVISION       : 0.3.7
+REVISION       : 0.3.8
 STATUS         : Living tracker (non-normative; specs win on conflict)
 AUTHOR         : DevCode Core Engineering Group
 OWNS           : What is open, what is partial, what comes next
@@ -220,7 +220,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
   - Acceptance: Usage accurate across retries, provider switches, compaction; streaming matches non-streaming; missing metrics explicitly represented (`unreported_requests` + fallback estimates); no sensitive content in `trace.jsonl`.
   - Verification: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (466 pass, 0 fail, 2 ignored live).
   - Evidence: `tests/m33_usage_accounting.rs` (7/7), `tui::app::tests::usage_command_dispatches_and_budget_exceeded_reports`.
-  - Not Checked: Live paid provider usage responses; Linux/Windows CI.
+  - Not Checked: paid providers that publish prices (NIM reports usage but no price, so cost stays null); Windows. Live NIM trace 2026-12-11: `usage_reported: true`, 856 in / 20 out, 17 reasoning tokens, `cost_pico_usd: null`.
 
 - **ID: DC-007** | Priority: P1 | Status: Verified | Dependencies: DC-006
   - Scope: `src/profile.rs`, `src/agent/{loop_runner,mod,anthropic}.rs`, `src/tools/{cap,mod,read,glob,grep,mutate,managed}.rs`, `src/discipline/scope.rs`, `tests/m34_prompt_efficiency.rs`
@@ -229,7 +229,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
   - Acceptance: Lower prompt/schema overhead without losing mandatory instructions; stable multi-step prefix; official Anthropic cache breakpoints without guessing cache hits; tool outputs bounded (`<= TOOL_OUTPUT_CAP`) with recoverable pagination/refs.
   - Verification: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (471 pass, 0 fail, 2 ignored live).
   - Evidence: `tests/m34_prompt_efficiency.rs` (5/5), `tests/m10f_gate.rs` (7/7), `tests/m5_profiles.rs` (5/5), `tests/m6_tools.rs` (6/6), `tests/m31_tasks.rs` (5/5).
-  - Not Checked: Live paid provider cache-hit telemetry; Linux/Windows CI.
+  - Not Checked: live cache-hit telemetry (NIM reports no cached tokens; Anthropic breakpoints untested live); Windows.
 
 - **ID: DC-008** | Priority: P1 | Status: Verified | Dependencies: DC-007
   - Scope: `src/tools/{cap,glob,grep}.rs`, `src/agent/loop_runner.rs`, `tests/m35_codebase_understanding.rs`
@@ -284,7 +284,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
 - **ID: DC-018** | Priority: P3 | Status: Pending | Dependencies: DC-005 | Scope: `src/cli.rs`, `src/main.rs`, `src/lib.rs` | Problem: Headless JSON output, exit codes, structured progress, non-interactive approval safety.
 - **ID: DC-019** | Priority: P4 | Status: Pending | Dependencies: DC-009 | Scope: `src/guard/` | Problem: Extends §2.4 (Seatbelt/bwrap/Landlock isolation vs app policy, symlink/nested-proc tests). | Not landed: no `sandbox-exec`, `bwrap`, or Landlock calls in `src/`.
 - **ID: DC-020** | Priority: P4 | Status: In Progress | Dependencies: DC-016 | Scope: `src/manifest/gc.rs`, `src/credentials.rs` | Problem: Extends S1/S2/P10c (dry-run GC, concurrent GC safety, keyring default, crash tests). | Landed: `gc --dry-run` CLI (`tests/m48_gc_cli.rs` 1/1), retention and corrupt-metadata safety (`tests/m47_gc_lifecycle.rs` 4/4). | Missing: concurrent-GC and crash-during-GC tests, keyring default outside CI.
-- **ID: DC-021** | Priority: P4 | Status: Pending | Dependencies: DC-019 | Scope: `Cargo.toml`, `.github/`, `install.sh` | Problem: Extends §2.4/A4 (dependency/feature audit, release size/startup, LTO, signing/CI). | Not landed: no LTO profile, no minisign in `install.sh`.
+- **ID: DC-021** | Priority: P4 | Status: Pending | Dependencies: DC-019 | Scope: `Cargo.toml`, `.github/`, `install.sh` | Problem: Extends §2.4/A4 (dependency/feature audit, release size/startup, LTO, signing/CI). | Landed: CI matrix on macOS, Linux, Windows (`fail-fast: false`; Windows red until A1). | Not landed: no LTO profile, no minisign in `install.sh`.
 - **ID: DC-022** | Priority: P5 | Status: In Progress | Dependencies: DC-006 | Scope: `tests/`, `docs/research/` | Problem: Reproducible `ScriptedModel`/mock benchmark suite across tasks & failure modes. | Landed: fixture-driven `tests/m43_evaluation.rs` (navigation, two-file fix, rollback cases). | Missing: peer comparison (DC-023) and published results.
 - **ID: DC-023** | Priority: P5 | Status: Pending | Dependencies: DC-022 | Scope: `docs/research/` | Problem: Controlled peer comparison (Claude Code, OpenCode, Codex CLI, Pi, Gemini CLI, Aider).
 
@@ -294,7 +294,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
 
 Gate at `eb54d36`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --no-fail-fast` green on macOS (557 pass, 0 fail, 2 ignored live).
 
-- Platforms: Linux full suite green in `rust:1.100-bookworm` as uid 501; run as root, permission injection cannot fail, so `tests/m3_manifest.rs` Gate 4 skips when `geteuid() == 0`. CI matrix now includes `windows-latest`; that job is expected red until native support (A1/F1). CI has not yet run on this tree.
+- Platforms: Linux full suite green in `rust:1.100-bookworm` as uid 501; run as root, permission injection cannot fail, so `tests/m3_manifest.rs` Gate 4 skips when `geteuid() == 0`. CI matrix now includes `windows-latest` with `fail-fast: false`; the first run compiled Windows as expected to fail (no `keyring` backend, `std::os::unix`), then cancelled macOS/Ubuntu, so the flag was added.
 - Live NIM (2026-12-11, stored `nim` credential): one plain prompt OK, 1 step, 859 in / 29 out, 0 edits. `/models` returned 33 rows: 1 with a context window, 0 with capability flags, so capability state stays `Unknown`. Reproduce with `cargo test --test m10a_live -- --ignored nim_catalog_metadata`.
 - Landed batch at `a087f94`: DC-016 session UX, DC-017 scoped approvals, DC-020 GC dry-run/lifecycle, DC-022 evaluation fixtures.
 - Still unverified: live Gemini/OpenAI/Anthropic/OpenRouter and multimodal routing; cold-cache GC (`purge` needs root); NTFS; full-screen TUI dogfood (U13); Windows native.
