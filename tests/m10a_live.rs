@@ -161,3 +161,35 @@ fn gemini_smoke() {
             .unwrap_or_default()
     );
 }
+
+#[test]
+#[ignore = "live; spends NIM credits"]
+fn nim_catalog_metadata() {
+    use devcode::agent::model::Model;
+    let config = devcode::config::provider_from_preset("nim").expect("nim preset");
+    let entries = OpenAiCompat::new(config)
+        .unwrap()
+        .list_model_entries()
+        .expect("live /models");
+    assert!(!entries.is_empty(), "provider returned no catalog entries");
+    let with_window = entries
+        .iter()
+        .filter(|e| e.context_window.is_some())
+        .count();
+    let with_caps = entries
+        .iter()
+        .filter(|e| !e.capabilities.is_all_unknown())
+        .count();
+    println!(
+        "models: {}, with window: {}, with capabilities: {}",
+        entries.len(),
+        with_window,
+        with_caps
+    );
+    for entry in entries.iter().take(3) {
+        println!(
+            "  {} window={:?} caps={:?}",
+            entry.id, entry.context_window, entry.capabilities
+        );
+    }
+}

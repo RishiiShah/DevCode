@@ -208,6 +208,11 @@ fn test_gate1_in_repo_with_no_commits() {
 
 #[test]
 fn test_gate4_external_edit_conflict_and_injected_failures() {
+    // Permission-based failure injection is unobservable to root, which bypasses mode bits.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: permission injection cannot fail as root");
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
 
