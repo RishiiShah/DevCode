@@ -1,73 +1,51 @@
 # Research Note: Engineering Continuation
 
 DOCUMENT ID: DEVCODE-RES-018
-REVISION: 0.1.3
+REVISION: 0.1.4
 DATE: 2026-12-12
 RELATED: ARCH §4.2, §7.7–§7.8; MVP §M3.1, §M4.3, §M9.1; TODO DC-015/DC-018/DC-020
 
 ## Scope and baseline
 
-User explicitly requested Luna subagents at medium effort. Three independent scopes were assigned: editor, headless client transport, and GC publication safety. No commits, staging, paid model requests, credential inspection, dependency additions, repository copies, or worktrees were authorized or performed by this team. Starting revision: `5ad7c03827dc2c58fea044f4cfe87c99a4d2c858`. Existing `TODO.md` edits were preserved. Earlier roadmap implementations were already committed by other work; they were not reimplemented.
-
-Tracker audit found eight unfinished DC items: DC-015, DC-017–DC-023. Ctrl-T historical tool-card cycling already existed; its missing-feature entries were stale. DC-016 session behavior was checked with existing `m42_sessions` tests (11 passing). Baseline targeted GC/session suites (`m42`, `m30`, `m47`, `m48`) passed 20 tests before these changes. Historical full-suite/platform/live receipts remain attributed to their earlier revisions in TODO §3.0; they are not evidence for this patch.
+Base revision: `5ad7c03827dc2c58fea044f4cfe87c99a4d2c858`. Three scopes: external editor (DC-015), headless JSONL (DC-018), GC publication safety (DC-020). No paid model requests, credential inspection or dependency additions. Ctrl-T historical tool-card cycling already existed. DC-016 sessions: `m42_sessions` 11 passing. Baseline GC/session suites (`m42`, `m30`, `m47`, `m48`): 20 passing before these changes. Earlier receipts belong to their revisions in TODO §3.0.
 
 ## DC-015 editor portion
 
-**Root cause:** no external-editor action or process/terminal handoff existed. `src/tui/editor.rs` now parses quoted executable/arguments without shell expansion, strips sensitive environment variables through the existing guard, and exchanges a bounded UTF-8 draft through a private create-new temporary file. Ctrl-G is idle-only; editor failure preserves the existing draft. Normal terminal restoration errors propagate; Drop supplies a best-effort restoration fallback. Parent review added the 1 MiB input/output ceiling and explicit restoration-error handling before acceptance.
+**Root cause:** no external-editor action or terminal handoff existed. Changes: `src/tui/{app,mod,editor}.rs`. `src/tui/editor.rs` parses quoted executable and arguments without shell expansion, strips sensitive environment variables through the existing guard, and exchanges a UTF-8 draft (1 MiB limit) through a private create-new temporary file. Ctrl-G is idle-only; editor failure preserves the draft. Terminal restoration errors propagate; Drop is a best-effort fallback.
 
-**Acceptance/evidence:** `tui::editor::tests` (4), idle Ctrl-G test (1), historical Ctrl-T test (1) pass. Mock executable tests cover quoted paths, private permissions, environment stripping, editor failure, oversized/invalid output, and temporary-file cleanup. No real editor/PTY terminal transition was tested. Themes, shell mode, full syntax highlighting and peer parity remain open. Performance: not measured. Initial editor tests were added after the implementation; this deviated from the required red-before-code sequence. Reconstructed red: temporarily disabling only Ctrl-G dispatch failed the `[Action::EditDraft]` assertion (0 passed/1 failed); restoring it passed 1/1. This validates the regression without claiming original TDD chronology.
+**Evidence:** `tui::editor::tests` (4), idle Ctrl-G test (1), historical Ctrl-T test (1) pass. Mock executables cover quoted paths, private permissions, environment stripping, editor failure, oversized or invalid output, and temporary-file cleanup. Tests came after the code; a reconstructed red (Ctrl-G dispatch disabled) failed the `[Action::EditDraft]` assertion 0/1, then passed 1/1. Not checked: real-editor PTY transition, performance.
 
 ## DC-020 GC portion
 
-**Root cause:** mtime protection covered new blobs but not reuse of an aged unreferenced blob between the GC reference scan and a writer's manifest publication. GC also omitted managed-process `.before.json` references. Snapshot/rollback code existed; replacing it was unnecessary.
+**Root cause:** mtime protection covered new blobs, not reuse of an aged unreferenced blob between the GC reference scan and a writer's manifest publication. GC also omitted managed-process `.before.json` references.
 
-**Implementation:** standard-library shared file locks span writer blob publication and durable reference publication, and protect rollback/recovery readers. GC takes the same stable file's exclusive lock nonblockingly before scanning/deleting. Foreground/background processes retain baseline references rather than holding the lock for their runtime. Dry-run stays advisory and creates no lockfile. Malformed metadata remains fail-closed.
+**Implementation:** standard-library shared file locks span writer blob publication and durable reference publication, and protect rollback and recovery readers. GC takes the same file's exclusive lock nonblockingly before scanning or deleting. Background processes keep baseline references instead of holding the lock. Managed baseline publication fsyncs the file and parent directory before releasing the shared lock. Dry-run creates no lockfile. Malformed metadata fails closed.
 
-**Acceptance/evidence:** actual cross-process writer paused inside `capture` after aged-blob reuse and before manifest publication; concurrent GC must report busy, then preserve the published blob after the writer proceeds. Managed-baseline retention and dry-run lockfile absence are independently tested. Existing retention/corruption/rollback suites remain required. Final GC-focused tests: `m50_gc_concurrency` 4/4; `m23_managed` 10/10; `m8_approval` 11/11. The killed-writer case confirms lock release and subsequent orphan cleanup. Managed baseline publication fsyncs both its file and parent directory before releasing the shared lock. Full-gate receipts appear below. The race regression was confirmed red with only the new writer lock disabled, then restored before green verification; this reconstructed check directly exercised unsafe aged-blob reuse. Forced process kill during the deletion phase and power-loss durability remain untested. Snapshot target checks are regression limits, not evidence of a measured speedup.
+**Evidence:** a cross-process writer paused inside `capture` after aged-blob reuse; concurrent GC reports busy, then keeps the published blob. A killed writer releases the lock and later orphan cleanup works. `m50_gc_concurrency` 4/4; `m23_managed` 10/10; `m8_approval` 11/11. Reconstructed red: with only the writer lock disabled, GC deleted the reused blob. Not checked: forced kill during deletion, power loss.
 
 ## DC-018 headless portion
 
-**Root cause:** direct CLI output mixed human-readable text/progress and lacked a stable machine-readable completion contract. Gate outcomes existed as prose, while tool dispatch flattened policy errors into strings.
+**Root cause:** CLI output mixed human text and progress, with no machine-readable completion contract. Tool dispatch flattened policy errors into strings.
 
-**Implementation:** opt-in JSONL shares the current Session and runtime. Typed verification comes from the deterministic gate; typed policy failures preserve execution-boundary evidence. Unknown provider usage retains existing availability/estimate metadata. Noninteractive approvals and resume selection fail closed; `--yes` does not override destructive-shell restrictions. Ordinary CLI/TUI behavior stays available by omitting the flag.
+**Implementation:** opt-in JSONL shares the current Session and runtime. Typed verification comes from the deterministic gate; typed policy failures keep execution-boundary evidence and the original `ExecutionError` display text (`command rejected:`). Unknown usage keeps availability/estimate metadata. Noninteractive approvals and resume selection fail closed; `--yes` does not override destructive-shell restrictions. No ACP or second execution loop.
 
-**Acceptance/evidence:** `tests/m51_headless.rs` uses loopback mocked responses, isolated project/state/config directories, and no live providers. `m51_headless` passes 14/14: Class A source fix with an unchanged behavioral test failing then passing, Class C exemption, unverified edits, no-change completion, typed policy/read-batch denial, ordinary command failure, budget exhaustion, setup errors with unavailable counters, no-ID resume rejection and stdout framing. Binary unit coverage checks cancellation/limit exit mapping; existing `m41_plain_stream` SIGINT integration also passes. JSONL-specific stalled SIGINT is not separately tested. No ACP/network service or second execution loop was introduced. Peer parity and live-client dogfood remain untested. Performance: not measured.
+**Evidence:** `tests/m51_headless.rs` 14/14 with loopback mocks and isolated directories: Class A fix (test red then green), Class C exemption, unverified edits, no-change completion, typed policy and read-batch denial, command failure, budget exhaustion, setup errors with unavailable counters, no-ID resume rejection, stdout framing. Binary unit test maps cancellation and limit exits; `m41_plain_stream` SIGINT passes. Reconstructed red: `--output` flag removed gave exit 2 instead of 0. Not checked: JSONL-specific stalled SIGINT, live clients, Linux/Windows, performance.
 
 ## Verification and continuation
 
-Environment: Darwin arm64; `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0 (3acc79c0c 2026-11-05)`.
+Darwin arm64; `rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0 (3acc79c0c 2026-11-05)`. `cargo fmt --check`; `cargo clippy --offline --locked --all-targets -- -D warnings`; `cargo test --offline --locked`; `cargo build --release --offline --locked`; `git diff --check`: all passed. Full suite: 582 passed, zero failed, three ignored live tests across 62 result groups. Logs: `/private/tmp/devcode-medium-verify.9tuaBB/{tests,final-tests}.log`. `m37_snapshot_perf` 3/3 (1,200-file targets are regression limits, not a measured speedup); `m41_plain_stream` 4/4. Release build: 9.24 s compile time. Not checked: Linux/Windows, live models, peer comparisons.
 
-Final commands: `cargo fmt --check`; `cargo clippy --offline --locked --all-targets -- -D warnings`; `cargo test --offline --locked`; `cargo build --release --offline --locked`; `git diff --check`: all passed. Full suite: 582 passed, zero failed, three ignored live tests across 62 result groups. Test state/config were isolated in a task-owned temporary directory and removed after recording these receipts. Verification logs remain at `/private/tmp/devcode-medium-verify.9tuaBB/tests.log` and `/private/tmp/devcode-medium-verify.9tuaBB/final-tests.log` under the seven-day log-retention rule; no runtime/test state remains there. Cargo cache writes required approved sandbox escalation; existing target/cache configuration was preserved. Latest release build took 9.24 s; this is compilation time, not runtime performance.
-
-`m37_snapshot_perf` passes 3/3, including the 1,200-file initial/incremental target assertions; no before/after snapshot or harness-overhead speedup was measured. `m41_plain_stream` passes 4/4. No Linux/Windows checks, paid/live model requests, peer comparisons or real external-editor terminal dogfood were performed for this patch.
-
-Chronology limitation: initial editor/headless implementations and the GC race fix lacked an observed valid red-before-code run. Reconstructed checks temporarily disabled only the relevant new behavior and observed the expected regression before restoring it: Ctrl-G dispatch (0/1), CLI `--output` flag (exit 2 instead of 0), and capture publication lock (unsafe aged-blob deletion). These validate the tests without retroactively claiming the required original TDD order. Parent's final diagnostic compatibility fix followed actual red-before-code: an integration assertion failed because typed errors had lost `command rejected:`; implementation then preserved original `ExecutionError` display text while retaining typed classification, and all 14 headless cases passed before the final full gates.
-
-Per-task report:
-
-| Field | DC-015 editor portion | DC-018 headless | DC-020 GC portion |
-| :--- | :--- | :--- | :--- |
-| Status | Locally checked; overall task partial | Verified locally; no peer-parity claim | Locally checked; overall task partial |
-| Root cause | Missing editor/terminal handoff | Human output lacked a client contract; policy types flattened | Aged-blob reuse could race the GC scan/sweep |
-| Changes | `src/tui/{app,mod,editor}.rs` | CLI/main/lib, agent result/dispatch, typed tool adapters | Manifest locks/GC/readers, guarded command and managed publication |
-| Regression/integration | Editor 4, Ctrl-G 1, Ctrl-T 1 | m51 14; exit-map unit test; m41 4 | m50 4; m23 10; m8 11; existing retention/corruption/rollback suites |
-| Formatting / Clippy / full suite / release | All passed, shared receipt above | All passed, shared receipt above | All passed, shared receipt above |
-| Performance before / after / difference | Not measured / Not measured / Not measured | Not measured / Not measured / Not measured | Not measured / Not measured / Not measured |
-| Environment | Darwin arm64, toolchain above | Darwin arm64, toolchain above | Darwin arm64, toolchain above |
-| Not checked | Real-editor PTY dogfood; remaining themes/shell/protocol depth; peer parity | Linux/Windows; live clients/providers; JSONL-specific stalled SIGINT | Forced mid-GC kill/power loss; credential/keyring lifecycle; general concurrent mutation isolation |
-| Next eligible task | TODO §2.1 | TODO §2.1 | TODO §2.1 |
-
-Current remaining-task counts, statuses and dependencies belong to [TODO §2.5](../../TODO.md#25-optimization-roadmap-dc-001dc-023); execution order belongs to [TODO §2.1](../../TODO.md#21-next-work-order). Earlier Verified labels are local receipts, not peer-parity claims. Tier 2 retrieval remains evidence-gated under CBU §4.4.
+Status and order: [TODO §2.5](../../TODO.md#25-optimization-roadmap-dc-001dc-023), [TODO §2.1](../../TODO.md#21-next-work-order). Tier 2 retrieval stays evidence-gated (CBU §4.4).
 
 ## Post-DC-015 runtime checks
 
-Separate continuation on `5ad7c03827dc` plus working tree. No new dependencies.
+Base `5ad7c03827dc` plus working tree. No new dependencies.
 
-- DC-017. MVP §M8.1 tests cover workspace selection, in-project settings, changed arguments, command chaining, destructive commands and no TTY. Only exact managed process commands qualify. No peer parity measurement.
+- DC-017. MVP §M8.1 tests cover workspace selection, in-project settings, changed arguments, command chaining, destructive commands and no TTY. Only exact managed process commands qualify.
 - DC-019. MVP §M2.1 isolation test passed under macOS Seatbelt. Linux command construction passed. Docker refused bubblewrap namespace creation with `Operation not permitted`. CI checks availability before running the ignored live test. No Landlock, host read isolation or macOS network isolation claim.
-- DC-020. Child exited with code 77 while holding GC lock after durable manifest pruning. Restart kept 20 references and their shared blob, collected one orphan. Credential tests used file storage and mocked backend responses. No real keyring interaction.
-- DC-021. `cargo tree --offline --duplicates --depth 1` showed separate getrandom versions for ring and test-only tempfile, syn versions for proc macros and webpki-roots compatibility dependencies. No dependency changes. Workflow YAML parsed locally. No hosted runner, signing or publication.
-- DC-022. See TODO §2.5 for command. Timing covers local fixture setup and execution, including compiler and intentional delay. Git revision identifies base commit only. Fixture results do not measure live model latency, task success rates or token usage.
+- DC-020. Child exited with code 77 while holding GC lock after durable manifest pruning. Restart kept 20 references and their shared blob, collected one orphan. Credential tests used file storage and mocked backends; no real keyring.
+- DC-021. `cargo tree --offline --duplicates --depth 1` showed separate getrandom versions for ring and test-only tempfile, syn versions for proc macros and webpki-roots compatibility dependencies. No dependency changes. Workflow YAML parsed locally; no hosted runner, signing or publication.
+- DC-022. Command in TODO §2.5. Timing covers local fixture setup and execution, including compiler and intentional delay. Fixture results do not measure live model latency, task success or token usage.
 
 macOS arm64, `cargo build --release --locked -j 4`, identical tree with release profile overrides. Timed 10 sequential `devcode --help` invocations after one warmup using Python monotonic time and suppressed stdout.
 

@@ -1,14 +1,9 @@
 # Research Note: Reference Selection Review (Pass 7)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-007
-REVISION       : 0.1.0
-STATUS         : Working notes (reference study)
-SOURCES        : references/sources.tsv; GitHub REST API (unauthenticated), 2026-11-23; local clones
-RELATED        : references/README.md, docs/research/*.md
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-007
+REVISION: 0.1.0
+SOURCES: references/sources.tsv; GitHub REST API (unauthenticated), 2026-11-23; local clones
+RELATED: references/README.md, docs/research/*.md
 
 ## Question
 
@@ -16,7 +11,7 @@ Does `sources.tsv` hold the right harnesses for DevCode needs (loop, gates, roll
 
 ## Method and limits
 
-- Evidence labels: **code** (local clone), **prod data** (GitHub API, 2026-11-23), **guess** (mine, unverified).
+- Labels: **code** (local clone), **prod data** (GitHub API, 2026-11-23), **guess**.
 - Open counts below = issues + PRs (`open_issues_count`) and open PRs (`/pulls` last page). Codex ~28k open is almost all issues.
 - "Hot threads" = 8 most-commented open items per repo. Biased to old threads. Not a defect-rate measure.
 - Not checked: closed or merged PR velocity, issue labels, component licenses, claims about forks.
@@ -79,5 +74,4 @@ Does `sources.tsv` hold the right harnesses for DevCode needs (loop, gates, roll
 ## Actions proposed (not applied)
 
 - Add archived flag and last-push column to `references/README.md` and `sources.tsv`.
-- Next pass RES-008: rollback peers. Then RES-009: Windows runtime.
 - Decide drop/replace for continue, openhands, stakpak. Clones total 3.4G; nothing deleted.

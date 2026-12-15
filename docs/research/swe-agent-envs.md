@@ -1,15 +1,10 @@
 # Research Note: SWE-agent Execution Environments (Pass 6)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-006
-REVISION       : 0.1.0
-STATUS         : Working notes (reference study)
-SOURCES        : references/swe-agent (HEAD 3ea751c)
-RELATED        : docs/devcode.md §4–6, docs/prd.md FR-2 / FR-4
-NOTE           : mini-swe-agent covered in DEVCODE-RES-001; not re-derived here
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-006
+REVISION: 0.1.0
+SOURCES: references/swe-agent (HEAD 3ea751c)
+RELATED: docs/devcode.md §4–6, docs/prd.md FR-2 / FR-4
+NOTE: mini-swe-agent covered in DEVCODE-RES-001; not re-derived here
 
 ## Question
 

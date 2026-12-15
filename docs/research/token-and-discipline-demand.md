@@ -1,14 +1,9 @@
 # Research Note: Demand for Engineering Discipline and Token Frugality (Pass 11)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-011
-REVISION       : 0.1.0
-STATUS         : Working notes (market evidence)
-SOURCES        : GitHub issue trackers (REST API, 2026-11-24)
-RELATED        : DEVCODE-RES-010; TODO.md P1–P4
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-011
+REVISION: 0.1.0
+SOURCES: GitHub issue trackers (REST API, 2026-11-24)
+RELATED: DEVCODE-RES-010; TODO.md P1–P4
 
 ## Question
 

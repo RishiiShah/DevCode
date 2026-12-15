@@ -76,7 +76,7 @@ Each deferred item cites its checklist and owner; promoted entries preserve thei
 | **F6** | Tier 2 topological graph and Personalized PageRank, only after CBU §4.4 evidence. | A7 | CBU §4.2–4.4 |
 | **F7** | Named agent-facing (ATE) and user-facing (ATSE) language packs beyond the current document standard. | A6 | ATSE-1000 series |
 | **F8** | Seatbelt and bubblewrap promoted to MVP §M2.1. Landlock and broader isolation remain deferred. | DC-019 | ARCH §6.1, §6.4 |
-| **F9** | Promoted to current scope on 2026-12-11 by user instruction; status owned by TODO DC-018. | DC-018 | ARCH §7.7; MVP §M4.3 |
+| **F9** | Promoted to DC-018 (`TODO.md` §5.1). | DC-018 | ARCH §7.7; MVP §M4.3 |
 | **F10** | Remaining peer-parity depth: themes, full syntax highlighting, shell mode, terminal protocols and controlled dogfood. Current editor/navigation/session surfaces live only in TODO §2.3/§2.5. | U13–U18, DC-015–DC-017 | ARCH §7.8; `TODO.md` §2.3 |
 | **F11** | Account parity: device-code OAuth, non-Gemini OAuth and multi-account map. Keyring default tracked by DC-020. | P10a–P10d | `TODO.md` §2.2; RES-014 |
 | **F12** | Controlled peer comparison. Deterministic task and failure timings tracked by DC-022. | DC-022, DC-023 | PRD NFR recipes |
@@ -136,11 +136,7 @@ Answer: these are out of scope, not deferred. They do not become `F*` items by d
 ## 6.0 Relation to Other Documents
 
 - **Status and ordering**: `TODO.md` §2 for current work; `TODO.md` §4 for the deferred checklist.
-- **Requirements**: `ATSE-1001-PRD` (FR, NFR, Gates).
-- **Mechanisms**: `ATSE-1000-ARCH`.
-- **Retrieval and scanners**: `ATSE-1002-CBU`.
-- **Peer evidence and demand**: `docs/research/` (informative).
-- **Research note IDs**: RES-001 through RES-018; continuation evidence in RES-018, remaining-task status in `TODO.md` §2.5.
+- **Peer evidence and demand**: `docs/research/` (informative); continuation evidence in RES-018.
 
 ---
 

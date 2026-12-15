@@ -1,14 +1,9 @@
 # Research Note: Demand Evidence for Harness-Enforced Test Gates (Pass 10)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-010
-REVISION       : 0.2.0 (rewrite; supersedes 0.1.0)
-STATUS         : Working notes (market and engineering evidence)
-SOURCES        : GitHub issue trackers (REST API, 2026-11-23); local clones
-RELATED        : docs/prd.md FR-2, Gate 2; docs/devcode.md §5.0–5.2; TODO.md T12
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-010
+REVISION: 0.2.0 (rewrite; supersedes 0.1.0)
+SOURCES: GitHub issue trackers (REST API, 2026-11-23); local clones
+RELATED: docs/prd.md FR-2, Gate 2; docs/devcode.md §5.0–5.2; TODO.md T12
 
 ## Question
 

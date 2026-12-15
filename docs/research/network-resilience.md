@@ -7,7 +7,7 @@ RELATED: ARCH §7.5; MVP §M4.1; TODO DC-013
 
 ## Confirmed defects
 
-At working-tree base `85e28b2`, `tests/m40_network_resilience.rs` initially failed four regressions: authentication errors were generic network errors; permanent HTTP 501 responses were issued three times; a model emitting partial output and failing was called four times; retry backoff exceeded a 25 ms remaining run budget and still returned `Completed`. A separate HTTP-date `Retry-After` regression initially returned `None` instead of zero for an expired date. Concurrent work added an IMF-fixdate parser before this pass resumed; it was replaced with the existing cached `httpdate` crate to avoid custom calendar validation/overflow risks and cover obsolete HTTP date forms.
+At working-tree base `85e28b2`, `tests/m40_network_resilience.rs` initially failed four regressions: authentication errors were generic network errors; permanent HTTP 501 responses were issued three times; a model emitting partial output and failing was called four times; retry backoff exceeded a 25 ms remaining run budget and still returned `Completed`. A separate HTTP-date `Retry-After` regression initially returned `None` instead of zero for an expired date. Date parsing uses the existing `httpdate` crate instead of a custom IMF-fixdate parser: no custom calendar or overflow code, and obsolete HTTP date forms are covered.
 
 ## Implementation and acceptance
 
@@ -26,7 +26,7 @@ Source for HTTP semantics: [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rf
 - `cargo test`: 515 passed, zero failed, two ignored live-provider tests across 53 suites.
 - `cargo build --release`: passed.
 
-Clippy initially found an independently edited picker helper with eight arguments; its signature changed to seven before the passing rerun. This pass did not edit that helper. The existing OpenAI stream test now requires `StreamInterrupted`, preserving its one-request assertion and strengthening the failure contract.
+The existing OpenAI stream test now requires `StreamInterrupted` and keeps its one-request assertion.
 
 ## Limits and measurements
 

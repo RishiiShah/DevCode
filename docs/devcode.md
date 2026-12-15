@@ -346,19 +346,14 @@ Hosting and release integrity:
   - Whoever controls the site controls the installer script and any embedded key.
   - The pinned minisign key protects against a tampered release mirror, not site or account compromise.
   - Beta mitigations: hardware-key 2FA on both accounts, signed tags, minisign secret key kept off CI runners, script served only from a repository-built deploy (no dashboard edits), key fingerprint published in the README and in a second place.
-- **Signing standard**:
-  - Releases publish `SHA256SUMS` signed via **minisign** (`SHA256SUMS.minisig`).
-  - A pinned Ed25519 public key is embedded in `install.sh` and `install.ps1`.
-  - CI also produces Sigstore/cosign provenance attestations.
-  - No SLSA level is claimed until the pipeline is audited against it.
+- **Signing standard**: PRD FR-6.4; the pinned key is embedded in `install.sh` and `install.ps1`.
 
 Requirements:
 1. **Rust, self-contained binary**:
    - One native binary per target.
    - No Node, Python, or other runtime on the user machine.
    - Rust gives direct access to Win32 Job Objects and POSIX process groups.
-   - Startup (NFR-1/2) is a benchmark outcome, not a property of the language.
-   - Library choices are undecided (for example `gix`, `tree-sitter`); `tree-sitter` is a C library with Rust bindings.
+   - Startup: PRD FR-6.3.
 2. **POSIX `sh` only**:
    - Runs under `dash`, `bash`, and `zsh` when piped to `sh`.
    - No bashisms.
@@ -450,7 +445,6 @@ Windows 11 native (x86_64) rules:
 #### 5. Pre-Command Workspace Snapshot & Post-Command Reconciliation
 
 - Unknown write sets are solved by capturing the whole **guard set** before any command that can write.
-- This replaces an earlier `git status` check, which fails in non-git repositories, cannot tell whether a command changed an already-dirty file, and restores nothing.
 
 **Command classes** (argv-parsed, then lexical analysis for shell strings):
 1. **Read-only allowlist** (`ls`, `cat`, `rg`, `git status`, `git diff`, `git log`): no snapshot. Any redirection, unknown flag, or pipe into a non-allowlisted command moves it to class 2.
@@ -662,4 +656,4 @@ Progress snapshots:
 - **Codebase Understanding**: [docs/codebaseunderstanding.md](codebaseunderstanding.md) (ATSE-1002-CBU)
 - **Reference Catalog**: [references/README.md](../references/README.md) (ATSE-1003-REF)
 - **Future Scope**: [docs/futurescope.md](futurescope.md) (ATSE-1006-FUTURE)
-- **Empirical Research Series**: [docs/research/](research/) (DEVCODE-RES-001 through DEVCODE-RES-018; informative)
+- **Empirical Research Series**: [docs/research/](research/) (informative)

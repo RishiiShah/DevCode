@@ -1,15 +1,10 @@
 # Research Note: TUI Dogfood + Harder Real-Repo Task (Pass 13)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-013
-REVISION       : 0.2.1
-STATUS         : Working notes (measured, small sample)
-SOURCES        : tests/m19_tui_dogfood.rs; live Gemini runs on /tmp/devcode-harder-20261125-150023
-RELATED        : DEVCODE-RES-012; TODO Current; sessions-tui.md
-DATE           : 2026-11-25
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-013
+REVISION: 0.2.1
+SOURCES: tests/m19_tui_dogfood.rs; live Gemini runs on /tmp/devcode-harder-20261125-150023
+RELATED: DEVCODE-RES-012; TODO Current; sessions-tui.md
+DATE: 2026-11-25
 
 ## Question
 
@@ -103,12 +98,8 @@ Same order of magnitude on a harder composition bug with Gemini flash-lite. n=1 
 
 ## Stop condition
 
-- Checklist D1–D14 filled: **met**.
-- Harder-task row with measured steps/tokens: **met** (D14).
-- Blocking bugs fixed or deferred: **met** (#1 fixed; #3 deferred).
+Met: D1–D14 filled; D14 measured; problem #1 fixed, #3 deferred.
 
 ## Changelog
 
-- 0.1.0: opened note; checklist and fixture spec.
-- 0.2.0: filled checklist; D13/D14/D4 live numbers; problem #1 preset default change.
-- 0.2.1: TUI auto-fetches model list after connect/provider/reload/startup (`App.models` cache; `/model` opens from cache).
+- 0.2.1: TUI auto-fetches the model list after connect, provider change, reload and startup (`App.models` cache; `/model` opens from cache).

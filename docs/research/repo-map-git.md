@@ -1,15 +1,9 @@
 # Research Note: Repo Map & Git/Edit Safety (Pass 2)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-002
-REVISION       : 0.1.0
-STATUS         : Working notes (reference study)
-SOURCES        : references/aider
-RELATED        : docs/codebaseunderstanding.md (Dual-Tier), docs/devcode.md §4–5,
-                 docs/prd.md FR-2 / FR-3
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-002
+REVISION: 0.1.0
+SOURCES: references/aider
+RELATED: docs/codebaseunderstanding.md (Dual-Tier), docs/devcode.md §4–5, docs/prd.md FR-2 / FR-3
 
 ## Question
 

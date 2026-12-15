@@ -6,7 +6,7 @@ STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Se
 DOCUMENT ID    : ATSE-1005-MVP
 REVISION       : 0.2.12
 STATUS         : Working plan (implementers: agents; verifier: maintainer).
-                 Tasks M0-M13 landed; status lives in TODO.md, not here.
+                 Status lives in TODO.md, not here.
 OWNS           : Per-task deliverables and acceptance (M1-M13), implementer
                  rules, dependency allowlist, report template
 SECTIONS       : 2 rules | 3 layout + deps | 4 common acceptance | 5 report |
@@ -66,7 +66,7 @@ Starting dependency list (edition 2021, stable Rust):
 | Unified diff | `similar` | Diff algorithm |
 | Process group kill | `libc` (`killpg`) | Std has `process_group` but no group kill |
 | HTTP (M4 adapter only) | `ureq` (blocking) | No HTTP client in std; avoids an async runtime |
-| HTTP dates | `httpdate` | RFC date parsing, calendar validation, and obsolete HTTP date formats without custom date arithmetic |
+| HTTP dates | `httpdate` | RFC 9110 date formats |
 | Tests | `tempfile` (dev) | Temp dirs |
 
 Not allowed without approval: async runtimes, `anyhow`/`thiserror` (use a plain error enum), logging frameworks (use `eprintln!`), tokenizers (use provider-reported usage).

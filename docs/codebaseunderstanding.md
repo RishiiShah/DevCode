@@ -25,8 +25,6 @@ Answer: JIT search first; a threshold-gated AST graph only after evidence.
 - **Reason**: keep sub-second startup.
 - **Tier 1 (shipped)**: agentic Just-in-Time (JIT) search via Rust-native `ripgrep`.
 - **Tier 2 (deferred)**: on-demand, threshold-gated topological graph engine: Tree-sitter + Personalized PageRank.
-- **Harness architecture**: ATSE-1000-ARCH.
-- **Requirements and benchmark recipes**: ATSE-1001-PRD.
 
 ---
 
@@ -64,15 +62,7 @@ Answer: JIT search first; a threshold-gated AST graph only after evidence.
 
 ## 4.0 DevCode Dual-Tier Hybrid Graph Specification
 
-Answer: Tier 1 ships now; Tier 2 activates only after §4.4 evidence.
-
-- No speculative PageRank on every query.
-- Initial release: Tier 1 only.
-- Tier 2: deferred extension with explicit activation thresholds.
-
-Layers:
-- **Tier 1: JIT layer** (default, zero cost): embedded ripgrep, fast glob matcher, surgical file reads.
-- **Tier 2: graph engine** (threshold-gated): Tree-sitter AST map, dependency DiGraph, Personalized PageRank, 2,500-token cap.
+Answer: Tier 1 ships now; Tier 2 activates only after §4.4 evidence. No speculative PageRank on every query.
 
 ### 4.1 Tier 1: Zero-Latency JIT Layer (Default Path)
 - **Engine**: embedded Rust `ripgrep` runner plus filename globbers.
@@ -136,5 +126,5 @@ Answer: orchestrate proven scanners; do not build a custom AST taint engine.
 - **Product Requirements**: [docs/prd.md](prd.md) (ATSE-1001-PRD)
 - **Reference Catalog**: [references/README.md](../references/README.md) (ATSE-1003-REF)
 - **Future Scope**: [docs/futurescope.md](futurescope.md) (ATSE-1006-FUTURE)
-- **Empirical Research Series**: [docs/research/](research/) (DEVCODE-RES-001 through DEVCODE-RES-017; informative)
+- **Empirical Research Series**: [docs/research/](research/) (informative)
 - **External**: Tree-sitter grammars (`https://tree-sitter.github.io`), Semgrep Rule Registry (`https://semgrep.dev/rules`), OSV schema (`https://ossf.github.io/osv-schema/`)

@@ -1,14 +1,9 @@
 # Research Note: Agent Loop (Pass 1)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-001
-REVISION       : 0.1.0
-STATUS         : Working notes (reference study)
-SOURCES        : references/mini-swe-agent, references/mistral-vibe
-RELATED        : docs/devcode.md §1–3, docs/prd.md FR-1 / FR-4
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-001
+REVISION: 0.1.0
+SOURCES: references/mini-swe-agent, references/mistral-vibe
+RELATED: docs/devcode.md §1–3, docs/prd.md FR-1 / FR-4
 
 ## Question
 

@@ -53,7 +53,7 @@ Handoff rules:
 
 2026-12-15 · Auth lifecycle hardening: keyring writes skipped when index unavailable (`src/credentials.rs`); no OAuth refresh after logout (`tests/m22_auth_switch.rs`). DC-015 `Verified (local)`; 22/23 DC items verified.
 2026-12-15 · P0/P1 auth hardening: preserve unavailable `slot:<name>` entries, reserve `:oauth`, add HTTP 401 OAuth refresh (`src/credentials.rs`, `src/auth.rs`, `tests/m21_oauth.rs`, `tests/m22_auth_switch.rs`).
-2026-12-15 · P10a–d & DC-021 local: generalized PKCE/device-code OAuth across `OpenAiCompat` and `Anthropic` via `credentials::resolve_provider_auth` (`src/auth.rs`, `tests/m21_oauth.rs`); added `tests/m50_packaging.rs` offline checks. Live OAuth, Windows keyring, `minisign`, publication: open.
+2026-12-15 · P10a–d & DC-021 local: generalized PKCE/device-code OAuth across `OpenAiCompat` and `Anthropic` via `credentials::resolve_provider_auth_with_source` (`src/auth.rs`, `tests/m21_oauth.rs`); added `tests/m50_packaging.rs` offline checks. Live OAuth, Windows keyring, `minisign`, publication: open.
 2026-12-15 · P10b/c/d & U15 local: RFC 8628 device-code OAuth (`src/auth.rs`), per-account keyring slots (`src/credentials.rs`), `/vim` composer mode (`65ae03b`). Unit, integration, fmt, Clippy, full suite pass offline. Live device OAuth, Windows keyring, `minisign`: open.
 2026-12-15 · U13/U16 live & PTY: fixed `/tree` checkpoint loss (`src/conversation.rs`) and `Esc` cancel (`src/tui/app.rs`). Offline and live NIM PTY: Verified.
 2026-12-15 · P10c (MVP §M12) · Aligned default credential storage with Codex and deferred interactive lookup (`src/credentials.rs`, `tests/m15_switching.rs`).

@@ -30,15 +30,15 @@ Use `/help` for shortcuts, `/model` to pick a model, and Shift+Tab to cycle prof
 
 Specifications live under [`docs/`](docs/) in the **ATSE-1000 series**. Each fact has one owning document and the others cite it by section. Agents: start at [`AGENTS.md`](AGENTS.md), which maps tasks to the sections worth reading.
 
-| Document | Identifier | Revision | Owns |
-| :--- | :--- | :--- | :--- |
-| [Architecture](docs/devcode.md) | `ATSE-1000-ARCH` | 0.4.7-draft | Design mechanisms |
-| [Requirements](docs/prd.md) | `ATSE-1001-PRD` | 0.4.4-draft | FR, NFR, gates |
-| [Codebase understanding](docs/codebaseunderstanding.md) | `ATSE-1002-CBU` | 0.3.3-draft | Retrieval, security tools |
-| [MVP plan](docs/mvp.md) | `ATSE-1005-MVP` | 0.2.10 | Per-task deliverables and acceptance |
-| [Work tracker](TODO.md) | `ATSE-1004-TODO` | 0.3.10 | Status and open work |
-| [Future scope](docs/futurescope.md) | `ATSE-1006-FUTURE` | 0.1.3 | Deferred and excluded scope |
-| [Peer catalog](references/README.md) | `ATSE-1003-REF` | — | Peer source locations and licenses |
+| Document | Identifier | Owns |
+| :--- | :--- | :--- |
+| [Architecture](docs/devcode.md) | `ATSE-1000-ARCH` | Design mechanisms |
+| [Requirements](docs/prd.md) | `ATSE-1001-PRD` | FR, NFR, gates |
+| [Codebase understanding](docs/codebaseunderstanding.md) | `ATSE-1002-CBU` | Retrieval, security tools |
+| [MVP plan](docs/mvp.md) | `ATSE-1005-MVP` | Per-task deliverables and acceptance |
+| [Work tracker](TODO.md) | `ATSE-1004-TODO` | Status and open work |
+| [Future scope](docs/futurescope.md) | `ATSE-1006-FUTURE` | Deferred and excluded scope |
+| [Peer catalog](references/README.md) | `ATSE-1003-REF` | Peer source locations and licenses |
 
 ## Dynamic Policy Profiles
 
@@ -116,16 +116,8 @@ Works today (needs a Rust toolchain; no release has been published yet):
 cargo install --git https://github.com/RishiiShah/DevCode
 ```
 
-Prepared but not yet published, see [`packaging/README.md`](packaging/README.md): `install.sh` for release binaries, a Homebrew formula, and `pip`/`pipx` wheels built with maturin.
-
-## Platforms & Install (planned)
-
-Tier 1: macOS, Linux (glibc/musl), Windows 11; one self-contained Rust binary per target. The POSIX installer is a template requiring an offline-pinned public key. Windows installation and release hosting remain pending. Hosting, signing, and installer requirements: `ATSE-1000-ARCH` §6.3 and `ATSE-1001-PRD` FR-6. Deferred items: `ATSE-1006-FUTURE`.
+Prepared but not yet published, see [`packaging/README.md`](packaging/README.md): `install.sh` for release binaries, a Homebrew formula, and `pip`/`pipx` wheels built with maturin. Planned Tier 1 platforms and installer requirements: `ATSE-1001-PRD` FR-6 and `ATSE-1000-ARCH` §6.3. Windows and release hosting are deferred (`ATSE-1006-FUTURE`).
 
 ## Delivery Priorities
 
-Remaining roadmap work and dependencies: [TODO §2.5](TODO.md#25-optimization-roadmap-dc-001dc-023). Next work order: [TODO §2.1](TODO.md#21-next-work-order). Local verification receipts and unchecked platforms/performance: [TODO §3.0](TODO.md#30-verification-record); detailed continuation evidence: [RES-018](docs/research/engineering-continuation.md).
-
-1. **Initial Release**: Unified loop, JIT search, persisted pre-step rollback with conflict detection, and trusted behavior-based gates covering configuration changes.
-2. **Release Evidence**: Pass rollback and gate-integrity acceptance tests in `ATSE-1001-PRD` before extending retrieval.
-3. **Deferred Extension**: Enable Tier 2 PageRank only after comparative retrieval results satisfy `ATSE-1002-CBU` §4.4.
+Remaining roadmap work and dependencies: [TODO §2.5](TODO.md#25-optimization-roadmap-dc-001dc-023). Next work order: [TODO §2.1](TODO.md#21-next-work-order). Local verification receipts and unchecked platforms/performance: [TODO §3.0](TODO.md#30-verification-record); detailed continuation evidence: [RES-018](docs/research/engineering-continuation.md). Release order and the Tier 2 PageRank evidence gate: `ATSE-1002-CBU` §4.4.

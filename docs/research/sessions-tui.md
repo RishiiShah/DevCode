@@ -1,14 +1,9 @@
 # Research Note: Sessions & TUI UX (Pass 5)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-005
-REVISION       : 0.1.0
-STATUS         : Working notes (reference study)
-SOURCES        : references/opencode (2002026), references/pi (8c47efc)
-RELATED        : docs/devcode.md §1 (CLI/TUI), docs/prd.md FR-1 / FR-3
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-005
+REVISION: 0.1.0
+SOURCES: references/opencode (2002026), references/pi (8c47efc)
+RELATED: docs/devcode.md §1 (CLI/TUI), docs/prd.md FR-1 / FR-3
 
 ## Question
 

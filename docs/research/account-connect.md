@@ -1,15 +1,10 @@
 # Research Note: Account Connect vs Peers (Pass 14)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-014
-REVISION       : 0.2.0
-STATUS         : Working notes
-SOURCES        : references/codex, opencode, pi, gemini-cli, cline; DevCode credentials/auth
-RELATED        : docs/mvp.md M12–M13; RES-013
-DATE           : 2026-11-25
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-014
+REVISION: 0.2.0
+SOURCES: references/codex, opencode, pi, gemini-cli, cline; DevCode credentials/auth
+RELATED: docs/mvp.md M12–M13; RES-013
+DATE: 2026-11-25
 
 ## Question
 
@@ -44,7 +39,6 @@ Where does DevCode lag peers on connecting provider accounts (Codex / Claude / G
 6. **P10b landed partial:** `auth login gemini --oauth` paste-code Google OAuth (`src/auth.rs`) writes `oauth-gemini.json` (access + refresh + expiry) and leaves the API key in `credentials.json` alone. Not wired into `openai_compat` / Code Assist yet. Fake-server tests `m21_oauth`.
 7. **P10c landed partial:** opt-in `DEVCODE_CREDENTIALS_STORE=auto` tries the OS keyring then `credentials.json`; unset or `file` stays file-only. Tests use an in-memory blob.
 8. **P10d landed partial:** named credential slots (`nim`, `nim:work`) and `auth switch` via `UserSettings.active_slot` (`tests/m22_auth_switch.rs`). `/connect nim:work` stores that key and selects it. One keyring blob.
-
 9. **P10e decided:** explicit `auth switch` beats env; otherwise env first (`credentials::switched_key`).
 
 **Do not mark P10 / P10a / P10b / P10c / P10d done** until peer bar in TODO is met.

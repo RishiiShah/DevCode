@@ -7,7 +7,7 @@ RELATED: ARCH §7.6; MVP §M4.2; TODO DC-014/U2a
 
 ## Confirmed gaps and failing tests
 
-`tests/m41_plain_stream.rs` initially failed because direct plain CLI prompts sent `stream: false`. A new provider regression observed no tool-argument preparation callbacks. Another regression demonstrated that OpenAI-compatible SSE could return a tool call after clean socket EOF with no completion marker. These failed before their corresponding implementations.
+`tests/m41_plain_stream.rs` initially failed because direct plain CLI prompts sent `stream: false`. A new provider regression observed no tool-argument preparation callbacks. Another regression demonstrated that OpenAI-compatible SSE could return a tool call after clean socket EOF with no completion marker. All three failed before implementation.
 
 ## Implementation and evidence
 
@@ -29,4 +29,4 @@ Before/after performance improvement: Not measured. No claim against percentage 
 `first_output_ms` measures the first content/preparation callback, not provider-reported first-token latency. `stream_callback_us` covers callback/coalescing work, not all network/SSE parsing.
 Live keyed providers, full-screen dogfood, and Linux/Windows execution: not checked; U2a remains open at the peer bar.
 The SIGINT bridge targets the repository's current macOS/Linux POSIX support; native Windows remains A1.
-Existing socket read timeout limitations from RES-016 remain. New CLI fixture runs isolate both configuration and session state in temporary directories.
+RES-016 socket read timeout limits still apply. CLI fixtures isolate configuration and session state in temporary directories.

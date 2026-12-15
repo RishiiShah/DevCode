@@ -1,14 +1,9 @@
 # Research Note: First Live Runs (Pass 12)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-012
-REVISION       : 0.1.0
-STATUS         : Working notes (measured, small sample)
-SOURCES        : Terminal output and .devcode/trace.jsonl from manual runs, 2026-11-24
-RELATED        : DEVCODE-RES-011; docs/mvp.md M10a to M10h
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-012
+REVISION: 0.1.0
+SOURCES: Terminal output and .devcode/trace.jsonl from manual runs, 2026-11-24
+RELATED: DEVCODE-RES-011; docs/mvp.md M10a to M10h
 
 ## Question
 

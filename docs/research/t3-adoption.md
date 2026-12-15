@@ -1,19 +1,10 @@
 # Research Note: T3 Code Adoption Review (Pass 15)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-015
-REVISION       : 0.1.0
-STATUS         : Working notes
-SOURCES        : references/t3code @ ce5da0e (docs/internals/03_providers.md,
-                 docs/user/portable-handoffs.md, permission-modes.md, subagents.md,
-                 packages/provider-core/src/server/{handoffBudget,failure}.ts,
-                 apps/server/src/provider/ModelManifest.ts, model-manifest.json);
-                 DevCode src/
-RELATED        : docs/devcode.md §7.1, §7.1.1, §7.4; TODO §2.1–2.2; RES-005
-DATE           : 2026-12-10
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-015
+REVISION: 0.1.0
+SOURCES: references/t3code @ ce5da0e (docs/internals/03_providers.md, docs/user/portable-handoffs.md, permission-modes.md, subagents.md, packages/provider-core/src/server/{handoffBudget,failure}.ts, apps/server/src/provider/ModelManifest.ts, model-manifest.json); DevCode src/
+RELATED: docs/devcode.md §7.1, §7.1.1, §7.4; TODO §2.1–2.2; RES-005
+DATE: 2026-12-10
 
 ## Question
 

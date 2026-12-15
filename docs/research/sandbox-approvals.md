@@ -1,14 +1,9 @@
 # Research Note: Sandbox & Approvals (Pass 3)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-003
-REVISION       : 0.1.0
-STATUS         : Working notes (reference study)
-SOURCES        : references/codex (bfb5f7d), references/gemini-cli (eecccfc)
-RELATED        : docs/devcode.md §4 / §6, docs/prd.md FR-4
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-003
+REVISION: 0.1.0
+SOURCES: references/codex (bfb5f7d), references/gemini-cli (eecccfc)
+RELATED: docs/devcode.md §4 / §6, docs/prd.md FR-4
 
 ## Question
 

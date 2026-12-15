@@ -25,8 +25,6 @@ Answer: a CLI harness whose gate, not its chat, is the product.
 - **Differentiator**: uncompromising gate enforcement before finalization, not conversational output.
 - **Edit state**: edits are provisional on disk while checks run.
 - **Outside enforcement**: external Git operations.
-- **Design**: ATSE-1000-ARCH.
-- **Codebase indexing and security tooling**: ATSE-1002-CBU.
 
 ---
 
@@ -214,7 +212,7 @@ Rules:
 | NFR-6 | Rollback fidelity | 100% bit-for-bit parity on captured paths | SHA-256 comparison of uncommitted touched files before vs after rollback. Covers bytes, type, and POSIX mode or Windows attributes; ACLs out of scope. |
 | NFR-7 | Checkpoint disk ceiling | <= 50 MB (auto-pruned at 7 days) | Measure `<state>/manifests` and `<state>/blobs` usage across 50 consecutive interactive runs. |
 | NFR-8 | Sandbox kill watchdog | <= 100 ms to terminate runaway children | Launch a runaway child; verify `kill(-pgid)` on POSIX or Job Object close on Windows leaves 0 orphans. |
-| NFR-9 | Shell snapshot overhead | Incremental <= 250 ms; first <= 2 s | Run a no-op mutation-capable command on the reference repo; time snapshot and reconcile, warm and cold. Measured locally 2026-12-11: 93.24 ms first / 9.78 ms incremental (`tests/m37_snapshot_perf.rs`); cold OS cache not checked. |
+| NFR-9 | Shell snapshot overhead | Incremental <= 250 ms; first <= 2 s | Run a no-op mutation-capable command on the reference repo; time snapshot and reconcile, warm and cold. |
 
 **Reference environment**: 50,000 LOC mixed TypeScript/Python repository (1,200 files); 8-core CPU, 16 GB RAM, Apple Silicon or modern x86 Linux.
 
@@ -301,4 +299,4 @@ Flow:
 - **Codebase Understanding**: [docs/codebaseunderstanding.md](codebaseunderstanding.md) (ATSE-1002-CBU)
 - **Reference Catalog**: [references/README.md](../references/README.md) (ATSE-1003-REF)
 - **Future Scope**: [docs/futurescope.md](futurescope.md) (ATSE-1006-FUTURE)
-- **Empirical Research Series**: [docs/research/](research/) (DEVCODE-RES-001 through DEVCODE-RES-017; informative)
+- **Empirical Research Series**: [docs/research/](research/) (informative)

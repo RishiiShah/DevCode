@@ -1,14 +1,9 @@
 # Research Note: Modes as Permission Lenses (Pass 4)
 
-```
-================================================================================
-DOCUMENT ID    : DEVCODE-RES-004
-REVISION       : 0.1.0
-STATUS         : Working notes (reference study)
-SOURCES        : references/roo-code (b867ec9), references/cline (34c104e)
-RELATED        : docs/devcode.md §3, docs/prd.md FR-1
-================================================================================
-```
+DOCUMENT ID: DEVCODE-RES-004
+REVISION: 0.1.0
+SOURCES: references/roo-code (b867ec9), references/cline (34c104e)
+RELATED: docs/devcode.md §3, docs/prd.md FR-1
 
 ## Question
 
