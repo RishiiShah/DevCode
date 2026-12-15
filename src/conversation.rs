@@ -20,6 +20,10 @@ struct Saved {
     tasks: TaskList,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tool_results: Vec<SavedToolResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branched_at_turn: Option<usize>,
 }
 
 /// Presentation-only result data; never included in model messages or provider context.
@@ -42,6 +46,8 @@ pub struct Summary {
     pub turns: usize,
     /// Unfinished required tasks in the saved conversation.
     pub unfinished_tasks: usize,
+    pub parent_id: Option<String>,
+    pub branched_at_turn: Option<usize>,
 }
 
 fn dir(root: &Path) -> PathBuf {
@@ -80,6 +86,8 @@ pub fn save_archive_with_metadata(
         messages: messages.to_vec(),
         tasks: TaskList::default(),
         tool_results: tool_results.to_vec(),
+        parent_id: None,
+        branched_at_turn: None,
     };
     let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     let path = archive_path(root, id);
@@ -186,6 +194,21 @@ pub fn save_with_metadata(
     tasks: &TaskList,
     tool_results: &[SavedToolResult],
 ) -> std::io::Result<()> {
+    save_with_lineage(root, id, title, messages, tasks, tool_results, None, None)
+}
+
+/// Saves messages, tasks, presentation outcomes, and optional fork lineage atomically.
+#[allow(clippy::too_many_arguments)]
+pub fn save_with_lineage(
+    root: &Path,
+    id: &str,
+    title: &str,
+    messages: &[Message],
+    tasks: &TaskList,
+    tool_results: &[SavedToolResult],
+    parent_id: Option<&str>,
+    branched_at_turn: Option<usize>,
+) -> std::io::Result<()> {
     validate_id(id)?;
     let dir = dir(root);
     std::fs::create_dir_all(&dir)?;
@@ -196,6 +219,8 @@ pub fn save_with_metadata(
         messages: messages.to_vec(),
         tasks: tasks.clone(),
         tool_results: tool_results.to_vec(),
+        parent_id: parent_id.map(str::to_owned),
+        branched_at_turn,
     };
     let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     atomic_write(&dir, &format!("{id}.json"), &json)
@@ -218,8 +243,15 @@ pub fn load_with_tasks(
 
 pub type ConversationWithMetadata = (String, String, Vec<Message>, TaskList, Vec<SavedToolResult>);
 
+pub type ConversationWithLineage = (ConversationWithMetadata, Option<String>, Option<usize>);
+
 /// Loads the conversation and optional presentation-only tool outcomes.
 pub fn load_with_metadata(root: &Path, id: &str) -> std::io::Result<ConversationWithMetadata> {
+    load_with_lineage(root, id).map(|(meta, _, _)| meta)
+}
+
+/// Loads conversation metadata plus parent/branch lineage.
+pub fn load_with_lineage(root: &Path, id: &str) -> std::io::Result<ConversationWithLineage> {
     validate_id(id)?;
     let saved = read_saved(&dir(root).join(format!("{id}.json"))).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -229,11 +261,15 @@ pub fn load_with_metadata(root: &Path, id: &str) -> std::io::Result<Conversation
         }
     })?;
     Ok((
-        saved.id,
-        saved.title,
-        saved.messages,
-        saved.tasks,
-        saved.tool_results,
+        (
+            saved.id,
+            saved.title,
+            saved.messages,
+            saved.tasks,
+            saved.tool_results,
+        ),
+        saved.parent_id,
+        saved.branched_at_turn,
     ))
 }
 
@@ -277,6 +313,21 @@ pub fn save_fork(
     tasks: &TaskList,
     tool_results: &[SavedToolResult],
 ) -> std::io::Result<()> {
+    save_fork_with_lineage(root, id, title, messages, tasks, tool_results, None, None)
+}
+
+/// Atomically creates a new forked record with optional parent/branch turn lineage.
+#[allow(clippy::too_many_arguments)]
+pub fn save_fork_with_lineage(
+    root: &Path,
+    id: &str,
+    title: &str,
+    messages: &[Message],
+    tasks: &TaskList,
+    tool_results: &[SavedToolResult],
+    parent_id: Option<&str>,
+    branched_at_turn: Option<usize>,
+) -> std::io::Result<()> {
     validate_id(id)?;
     let dir = dir(root);
     std::fs::create_dir_all(&dir)?;
@@ -287,6 +338,8 @@ pub fn save_fork(
         messages: messages.to_vec(),
         tasks: tasks.clone(),
         tool_results: tool_results.to_vec(),
+        parent_id: parent_id.map(str::to_owned),
+        branched_at_turn,
     };
     let bytes = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     atomic_create(&dir, &format!("{id}.json"), &bytes)
@@ -345,6 +398,8 @@ pub fn list(root: &Path) -> Vec<Summary> {
             id: s.id,
             updated: s.updated,
             title: s.title,
+            parent_id: s.parent_id,
+            branched_at_turn: s.branched_at_turn,
         })
         .collect();
     all.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
@@ -365,6 +420,88 @@ pub fn diagnostics(root: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// Formats saved conversations as a parent-child tree for `/tree`.
+/// Orphaned forks (whose parent was deleted or pruned) promote to root level.
+pub fn tree_rows(summaries: &[Summary], active_id: &str) -> Vec<(String, String)> {
+    use std::collections::{HashMap, HashSet};
+    let known: HashSet<&str> = summaries.iter().map(|s| s.id.as_str()).collect();
+    let mut children: HashMap<&str, Vec<&Summary>> = HashMap::new();
+    let mut roots: Vec<&Summary> = Vec::new();
+    for s in summaries {
+        match s.parent_id.as_deref() {
+            Some(pid) if pid != s.id && known.contains(pid) => {
+                children.entry(pid).or_default().push(s);
+            }
+            _ => roots.push(s),
+        }
+    }
+
+    struct TreeWalk<'a> {
+        active_id: &'a str,
+        children: HashMap<&'a str, Vec<&'a Summary>>,
+        seen: HashSet<&'a str>,
+        out: Vec<(String, String)>,
+    }
+
+    impl<'a> TreeWalk<'a> {
+        fn visit(&mut self, node: &'a Summary, prefix: &str, branch: &str, child_prefix: &str) {
+            if !self.seen.insert(node.id.as_str()) {
+                return;
+            }
+            let active = if node.id == self.active_id { "* " } else { "" };
+            let title = if node.title.is_empty() {
+                "(untitled)"
+            } else {
+                node.title.as_str()
+            };
+            let turns = if node.turns == 1 {
+                "1 turn".to_owned()
+            } else {
+                format!("{} turns", node.turns)
+            };
+            let branch_note = node
+                .branched_at_turn
+                .map(|t| format!(" · from turn {t}"))
+                .unwrap_or_default();
+            let short_id: String = node.id.chars().take(8).collect();
+            let label = format!(
+                "{prefix}{branch}{active}{title}  ({turns}{branch_note} · {} · {short_id})",
+                age(node.updated)
+            );
+            self.out.push((label, node.id.clone()));
+            if let Some(kids) = self.children.get(node.id.as_str()).cloned() {
+                for (idx, kid) in kids.iter().enumerate() {
+                    let last = idx + 1 == kids.len();
+                    let next_branch = if last { "└─ " } else { "├─ " };
+                    let next_child_prefix = if last {
+                        format!("{child_prefix}   ")
+                    } else {
+                        format!("{child_prefix}│  ")
+                    };
+                    self.visit(kid, child_prefix, next_branch, &next_child_prefix);
+                }
+            }
+        }
+    }
+
+    let mut walk = TreeWalk {
+        active_id,
+        children,
+        seen: HashSet::new(),
+        out: Vec::with_capacity(summaries.len()),
+    };
+    for root in roots {
+        walk.visit(root, "", "", "");
+    }
+    // Safety net for any cycle in malformed external files.
+    for s in summaries {
+        if !walk.seen.contains(s.id.as_str()) {
+            walk.visit(s, "", "", "");
+        }
+    }
+    walk.out
+}
+
 /// "3m ago", "2h ago", "5d ago" for the picker.
 pub fn age(updated: u64) -> String {
     let secs = now().saturating_sub(updated);
@@ -373,5 +510,51 @@ pub fn age(updated: u64) -> String {
         60..3600 => format!("{}m ago", secs / 60),
         3600..86400 => format!("{}h ago", secs / 3600),
         _ => format!("{}d ago", secs / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_rows_indents_forks_and_promotes_orphans() {
+        let summaries = vec![
+            Summary {
+                id: "root1".into(),
+                updated: 100,
+                title: "main task".into(),
+                turns: 3,
+                unfinished_tasks: 0,
+                parent_id: None,
+                branched_at_turn: None,
+            },
+            Summary {
+                id: "child1".into(),
+                updated: 120,
+                title: "experiment".into(),
+                turns: 2,
+                unfinished_tasks: 0,
+                parent_id: Some("root1".into()),
+                branched_at_turn: Some(2),
+            },
+            Summary {
+                id: "orphan".into(),
+                updated: 90,
+                title: "pruned parent".into(),
+                turns: 1,
+                unfinished_tasks: 0,
+                parent_id: Some("missing".into()),
+                branched_at_turn: Some(1),
+            },
+        ];
+        let rows = tree_rows(&summaries, "child1");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].1, "root1");
+        assert!(rows[0].0.contains("main task"), "{:?}", rows[0]);
+        assert_eq!(rows[1].1, "child1");
+        assert!(rows[1].0.contains("└─ * experiment"), "{:?}", rows[1]);
+        assert!(rows[1].0.contains("from turn 2"), "{:?}", rows[1]);
+        assert_eq!(rows[2].1, "orphan");
     }
 }

@@ -360,3 +360,151 @@ fn fork_preserves_archived_history_across_new_turn_and_resume() {
     assert!(reopened.full_history().iter().any(|m| m.content == "next"));
     assert_eq!(conversation::load_archive(root, "source").unwrap(), full);
 }
+
+#[test]
+fn rewind_restores_conversation_and_manifest_files_and_supports_branching() {
+    use devcode::agent::{Response, ScriptedModel, ToolCall, Usage};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("note.txt"), "v0\n").unwrap();
+    let prompt = devcode::approval::ApprovalPrompt::new(std::io::empty(), Vec::new(), false, true);
+    let tools = devcode::tools::registry_with_context(devcode::tools::MutationContext::new(
+        root.to_path_buf(),
+        devcode::tools::new_session_id(),
+        prompt,
+    ));
+    tools
+        .execute(&ToolCall {
+            id: "scope1".into(),
+            thought_signature: None,
+            name: "declare_scope".into(),
+            arguments: serde_json::json!({"files": ["note.txt"], "reason": "test"}).to_string(),
+        })
+        .unwrap();
+    let model = ScriptedModel::new(vec![
+        Ok(Response {
+            text: Some("first ok".into()),
+            tool_calls: vec![],
+            usage: Usage::default(),
+        }),
+        Ok(Response {
+            text: None,
+            tool_calls: vec![ToolCall {
+                id: "c1".into(),
+                thought_signature: None,
+                name: "edit_file".into(),
+                arguments: serde_json::json!({
+                    "path": "note.txt",
+                    "old_string": "v0",
+                    "new_string": "v1"
+                })
+                .to_string(),
+            }],
+            usage: Usage::default(),
+        }),
+        Ok(Response {
+            text: Some("edited".into()),
+            tool_calls: vec![],
+            usage: Usage::default(),
+        }),
+    ]);
+    let mut s = devcode::Session::new(
+        root.to_path_buf(),
+        devcode::Config::default(),
+        devcode::Profile::Build,
+        Box::new(model),
+        tools,
+    );
+    s.prompt("first question").unwrap();
+    let points_after_t1 = s.rewind_points();
+    assert_eq!(points_after_t1.len(), 1);
+    assert!(!points_after_t1[0].has_file_edits);
+
+    s.prompt("change note").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v1\n"
+    );
+
+    let points = s.rewind_points();
+    assert_eq!(points.len(), 2);
+    assert!(points[0].has_file_edits);
+    assert!(points[1].has_file_edits);
+
+    // Fork at turn 2 keeps original conversation intact and opens a child branch in /tree.
+    let fork_out = s.rewind_to(2, devcode::RewindMode::Fork).unwrap();
+    assert_eq!(fork_out.prompt, "change note");
+    assert!(fork_out.forked_id.is_some());
+    assert_eq!(s.full_history().len(), 2);
+    let tree = s.conversation_tree();
+    assert!(tree.len() >= 2, "{tree:?}");
+
+    // Rewind + restore files rolls back note.txt to v0 via step manifest.
+    s.resume(&tree[0].1).unwrap();
+    // Re-run a fresh edit to test ConversationAndFiles directly on active session.
+    std::fs::write(root.join("note.txt"), "v0\n").unwrap();
+    let prompt2 = devcode::approval::ApprovalPrompt::new(std::io::empty(), Vec::new(), false, true);
+    let tools2 = devcode::tools::registry_with_context(devcode::tools::MutationContext::new(
+        root.to_path_buf(),
+        devcode::tools::new_session_id(),
+        prompt2,
+    ));
+    tools2
+        .execute(&ToolCall {
+            id: "scope2".into(),
+            thought_signature: None,
+            name: "declare_scope".into(),
+            arguments: serde_json::json!({"files": ["note.txt"], "reason": "test"}).to_string(),
+        })
+        .unwrap();
+    let model2 = ScriptedModel::new(vec![
+        Ok(Response {
+            text: Some("ok".into()),
+            tool_calls: vec![],
+            usage: Usage::default(),
+        }),
+        Ok(Response {
+            text: None,
+            tool_calls: vec![ToolCall {
+                id: "c2".into(),
+                thought_signature: None,
+                name: "edit_file".into(),
+                arguments: serde_json::json!({
+                    "path": "note.txt",
+                    "old_string": "v0",
+                    "new_string": "v2"
+                })
+                .to_string(),
+            }],
+            usage: Usage::default(),
+        }),
+        Ok(Response {
+            text: Some("edited 2".into()),
+            tool_calls: vec![],
+            usage: Usage::default(),
+        }),
+    ]);
+    let mut s2 = devcode::Session::new(
+        root.to_path_buf(),
+        devcode::Config::default(),
+        devcode::Profile::Build,
+        Box::new(model2),
+        tools2,
+    );
+    s2.prompt("p1").unwrap();
+    s2.prompt("p2").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v2\n"
+    );
+    let rewound = s2
+        .rewind_to(2, devcode::RewindMode::ConversationAndFiles)
+        .unwrap();
+    assert_eq!(rewound.prompt, "p2");
+    assert_eq!(rewound.rolled_back_files, 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v0\n"
+    );
+    assert_eq!(s2.full_history().len(), 2);
+}

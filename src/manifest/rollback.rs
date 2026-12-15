@@ -415,3 +415,36 @@ pub fn rollback_latest(
 
     rollback_locked(root, latest_session, target_step)
 }
+
+/// Removes manifest records at or above `min_step_id` for `session_id` after a rewind.
+pub fn prune_manifests_from(
+    root: &Path,
+    session_id: &str,
+    min_step_id: usize,
+) -> Result<(), ManifestError> {
+    let _lock = crate::manifest::StateLock::shared(root)?;
+    let session_dir = crate::state::dir(root).join("manifests").join(session_id);
+    if !session_dir.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&session_dir).map_err(ManifestError::Io)? {
+        let entry = entry.map_err(ManifestError::Io)?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("json") {
+            if let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                if id >= min_step_id {
+                    match fs::remove_file(&path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(ManifestError::Io(e)),
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

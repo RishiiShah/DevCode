@@ -5,7 +5,7 @@ use crate::agent::{ExitReason, LoopResult, ProgressEvent};
 use crate::Profile;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
@@ -95,6 +95,12 @@ pub enum PickKind {
     Command,
     /// Saved conversations (`/resume`).
     Conversation,
+    /// Conversation branching lineage tree (`/tree`).
+    Tree,
+    /// Prompt rewind points (`/rewind` or double-`Esc`).
+    Rewind,
+    /// Rewind action selector (conversation / files / branch).
+    RewindMode,
     /// Saved user prompts (`Ctrl-R`).
     PromptHistory,
     /// Fuzzy workspace file mention (`@`).
@@ -216,6 +222,14 @@ pub struct App {
     pub show_statusline_details: bool,
     /// Saved conversations as (picker label, id) while the `/resume` picker is open.
     pub conversations: Vec<(String, String)>,
+    /// Conversation tree rows as (display label, id) while `/tree` is open.
+    pub tree_items: Vec<(String, String)>,
+    /// Prompt rewind points in the active conversation while `/rewind` is open.
+    pub rewind_points: Vec<crate::RewindPoint>,
+    /// Selected 1-based turn awaiting `PickKind::RewindMode` confirmation.
+    pending_rewind_turn: Option<usize>,
+    /// Timestamp of the last idle `Esc` on an empty prompt for double-`Esc` rewind.
+    esc_armed: Option<Instant>,
     /// Recent saved conversations that could not be loaded.
     pub conversation_diagnostics: Vec<String>,
     pub drag_edge: i8,
@@ -314,6 +328,8 @@ const HELP: &str = "Enter       send message or command (queued while a run work
 /statusline [ITEM]  toggle status line items interactively (or minimal / all / off)
 /diff               view the current workspace diff
 /fork [ID]          branch this session or a saved conversation
+/tree               view conversation branches and switch between them
+/rewind [N]         rewind to an earlier prompt (or double-Esc while idle)
 /export PATH        write a redacted conversation export
 /clear              clear the screen and start a new conversation
 /resume [ID]        continue a saved conversation (devcode -c: latest)
@@ -339,6 +355,10 @@ impl App {
             theme: "default".into(),
             items: Vec::new(),
             conversations: Vec::new(),
+            tree_items: Vec::new(),
+            rewind_points: Vec::new(),
+            pending_rewind_turn: None,
+            esc_armed: None,
             conversation_diagnostics: Vec::new(),
             input: String::new(),
             pastes: Vec::new(),
@@ -483,6 +503,84 @@ impl App {
             Ev::Forked(id) => self
                 .items
                 .push(Item::Info(format!("forked conversation {id}"))),
+            Ev::Tree(rows) => {
+                let open = matches!(
+                    self.modal,
+                    Some(Modal::Picker {
+                        kind: PickKind::Tree,
+                        ..
+                    })
+                );
+                if rows.is_empty() {
+                    if open {
+                        self.modal = None;
+                    }
+                    self.items
+                        .push(Item::Info("no saved conversation branches yet".into()));
+                } else if let Some(Modal::Picker { items, loading, .. }) =
+                    self.modal.as_mut().filter(|_| open)
+                {
+                    *items = rows.iter().map(|(label, _)| label.clone()).collect();
+                    *loading = false;
+                } else {
+                    self.modal = Some(Modal::Picker {
+                        kind: PickKind::Tree,
+                        items: rows.iter().map(|(label, _)| label.clone()).collect(),
+                        filter: String::new(),
+                        selected: 0,
+                        loading: false,
+                    });
+                }
+                self.tree_items = rows;
+            }
+            Ev::RewindPoints(points) => {
+                if points.is_empty() {
+                    self.pending_rewind_turn = None;
+                    self.modal = None;
+                    self.items.push(Item::Info(
+                        "no prompts to rewind in this conversation".into(),
+                    ));
+                } else if let Some(turn) = self.pending_rewind_turn.take() {
+                    if let Some(point) = points.iter().find(|p| p.turn == turn) {
+                        self.open_rewind_mode(point.turn, point.has_file_edits);
+                    } else {
+                        self.modal = None;
+                        self.items.push(Item::Error(format!(
+                            "turn {turn} out of range (1..={})",
+                            points.len()
+                        )));
+                    }
+                } else {
+                    let labels: Vec<String> =
+                        points.iter().rev().map(format_rewind_point_label).collect();
+                    self.modal = Some(Modal::Picker {
+                        kind: PickKind::Rewind,
+                        items: labels,
+                        filter: String::new(),
+                        selected: 0,
+                        loading: false,
+                    });
+                }
+                self.rewind_points = points;
+            }
+            Ev::Rewound(outcome) => {
+                self.on_resumed(&outcome.messages, &outcome.tool_results);
+                self.set_input(outcome.prompt);
+                self.pending_images = outcome.images;
+                let mut notes = Vec::new();
+                if let Some(fork_id) = outcome.forked_id {
+                    notes.push(format!("branched to conversation {fork_id}"));
+                } else {
+                    notes.push("rewound conversation".into());
+                }
+                if outcome.rolled_back_files > 0 {
+                    notes.push(format!(
+                        "restored {}",
+                        plural(outcome.rolled_back_files, "file", "files")
+                    ));
+                }
+                self.items.push(Item::Info(notes.join(" · ")));
+            }
             Ev::Shell(result) => {
                 self.status = Status::Idle;
                 self.started = None;
@@ -1390,6 +1488,9 @@ impl App {
     pub fn on_key(&mut self, key: KeyEvent) -> Vec<Action> {
         self.selection = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code != KeyCode::Esc {
+            self.esc_armed = None;
+        }
         if ctrl && key.code == KeyCode::Char('c') {
             return self.on_ctrl_c();
         }
@@ -1553,6 +1654,17 @@ impl App {
                     self.input = last.clone();
                     return vec![Action::Unsteer(last)];
                 }
+            }
+            KeyCode::Esc if self.input.is_empty() && !self.is_working() => {
+                if self
+                    .esc_armed
+                    .take()
+                    .is_some_and(|t| t.elapsed() <= Duration::from_millis(600))
+                {
+                    self.pending_rewind_turn = None;
+                    return vec![Action::Send(Cmd::RewindList)];
+                }
+                self.esc_armed = Some(Instant::now());
             }
             KeyCode::Esc => {
                 // Recoverable with Up: the cleared text goes into history.
@@ -1809,6 +1921,40 @@ impl App {
                                     .map(|(_, id)| id.clone())
                                     .unwrap_or_default();
                                 vec![Action::Send(Cmd::Resume(id))]
+                            }
+                            PickKind::Tree => {
+                                let id = self
+                                    .tree_items
+                                    .iter()
+                                    .find(|(label, _)| *label == value)
+                                    .map(|(_, id)| id.clone())
+                                    .unwrap_or_default();
+                                vec![Action::Send(Cmd::Resume(id))]
+                            }
+                            PickKind::Rewind => {
+                                let point = value
+                                    .split('.')
+                                    .next()
+                                    .and_then(|n| n.trim().parse::<usize>().ok())
+                                    .and_then(|turn| {
+                                        self.rewind_points.iter().find(|p| p.turn == turn)
+                                    })
+                                    .cloned();
+                                if let Some(point) = point {
+                                    self.open_rewind_mode(point.turn, point.has_file_edits);
+                                }
+                                Vec::new()
+                            }
+                            PickKind::RewindMode => {
+                                let turn = self.pending_rewind_turn.take().unwrap_or(1);
+                                let mode = if value.contains("Fork") {
+                                    crate::RewindMode::Fork
+                                } else if value.contains("restore files") {
+                                    crate::RewindMode::ConversationAndFiles
+                                } else {
+                                    crate::RewindMode::ConversationOnly
+                                };
+                                vec![Action::Send(Cmd::Rewind { turn, mode })]
                             }
                             PickKind::PromptHistory => {
                                 self.set_input(value);
@@ -2098,6 +2244,9 @@ impl App {
             PickKind::Effort => Some(effort.unwrap_or("default").to_string()),
             PickKind::Command
             | PickKind::Conversation
+            | PickKind::Tree
+            | PickKind::Rewind
+            | PickKind::RewindMode
             | PickKind::PromptHistory
             | PickKind::FileMention
             | PickKind::Statusline => None,
@@ -2437,6 +2586,40 @@ impl App {
             "usage" => vec![Action::Send(Cmd::Usage)],
             "diff" => vec![Action::Send(Cmd::Diff)],
             "fork" => vec![Action::Send(Cmd::Fork(arg.unwrap_or("").to_string()))],
+            "tree" => {
+                if busy {
+                    return busy_block(&mut self.items);
+                }
+                self.modal = Some(Modal::Picker {
+                    kind: PickKind::Tree,
+                    items: Vec::new(),
+                    filter: String::new(),
+                    selected: 0,
+                    loading: true,
+                });
+                vec![Action::Send(Cmd::Tree)]
+            }
+            "rewind" => {
+                if busy {
+                    return busy_block(&mut self.items);
+                }
+                match arg {
+                    Some(n) => match n.parse::<usize>() {
+                        Ok(turn) if turn > 0 => {
+                            self.pending_rewind_turn = Some(turn);
+                            vec![Action::Send(Cmd::RewindList)]
+                        }
+                        _ => {
+                            self.items.push(Item::Info("usage: /rewind [TURN]".into()));
+                            Vec::new()
+                        }
+                    },
+                    None => {
+                        self.pending_rewind_turn = None;
+                        vec![Action::Send(Cmd::RewindList)]
+                    }
+                }
+            }
             "export" => {
                 let path = rest
                     .strip_prefix("export")
@@ -2489,6 +2672,29 @@ impl App {
 }
 
 impl App {
+    fn open_rewind_mode(&mut self, turn: usize, has_file_edits: bool) {
+        self.pending_rewind_turn = Some(turn);
+        let items = if has_file_edits {
+            vec![
+                "Rewind conversation + restore files (manifest rollback)".into(),
+                "Rewind conversation only (keep workspace files)".into(),
+                "Fork new branch from before this prompt (/tree)".into(),
+            ]
+        } else {
+            vec![
+                "Rewind conversation".into(),
+                "Fork new branch from before this prompt (/tree)".into(),
+            ]
+        };
+        self.modal = Some(Modal::Picker {
+            kind: PickKind::RewindMode,
+            items,
+            filter: String::new(),
+            selected: 0,
+            loading: false,
+        });
+    }
+
     /// `/model`, `/provider`, `/effort`: apply an argument directly, or open the picker.
     fn pick(&mut self, command: &str, arg: Option<&str>) -> Vec<Action> {
         let picker = |kind, items: Vec<String>, loading| Modal::Picker {
@@ -2565,6 +2771,8 @@ pub fn command_about(name: &str) -> &'static str {
         "/usage" => "token breakdown, overhead, pricing and budget",
         "/diff" => "view the current workspace diff",
         "/fork" => "branch this session or a saved conversation",
+        "/tree" => "view conversation branches and switch between them",
+        "/rewind" => "rewind to an earlier prompt (double-Esc)",
         "/export" => "write a redacted conversation export",
         "/tasks" => "view or update structured tasks",
         "/clear" => "start a new conversation",
@@ -2585,6 +2793,7 @@ fn is_transient_slash(rest: &str) -> bool {
         "ask" | "plan" | "build" | "help" | "?" | "rollback" => true,
         "model" | "provider" | "effort" | "connect" | "theme" | "statusline" | "resume"
         | "continue" => !has_arg,
+        "tree" | "rewind" => true,
         _ => false,
     }
 }
@@ -2593,7 +2802,14 @@ fn is_transient_slash(rest: &str) -> bool {
 fn takes_argument(name: &str) -> bool {
     matches!(
         name,
-        "/stop" | "/rollback" | "/init" | "/statusline" | "/tasks" | "/fork" | "/export"
+        "/stop"
+            | "/rollback"
+            | "/init"
+            | "/statusline"
+            | "/tasks"
+            | "/fork"
+            | "/rewind"
+            | "/export"
     )
 }
 
@@ -2625,6 +2841,8 @@ pub fn slash_command_items() -> &'static [&'static str] {
         "/usage",
         "/diff",
         "/fork",
+        "/tree",
+        "/rewind",
         "/export",
     ]
 }
@@ -2775,6 +2993,45 @@ fn format_user_with_images(text: &str, images: &[crate::agent::ImageAttachment])
         badge
     } else {
         format!("{text}\n{badge}")
+    }
+}
+
+fn format_rewind_point_label(point: &crate::RewindPoint) -> String {
+    let flat: String = point
+        .prompt
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut preview = String::new();
+    let mut chars = flat.chars();
+    for ch in chars.by_ref().take(60) {
+        preview.push(ch);
+    }
+    if chars.next().is_some() {
+        preview.push('…');
+    }
+    if preview.is_empty() && !point.images.is_empty() {
+        preview = "(image prompt)".to_owned();
+    }
+    let mut tags = Vec::new();
+    if !point.images.is_empty() {
+        tags.push(format!(
+            "[{} {}]",
+            point.images.len(),
+            if point.images.len() == 1 {
+                "image"
+            } else {
+                "images"
+            }
+        ));
+    }
+    if point.has_file_edits {
+        tags.push("[edits]".to_owned());
+    }
+    if tags.is_empty() {
+        format!("{}. {preview}", point.turn)
+    } else {
+        format!("{}. {preview} {}", point.turn, tags.join(" "))
     }
 }
 
@@ -4780,5 +5037,78 @@ mod tests {
             "{:?}",
             a.items
         );
+    }
+
+    #[test]
+    fn double_esc_and_tree_slash_drive_rewind_and_branch_pickers() {
+        let mut a = App::new(Profile::Ask, "nim · m".into(), None);
+        // Single Esc while idle does not open rewind.
+        assert!(a.on_key(key(KeyCode::Esc)).is_empty());
+        assert!(a.modal.is_none());
+
+        // Second Esc shortly after dispatches RewindList.
+        let actions = a.on_key(key(KeyCode::Esc));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::RewindList)]));
+
+        a.on_event(Ev::RewindPoints(vec![
+            crate::RewindPoint {
+                turn: 1,
+                prompt: "first prompt".into(),
+                images: Vec::new(),
+                has_file_edits: false,
+            },
+            crate::RewindPoint {
+                turn: 2,
+                prompt: "second prompt".into(),
+                images: Vec::new(),
+                has_file_edits: true,
+            },
+        ]));
+        assert!(matches!(
+            &a.modal,
+            Some(Modal::Picker {
+                kind: PickKind::Rewind,
+                ..
+            })
+        ));
+        // Selecting newest ("2. second prompt [edits]") opens RewindMode picker.
+        assert!(a.on_key(key(KeyCode::Enter)).is_empty());
+        assert!(matches!(
+            &a.modal,
+            Some(Modal::Picker {
+                kind: PickKind::RewindMode,
+                ..
+            })
+        ));
+        let chosen = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &chosen[..],
+            [Action::Send(Cmd::Rewind {
+                turn: 2,
+                mode: crate::RewindMode::ConversationAndFiles
+            })]
+        ));
+
+        // `/tree` dispatches Cmd::Tree and opens PickKind::Tree.
+        type_str(&mut a, "/tree");
+        let tree_act = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&tree_act[..], [Action::Send(Cmd::Tree)]));
+        a.on_event(Ev::Tree(vec![
+            ("* main".into(), "c1".into()),
+            ("└─ branch".into(), "c2".into()),
+        ]));
+        assert!(matches!(
+            &a.modal,
+            Some(Modal::Picker {
+                kind: PickKind::Tree,
+                ..
+            })
+        ));
+        a.on_key(key(KeyCode::Down));
+        let pick_act = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &pick_act[..],
+            [Action::Send(Cmd::Resume(id))] if id == "c2"
+        ));
     }
 }

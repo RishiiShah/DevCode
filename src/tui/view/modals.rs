@@ -380,6 +380,21 @@ fn picker_copy(kind: PickKind) -> (&'static str, &'static str, &'static str) {
             "conversations",
             "Continue a previous workspace session.",
         ),
+        PickKind::Tree => (
+            "Conversation tree",
+            "branches",
+            "Inspect conversation branches and switch to one.",
+        ),
+        PickKind::Rewind => (
+            "Rewind prompt",
+            "prompts",
+            "Jump back to an earlier prompt in this conversation.",
+        ),
+        PickKind::RewindMode => (
+            "Rewind action",
+            "actions",
+            "Choose whether to rewind conversation, restore files, or fork a branch.",
+        ),
         PickKind::PromptHistory => (
             "Prompt history",
             "saved prompts",
@@ -470,6 +485,9 @@ fn format_picker_row(
         }
         PickKind::Theme
         | PickKind::Conversation
+        | PickKind::Tree
+        | PickKind::Rewind
+        | PickKind::RewindMode
         | PickKind::PromptHistory
         | PickKind::FileMention => {
             left.push(Span::styled(item.to_owned(), main_style));

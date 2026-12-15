@@ -78,6 +78,36 @@ pub struct Session {
     title: String,
     /// UI-only tool outcomes, kept outside model messages and context.
     tool_results: Vec<conversation::SavedToolResult>,
+    /// Parent conversation id when forked, plus 0-based turn count at the branch point.
+    parent_id: Option<String>,
+    branched_at_turn: Option<usize>,
+    /// Manifest `(session_id, step_before)` recorded right before each user turn.
+    turn_checkpoints: Vec<(String, usize)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RewindMode {
+    ConversationOnly,
+    ConversationAndFiles,
+    Fork,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindPoint {
+    pub turn: usize,
+    pub prompt: String,
+    pub images: Vec<agent::ImageAttachment>,
+    pub has_file_edits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindOutcome {
+    pub prompt: String,
+    pub images: Vec<agent::ImageAttachment>,
+    pub messages: Vec<agent::Message>,
+    pub tool_results: Vec<conversation::SavedToolResult>,
+    pub rolled_back_files: usize,
+    pub forked_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +251,9 @@ impl Session {
             conversation: conversation::new_id(),
             title: String::new(),
             tool_results: Vec::new(),
+            parent_id: None,
+            branched_at_turn: None,
+            turn_checkpoints: Vec::new(),
         }
     }
     /// Runs one user turn on top of the conversation so far and records the turn in it.
@@ -251,6 +284,7 @@ impl Session {
                 "model '{model_name}' does not support image attachments"
             )));
         }
+        let checkpoint = self.current_manifest_checkpoint();
         let prev_len = self.history.len();
         let pricing = resolved
             .as_ref()
@@ -387,14 +421,19 @@ impl Session {
             };
         }
         // Saving is best effort: a full disk must not fail the turn that already ran.
+        if let Some(cp) = checkpoint {
+            self.turn_checkpoints.push(cp);
+        }
         let tasks = self.tasks();
-        let _ = conversation::save_with_metadata(
+        let _ = conversation::save_with_lineage(
             &self.root,
             &self.conversation,
             &self.title,
             &self.history,
             &tasks,
             &self.tool_results,
+            self.parent_id.as_deref(),
+            self.branched_at_turn,
         );
         if compacted_in_run || conversation::archive_path(&self.root, &self.conversation).exists() {
             let _ = conversation::save_archive_with_metadata(
@@ -679,6 +718,9 @@ impl Session {
         self.conversation = conversation::new_id();
         self.title.clear();
         self.tool_results.clear();
+        self.parent_id = None;
+        self.branched_at_turn = None;
+        self.turn_checkpoints.clear();
     }
 
     /// Saved conversations for this project, newest first.
@@ -709,8 +751,8 @@ impl Session {
     }
 
     fn restore_conversation(&mut self, id: &str, fork: bool) -> Result<(), DevCodeError> {
-        let (id, title, mut messages, tasks, tool_results) =
-            conversation::load_with_metadata(&self.root, id)
+        let ((id, title, mut messages, tasks, tool_results), loaded_parent, loaded_branch) =
+            conversation::load_with_lineage(&self.root, id)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
         close_dangling_tool_calls(&mut messages);
         let archive_path = conversation::archive_path(&self.root, &id);
@@ -732,16 +774,22 @@ impl Session {
         } else {
             archived_results
         };
-        let id = if fork {
+        let (id, parent_id, branched_at_turn) = if fork {
+            let branch_turn = full_history
+                .iter()
+                .filter(|m| m.role == agent::Role::User && m.tool_call_id.is_none())
+                .count();
             let fork_id = loop {
                 let candidate = conversation::new_id();
-                match conversation::save_fork(
+                match conversation::save_fork_with_lineage(
                     &self.root,
                     &candidate,
                     &title,
                     &messages,
                     &tasks,
                     &tool_results,
+                    Some(&id),
+                    Some(branch_turn),
                 ) {
                     Ok(()) => break candidate,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -757,9 +805,9 @@ impl Session {
                 )
                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
             }
-            fork_id
+            (fork_id, Some(id), Some(branch_turn))
         } else {
-            id
+            (id, loaded_parent, loaded_branch)
         };
         self.history = messages;
         self.full_history = full_history;
@@ -769,12 +817,199 @@ impl Session {
         self.conversation = id;
         self.title = title;
         self.tool_results = tool_results;
+        self.parent_id = parent_id;
+        self.branched_at_turn = branched_at_turn;
+        self.turn_checkpoints.clear();
         let recovered = recover_tool_results(&self.full_history);
         if self.tool_results.len() < recovered.len() {
             self.tool_results
                 .extend_from_slice(&recovered[self.tool_results.len()..]);
         }
         Ok(())
+    }
+
+    fn current_manifest_checkpoint(&self) -> Option<(String, usize)> {
+        let shared = self.tools.context.as_ref()?;
+        let ctx = shared.lock().ok()?;
+        Some((ctx.session.clone(), ctx.step))
+    }
+
+    /// Conversation lineage tree rows `(display_label, conversation_id)` for `/tree`.
+    pub fn conversation_tree(&self) -> Vec<(String, String)> {
+        conversation::tree_rows(&self.conversations(), &self.conversation)
+    }
+
+    /// User prompt turns eligible for `/rewind`.
+    pub fn rewind_points(&self) -> Vec<RewindPoint> {
+        let source = if self.full_history.is_empty() {
+            &self.history
+        } else {
+            &self.full_history
+        };
+        let current_cp = self.current_manifest_checkpoint();
+        source
+            .iter()
+            .filter(|m| m.role == agent::Role::User && m.tool_call_id.is_none())
+            .enumerate()
+            .map(|(idx, msg)| {
+                let has_file_edits = self
+                    .turn_checkpoints
+                    .get(idx)
+                    .zip(current_cp.as_ref())
+                    .is_some_and(|((cp_sess, cp_step), (cur_sess, cur_step))| {
+                        cp_sess == cur_sess && cur_step > cp_step
+                    });
+                RewindPoint {
+                    turn: idx + 1,
+                    prompt: msg.content.clone(),
+                    images: msg.images.clone(),
+                    has_file_edits,
+                }
+            })
+            .collect()
+    }
+
+    /// Rewinds the active conversation (or forks a new branch) to just before 1-based `turn`.
+    pub fn rewind_to(
+        &mut self,
+        turn: usize,
+        mode: RewindMode,
+    ) -> Result<RewindOutcome, DevCodeError> {
+        let source = if self.full_history.is_empty() {
+            self.history.clone()
+        } else {
+            self.full_history.clone()
+        };
+        let user_positions: Vec<usize> = source
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.role == agent::Role::User && m.tool_call_id.is_none())
+            .map(|(i, _)| i)
+            .collect();
+        if turn == 0 || turn > user_positions.len() {
+            return Err(DevCodeError::Config(format!(
+                "turn {turn} out of range (1..={})",
+                user_positions.len()
+            )));
+        }
+        let cut_idx = user_positions[turn - 1];
+        let prompt = source[cut_idx].content.clone();
+        let images = source[cut_idx].images.clone();
+        let truncated_full = source[..cut_idx].to_vec();
+        let kept_tool_count = truncated_full
+            .iter()
+            .filter(|m| m.role == agent::Role::Tool)
+            .count();
+        let kept_results: Vec<conversation::SavedToolResult> =
+            if self.tool_results.len() >= kept_tool_count {
+                self.tool_results[..kept_tool_count].to_vec()
+            } else {
+                recover_tool_results(&truncated_full)
+            };
+        let tasks = self.tasks();
+
+        match mode {
+            RewindMode::Fork => {
+                let parent = self.conversation.clone();
+                let branch_turn = turn - 1;
+                let title = if truncated_full.is_empty() {
+                    format!("Branch of {}", self.title)
+                } else {
+                    self.title.clone()
+                };
+                let fork_id = loop {
+                    let candidate = conversation::new_id();
+                    match conversation::save_fork_with_lineage(
+                        &self.root,
+                        &candidate,
+                        &title,
+                        &truncated_full,
+                        &tasks,
+                        &kept_results,
+                        Some(&parent),
+                        Some(branch_turn),
+                    ) {
+                        Ok(()) => break candidate,
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(DevCodeError::Config(e.to_string())),
+                    }
+                };
+                self.conversation = fork_id.clone();
+                self.parent_id = Some(parent);
+                self.branched_at_turn = Some(branch_turn);
+                self.title = title;
+                self.history = truncated_full.clone();
+                self.full_history = truncated_full;
+                self.tool_results = kept_results;
+                self.turn_checkpoints.truncate(branch_turn);
+                Ok(RewindOutcome {
+                    prompt,
+                    images,
+                    messages: self.history.clone(),
+                    tool_results: self.resume_tool_results().to_vec(),
+                    rolled_back_files: 0,
+                    forked_id: Some(fork_id),
+                })
+            }
+            RewindMode::ConversationOnly | RewindMode::ConversationAndFiles => {
+                let mut rolled_back_files = 0usize;
+                if mode == RewindMode::ConversationAndFiles {
+                    if let (Some((cp_sess, cp_step)), Some((cur_sess, cur_step))) = (
+                        self.turn_checkpoints.get(turn - 1).cloned(),
+                        self.current_manifest_checkpoint(),
+                    ) {
+                        if cp_sess == cur_sess && cur_step > cp_step {
+                            let report =
+                                manifest::rollback(&self.root, &cp_sess, Some(cp_step + 1))
+                                    .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                            manifest::prune_manifests_from(&self.root, &cp_sess, cp_step + 1)
+                                .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                            if let Some(shared) = &self.tools.context {
+                                if let Ok(mut ctx) = shared.lock() {
+                                    ctx.step = cp_step;
+                                    ctx.last_diff = None;
+                                }
+                            }
+                            rolled_back_files =
+                                report.restored_paths.len() + report.removed_paths.len();
+                        }
+                    }
+                }
+                self.history = truncated_full.clone();
+                self.full_history = truncated_full;
+                self.tool_results = kept_results;
+                self.turn_checkpoints.truncate(turn - 1);
+                if self.history.is_empty() {
+                    self.title.clear();
+                }
+                let _ = conversation::save_with_lineage(
+                    &self.root,
+                    &self.conversation,
+                    &self.title,
+                    &self.history,
+                    &tasks,
+                    &self.tool_results,
+                    self.parent_id.as_deref(),
+                    self.branched_at_turn,
+                );
+                if conversation::archive_path(&self.root, &self.conversation).exists() {
+                    let _ = conversation::save_archive_with_metadata(
+                        &self.root,
+                        &self.conversation,
+                        &self.full_history,
+                        &self.tool_results,
+                    );
+                }
+                Ok(RewindOutcome {
+                    prompt,
+                    images,
+                    messages: self.history.clone(),
+                    tool_results: self.resume_tool_results().to_vec(),
+                    rolled_back_files,
+                    forked_id: None,
+                })
+            }
+        }
     }
 
     /// Presentation-only historical tool outcomes from the most recent `resume`.

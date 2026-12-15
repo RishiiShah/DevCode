@@ -53,6 +53,15 @@ pub enum Cmd {
     Export(String),
     /// Fork the active or a selected saved conversation (`/fork [ID]`).
     Fork(String),
+    /// Show conversation branching tree (`/tree`).
+    Tree,
+    /// List prompt rewind points in the active conversation (`/rewind` / double-Esc).
+    RewindList,
+    /// Rewind (or branch) the active conversation to before 1-based `turn`.
+    Rewind {
+        turn: usize,
+        mode: crate::RewindMode,
+    },
     /// Search user prompts saved in recent conversations (`Ctrl-R`).
     PromptHistory,
     /// Scan bounded workspace paths for composer mentions (`@`).
@@ -100,6 +109,12 @@ pub enum Ev {
     PromptHistory(Vec<String>),
     /// Current conversation forked to a new id.
     Forked(String),
+    /// Conversation tree rows `(display_label, conversation_id)` for `/tree`.
+    Tree(Vec<(String, String)>),
+    /// Rewind points in the active conversation for `/rewind` / double-Esc.
+    RewindPoints(Vec<crate::RewindPoint>),
+    /// Active conversation rewound (or forked) to an earlier prompt.
+    Rewound(Box<crate::RewindOutcome>),
     /// Workspace-relative file candidates for the `@` picker.
     FileMentions(Vec<String>),
 }
@@ -415,6 +430,20 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
                     show_conversation(session, session.history.clone(), events);
                 }
                 let _ = events.send(Ev::Forked(id));
+            }
+            Err(error) => {
+                let _ = events.send(Ev::Failed(error.to_string()));
+            }
+        },
+        Cmd::Tree => {
+            let _ = events.send(Ev::Tree(session.conversation_tree()));
+        }
+        Cmd::RewindList => {
+            let _ = events.send(Ev::RewindPoints(session.rewind_points()));
+        }
+        Cmd::Rewind { turn, mode } => match session.rewind_to(turn, mode) {
+            Ok(outcome) => {
+                let _ = events.send(Ev::Rewound(Box::new(outcome)));
             }
             Err(error) => {
                 let _ = events.send(Ev::Failed(error.to_string()));
