@@ -241,6 +241,8 @@ pub struct App {
     pub approval_choice: usize,
     /// Highlighted slash command suggestion while typing `/…`.
     pub suggest: usize,
+    /// Last prompt submitted to the worker, restored on preflight/unsupported rejection.
+    last_submitted: Option<(String, Vec<crate::agent::ImageAttachment>, usize)>,
 }
 
 /// One option in the approval panel: label shown, line sent to the approval code, transcript note.
@@ -394,6 +396,7 @@ impl App {
             bg_processes: 0,
             approval_choice: 0,
             suggest: 0,
+            last_submitted: None,
         };
         app.items.push(Item::Welcome);
         if let Some(note) = startup_note {
@@ -499,6 +502,21 @@ impl App {
                 self.tool_since = None;
                 self.thinking_since = None;
                 self.pending_prompt.clear();
+                if let Some((draft, images, user_idx)) = self.last_submitted.take() {
+                    let preflight_no_progress = self.items.len() == user_idx + 1
+                        && matches!(self.items.get(user_idx), Some(Item::User(_)));
+                    if preflight_no_progress
+                        && (!images.is_empty()
+                            || message.contains("does not support image attachments"))
+                        && self.input.is_empty()
+                        && self.pending_images.is_empty()
+                    {
+                        self.items.pop();
+                        self.cursor = draft.chars().count();
+                        self.input = draft;
+                        self.pending_images = images;
+                    }
+                }
                 self.items.push(Item::Error(hint_for(&message)));
             }
             Ev::Info(lines) => {
@@ -1211,6 +1229,7 @@ impl App {
     }
 
     fn on_done(&mut self, result: LoopResult) {
+        self.last_submitted = None;
         self.status = Status::Idle;
         self.branch = git_branch();
         self.tool_since = None;
@@ -2237,8 +2256,14 @@ impl App {
         line: String,
         images: Vec<crate::agent::ImageAttachment>,
     ) -> Cmd {
+        let user_idx = self.items.len();
         self.items
             .push(Item::User(format_user_with_images(&line, &images)));
+        self.last_submitted = if images.is_empty() {
+            None
+        } else {
+            Some((line.clone(), images.clone(), user_idx))
+        };
         self.status = Status::Working { step: 0 };
         self.started = Some(Instant::now());
         self.run_in = 0;
@@ -4718,5 +4743,42 @@ mod tests {
         assert_eq!(a.pending_images.len(), 1);
         a.on_key(key(KeyCode::Backspace));
         assert!(a.pending_images.is_empty());
+    }
+
+    #[test]
+    fn unsupported_image_rejection_restores_draft_and_attachments() {
+        let mut a = App::new(Profile::Ask, "nim · text-only".into(), None);
+        a.attach_image(crate::agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "AQID".into(),
+            label: Some("Image #1 (PNG · 3 B)".into()),
+        })
+        .unwrap();
+        type_str(&mut a, "check layout");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &actions[..],
+            [Action::Send(Cmd::PromptWithImages { .. })]
+        ));
+        assert!(a.input.is_empty());
+        assert!(a.pending_images.is_empty());
+
+        a.on_event(Ev::Failed(
+            "model 'text-only' does not support image attachments".into(),
+        ));
+        assert_eq!(a.input, "check layout");
+        assert_eq!(a.pending_images.len(), 1);
+        assert!(
+            !a.items.iter().any(|it| matches!(it, Item::User(_))),
+            "rejected submission should not leave a phantom user turn: {:?}",
+            a.items
+        );
+        assert!(
+            a.items
+                .iter()
+                .any(|it| matches!(it, Item::Error(e) if e.contains("does not support image attachments"))),
+            "{:?}",
+            a.items
+        );
     }
 }

@@ -498,7 +498,7 @@ fn run_loop(
     let tools_unsupported = context
         .and_then(|(_, c)| c.provider.as_ref())
         .is_some_and(|p| {
-            crate::model_catalog::resolve(p, None).capabilities.tools
+            crate::model_catalog::resolve_cached(p).capabilities.tools
                 == crate::model_catalog::SupportState::Unsupported
         });
     let tool_schemas: Vec<_> = if tools_unsupported {

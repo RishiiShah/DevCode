@@ -354,7 +354,7 @@ impl Anthropic {
         max_tokens: Option<u32>,
     ) -> Result<Value, ModelError> {
         crate::agent::model::ensure_multimodal_supported(&self.config, req)?;
-        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         let thinking_supported = caps.reasoning != crate::model_catalog::SupportState::Unsupported;
         let has_foreign_tool_turn = req.messages.iter().any(|message| {
             message.role == Role::Assistant
@@ -1040,7 +1040,7 @@ impl Model for Anthropic {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
-        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
             let resp = self.complete_inner(req, None, true, cancel)?;
             if let Some(text) = &resp.text {

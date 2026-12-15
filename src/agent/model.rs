@@ -107,10 +107,23 @@ pub(crate) fn ensure_multimodal_supported(
     config: &crate::config::ProviderConfig,
     req: &Request,
 ) -> Result<(), ModelError> {
+    ensure_multimodal_supported_in(
+        config,
+        req,
+        crate::credentials::config_dir().ok().as_deref(),
+    )
+}
+
+pub(crate) fn ensure_multimodal_supported_in(
+    config: &crate::config::ProviderConfig,
+    req: &Request,
+    config_dir: Option<&std::path::Path>,
+) -> Result<(), ModelError> {
     if !req.messages.iter().any(|m| !m.images.is_empty()) {
         return Ok(());
     }
-    let caps = crate::model_catalog::resolve(config, None).capabilities;
+    let cached = config_dir.and_then(|dir| crate::model_catalog::load(dir, config));
+    let caps = crate::model_catalog::resolve(config, cached.as_ref()).capabilities;
     if caps.multimodal == crate::model_catalog::SupportState::Unsupported {
         return Err(ModelError::Other(format!(
             "model '{}' does not support image attachments",
@@ -844,5 +857,47 @@ pub trait Model: Send + Sync {
                 .map(crate::model_catalog::ModelEntry::new)
                 .collect()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_multimodal_supported_respects_cached_catalog_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = crate::config::ProviderConfig {
+            kind: crate::config::ProviderKind::OpenaiCompat,
+            base_url: "http://127.0.0.1:9999/v1".into(),
+            api_key_env: String::new(),
+            connector: Some("custom-gw".into()),
+            model: "cached-text-only".into(),
+            context_window: 0,
+            max_rpm: None,
+            extra_body: Default::default(),
+            pricing: None,
+            capabilities: None,
+        };
+        let mut entry = crate::model_catalog::ModelEntry::new("cached-text-only");
+        entry.capabilities.multimodal = crate::model_catalog::SupportState::Unsupported;
+        crate::model_catalog::save(dir.path(), &provider, vec![entry]).unwrap();
+
+        let req = Request {
+            system_prompt: String::new(),
+            messages: vec![Message::user_with_images(
+                "describe",
+                vec![ImageAttachment {
+                    media_type: "image/png".into(),
+                    data: "AQID".into(),
+                    label: None,
+                }],
+            )],
+            tools: Vec::new(),
+        };
+        let err = ensure_multimodal_supported_in(&provider, &req, Some(dir.path()))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not support image attachments"), "{err}");
     }
 }

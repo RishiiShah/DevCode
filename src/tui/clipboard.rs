@@ -2,8 +2,10 @@
 //! (also over SSH) where the terminal allows it; platform tools cover terminals that do not.
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const CLIPBOARD_CMD_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClipboardImage {
@@ -128,18 +130,13 @@ return "empty"
 end try
 end try
 end run"#;
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg(script)
-        .arg(&path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("osascript failed: {e}"))?;
-    if !output.status.success() {
+    let mut cmd = Command::new("osascript");
+    cmd.arg("-e").arg(script).arg(&path);
+    let (status, stdout) = run_command_with_timeout(cmd, CLIPBOARD_CMD_TIMEOUT, 64)?;
+    if !status.success() {
         return Ok(None);
     }
-    let marker = String::from_utf8_lossy(&output.stdout);
+    let marker = String::from_utf8_lossy(&stdout);
     if marker.trim() != "ok" {
         return Ok(None);
     }
@@ -157,42 +154,84 @@ end run"#;
     parse_clipboard_image(bytes)
 }
 
-fn read_command_bounded(program: &str, args: &[&str]) -> Option<Vec<u8>> {
-    let mut child = Command::new(program)
-        .args(args)
+fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: Duration,
+    max_stdout: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let mut buf = Vec::new();
-    let _ = stdout
-        .take((MAX_CLIPBOARD_IMAGE_BYTES + 1) as u64)
-        .read_to_end(&mut buf);
-    if child.wait().ok().is_some_and(|s| s.success()) {
-        Some(buf)
+        .map_err(|e| format!("clipboard command failed: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "clipboard command missing stdout".to_owned())?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.take((max_stdout + 1) as u64).read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return Err("clipboard command timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(format!("clipboard command wait failed: {e}"));
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    Ok((status, bytes))
+}
+
+fn read_command_bounded(program: &str, args: &[&str]) -> Result<Option<Vec<u8>>, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    let (status, bytes) =
+        match run_command_with_timeout(cmd, CLIPBOARD_CMD_TIMEOUT, MAX_CLIPBOARD_IMAGE_BYTES) {
+            Ok(res) => res,
+            Err(err) if err.contains("timed out") => return Err(err),
+            Err(_) => return Ok(None),
+        };
+    if status.success() {
+        Ok(Some(bytes))
     } else {
-        None
+        Ok(None)
     }
 }
 
 fn read_linux_clipboard_image() -> Result<Option<ClipboardImage>, String> {
     const MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
-    if let Some(types) = read_command_bounded("wl-paste", &["--list-types"]) {
+    if let Some(types) = read_command_bounded("wl-paste", &["--list-types"])? {
         let listed = String::from_utf8_lossy(&types);
         if let Some(mime) = MIMES
             .iter()
             .find(|m| listed.lines().any(|l| l.trim() == **m))
         {
-            if let Some(bytes) = read_command_bounded("wl-paste", &["--no-newline", "--type", mime])
+            if let Some(bytes) =
+                read_command_bounded("wl-paste", &["--no-newline", "--type", mime])?
             {
                 return parse_clipboard_image(bytes);
             }
         }
     }
     if let Some(types) =
-        read_command_bounded("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"])
+        read_command_bounded("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"])?
     {
         let listed = String::from_utf8_lossy(&types);
         if let Some(mime) = MIMES
@@ -200,7 +239,7 @@ fn read_linux_clipboard_image() -> Result<Option<ClipboardImage>, String> {
             .find(|m| listed.lines().any(|l| l.trim() == **m))
         {
             if let Some(bytes) =
-                read_command_bounded("xclip", &["-selection", "clipboard", "-t", mime, "-o"])
+                read_command_bounded("xclip", &["-selection", "clipboard", "-t", mime, "-o"])?
             {
                 return parse_clipboard_image(bytes);
             }
@@ -311,5 +350,20 @@ mod tests {
         assert!(parse_clipboard_image(b"not an image".to_vec())
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn run_command_with_timeout_kills_stalled_subprocess() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 5");
+        let start = std::time::Instant::now();
+        let err = run_command_with_timeout(
+            cmd,
+            std::time::Duration::from_millis(60),
+            MAX_CLIPBOARD_IMAGE_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

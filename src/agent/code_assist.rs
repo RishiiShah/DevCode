@@ -323,7 +323,7 @@ impl CodeAssist {
     }
 
     pub fn request_body(&self, req: &Request, project_id: Option<&str>) -> Value {
-        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         let contents = encode_contents(req);
         let mut inner = json!({ "contents": contents });
         if !req.system_prompt.is_empty() {
@@ -892,7 +892,7 @@ impl Model for CodeAssist {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
-        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
             let resp = self.complete_cancellable(req, cancel)?;
             if let Some(text) = &resp.text {

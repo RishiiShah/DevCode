@@ -111,7 +111,7 @@ impl OpenAiCompat {
     }
 
     pub fn request_body(&self, req: &Request, max_tokens: Option<u32>) -> Value {
-        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         let mut messages = Vec::new();
         if !req.system_prompt.is_empty() {
             messages.push(json!({"role":"system","content":req.system_prompt}));
@@ -490,7 +490,7 @@ impl Model for OpenAiCompat {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
-        let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
+        let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
             let resp = self.complete_cancellable(req, cancel)?;
             if let Some(text) = &resp.text {

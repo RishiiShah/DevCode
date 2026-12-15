@@ -47,7 +47,13 @@ pub fn estimate_tokens(text: &str) -> u64 {
     (text.len() as u64).div_ceil(3)
 }
 
-/// Estimated tokens of a message slice, including tool-call arguments and per-message overhead.
+/// Rough token estimate for an attached image, bounded so large screenshots trigger compaction
+/// without falsely overflowing standard vision windows on a single turn.
+pub fn estimate_image_tokens(image: &crate::agent::ImageAttachment) -> u64 {
+    1_600 + (image.data.len() as u64 / 1024).min(16_384)
+}
+
+/// Estimated tokens of a message slice, including tool-call arguments, images, and overhead.
 pub fn estimate_message_tokens(messages: &[Message]) -> u64 {
     messages
         .iter()
@@ -57,7 +63,8 @@ pub fn estimate_message_tokens(messages: &[Message]) -> u64 {
                 .iter()
                 .map(|call| 4 + estimate_tokens(&call.name) + estimate_tokens(&call.arguments))
                 .sum();
-            4 + estimate_tokens(&m.content) + calls
+            let images: u64 = m.images.iter().map(estimate_image_tokens).sum();
+            4 + estimate_tokens(&m.content) + calls + images
         })
         .sum()
 }
@@ -161,6 +168,10 @@ pub fn compact_messages_bounded_with_tasks(
     }
     // Step 2: shed optional retained tail turns, keeping only [goal, summary].
     if compacted.len() > 2 {
+        let unseen_images = unseen_active_images(messages);
+        if !unseen_images.is_empty() && compacted[0].images.is_empty() {
+            compacted[0].images = unseen_images;
+        }
         compacted.truncate(2);
         if fits(&compacted) {
             return Ok(compacted);
@@ -172,6 +183,26 @@ pub fn compact_messages_bounded_with_tasks(
         "mandatory context (~{est} tokens incl. {reserve}-token output reserve) exceeds the {}-token context window",
         ctx.context_window
     ))
+}
+
+fn unseen_active_user_index(messages: &[Message]) -> Option<usize> {
+    let idx = messages
+        .iter()
+        .rposition(|m| m.role == Role::User && m.tool_call_id.is_none())?;
+    if messages[idx + 1..]
+        .iter()
+        .any(|m| m.role == Role::Assistant)
+    {
+        None
+    } else {
+        Some(idx)
+    }
+}
+
+fn unseen_active_images(messages: &[Message]) -> Vec<crate::agent::ImageAttachment> {
+    unseen_active_user_index(messages)
+        .map(|idx| messages[idx].images.clone())
+        .unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -550,6 +581,10 @@ fn build_compacted(
     );
 
     // 8. Compact intermediate messages: retain goal, summary, and recent turns cleanly
+    let unseen_idx = unseen_active_user_index(messages);
+    let mut unseen_images = unseen_idx
+        .map(|idx| messages[idx].images.clone())
+        .unwrap_or_default();
     let mut compacted = Vec::new();
     compacted.push(Message::user(&initial_goal));
     compacted.push(Message {
@@ -569,26 +604,41 @@ fn build_compacted(
                 .rposition(|m| m.role == Role::Assistant && !m.tool_calls.is_empty())
                 .unwrap_or(messages.len());
         }
-        let mut retained: Vec<Message> = messages[start..]
+        let retained_pairs: Vec<(usize, Message)> = messages[start..]
             .iter()
-            .filter(|m| !is_summary_message(m))
-            .cloned()
+            .enumerate()
+            .filter(|(_, m)| !is_summary_message(m))
+            .map(|(off, m)| (start + off, m.clone()))
             .collect();
+        let mut keep_unseen_at: Option<usize> = unseen_idx.and_then(|u_idx| {
+            retained_pairs
+                .iter()
+                .position(|(orig_idx, _)| *orig_idx == u_idx)
+        });
+        let mut retained: Vec<Message> = retained_pairs.into_iter().map(|(_, m)| m).collect();
         // Avoid duplicating `initial_goal` when the tail only ends with that user turn.
         if retained.len() == 1
             && retained[0].role == Role::User
             && retained[0].content == initial_goal
         {
             retained.clear();
+            keep_unseen_at = None;
         }
         drop_orphan_tools(&mut retained);
+        if keep_unseen_at.is_some() {
+            keep_unseen_at = retained
+                .iter()
+                .rposition(|m| m.role == Role::User && m.tool_call_id.is_none());
+        }
         dedup_tool_observations(&mut retained);
         let ref_suffix = effective_archive
             .as_deref()
             .map(|p| format!("; full history: {p}"))
             .unwrap_or_default();
-        for m in &mut retained {
-            if !m.images.is_empty() {
+        for (ret_idx, m) in retained.iter_mut().enumerate() {
+            if keep_unseen_at == Some(ret_idx) {
+                unseen_images.clear();
+            } else if !m.images.is_empty() {
                 let count = m.images.len();
                 m.images.clear();
                 if !m.content.is_empty() {
@@ -616,6 +666,9 @@ fn build_compacted(
             }
         }
         compacted.extend(retained);
+    }
+    if !unseen_images.is_empty() {
+        compacted[0].images = unseen_images;
     }
     answer_pending_tool_calls(&mut compacted);
 
@@ -744,5 +797,69 @@ mod tests {
         assert_eq!(output_reserve_for(128_000, Some(4_096)), 4_096);
         assert_eq!(output_reserve_for(128_000, Some(65_536)), 16_384);
         assert_eq!(output_reserve_for(1_000, None), 512);
+    }
+
+    #[test]
+    fn estimate_message_tokens_includes_image_attachments() {
+        let img = crate::agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "A".repeat(8_192),
+            label: None,
+        };
+        let plain = estimate_message_tokens(&[Message::user("hi")]);
+        let with_img = estimate_message_tokens(&[Message::user_with_images("hi", vec![img])]);
+        assert!(
+            with_img >= plain + 1_600,
+            "plain={plain} with_img={with_img}"
+        );
+    }
+
+    #[test]
+    fn compaction_preserves_unseen_user_images_and_strips_seen_ones() {
+        let old_img = crate::agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "OLD".into(),
+            label: None,
+        };
+        let new_img = crate::agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "NEW".into(),
+            label: None,
+        };
+        let cfg = Config::default();
+        let log = ToolLog::default();
+        let ctx = CompactionContext {
+            context_window: 16_000,
+            active_manifest: None,
+            current_diff: "",
+            config: &cfg,
+            tool_log: &log,
+        };
+        // Older turn had an image + assistant reply; newest unseen user prompt has a fresh image.
+        let msgs = vec![
+            Message::user_with_images("old task", vec![old_img]),
+            Message::assistant("done old task", Vec::new()),
+            Message::user_with_images("check new screenshot", vec![new_img.clone()]),
+        ];
+        let compacted = compact_messages_bounded(&msgs, &ctx, "", "[]", 512, None).unwrap();
+        let all_images: Vec<_> = compacted.iter().flat_map(|m| m.images.iter()).collect();
+        assert_eq!(all_images, vec![&new_img], "compacted={compacted:?}");
+
+        // Even when truncated to 2 messages (tight window), the unseen active image survives on goal.
+        let tight = CompactionContext {
+            context_window: 4_000,
+            active_manifest: None,
+            current_diff: "",
+            config: &cfg,
+            tool_log: &log,
+        };
+        let tight_msgs = vec![
+            Message::user("earlier"),
+            Message::assistant("x".repeat(6000), Vec::new()),
+            Message::user_with_images("inspect tight", vec![new_img.clone()]),
+        ];
+        let bounded = compact_messages_bounded(&tight_msgs, &tight, "", "[]", 512, None).unwrap();
+        let bounded_images: Vec<_> = bounded.iter().flat_map(|m| m.images.iter()).collect();
+        assert_eq!(bounded_images, vec![&new_img], "bounded={bounded:?}");
     }
 }

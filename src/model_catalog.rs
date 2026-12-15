@@ -307,6 +307,15 @@ pub fn save_at(
     result
 }
 
+/// Resolves the window and capabilities for the provider's current model, loading cached
+/// `/models` metadata from the active config directory when available.
+pub fn resolve_cached(provider: &ProviderConfig) -> ResolvedModel {
+    let cached = crate::credentials::config_dir()
+        .ok()
+        .and_then(|dir| load(&dir, provider));
+    resolve(provider, cached.as_ref())
+}
+
 /// Resolves the window and output ceiling for the provider's current model.
 pub fn resolve(provider: &ProviderConfig, cached: Option<&CatalogCache>) -> ResolvedModel {
     let ids = model_candidates(&provider.model);

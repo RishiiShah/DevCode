@@ -976,10 +976,7 @@ impl Session {
 
     fn resolved_model(&self) -> Option<model_catalog::ResolvedModel> {
         let provider = self.config.provider.as_ref()?;
-        let cached = credentials::config_dir()
-            .ok()
-            .and_then(|dir| model_catalog::load(&dir, provider));
-        Some(model_catalog::resolve(provider, cached.as_ref()))
+        Some(model_catalog::resolve_cached(provider))
     }
 
     /// Status line items saved by `/statusline`, if any.
