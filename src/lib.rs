@@ -225,7 +225,32 @@ impl Session {
     }
     /// Runs one user turn on top of the conversation so far and records the turn in it.
     pub fn prompt(&mut self, prompt: &str) -> Result<agent::LoopResult, DevCodeError> {
+        self.prompt_with_images(prompt, Vec::new())
+    }
+
+    /// Runs one user turn with optional image attachments.
+    pub fn prompt_with_images(
+        &mut self,
+        prompt: &str,
+        images: Vec<agent::ImageAttachment>,
+    ) -> Result<agent::LoopResult, DevCodeError> {
         let resolved = self.resolved_model();
+        if !images.is_empty()
+            && resolved.as_ref().is_some_and(|m| {
+                m.capabilities.multimodal == model_catalog::SupportState::Unsupported
+            })
+        {
+            let model_name = self
+                .config
+                .provider
+                .as_ref()
+                .map(|p| p.model.as_str())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("current model");
+            return Err(DevCodeError::Config(format!(
+                "model '{model_name}' does not support image attachments"
+            )));
+        }
         let prev_len = self.history.len();
         let pricing = resolved
             .as_ref()
@@ -278,6 +303,7 @@ impl Session {
             budget: self.config.budget.clone(),
             pricing,
             initial_usage: self.usage.clone(),
+            initial_images: images.clone(),
             ..Default::default()
         };
         let mut active_config = self.config.clone();
@@ -319,7 +345,7 @@ impl Session {
             Err(e) => {
                 // The run's own messages are lost with the error; keep the request and the
                 // failure so the next turn ("continue") still knows what was asked.
-                let user_msg = agent::Message::user(prompt);
+                let user_msg = agent::Message::user_with_images(prompt, images.clone());
                 let err_msg = agent::Message::assistant(
                     format!(
                         "(This turn stopped early: {e}. Changes made before the stop are still on disk.)"
@@ -354,7 +380,11 @@ impl Session {
         close_dangling_tool_calls(&mut self.history);
         close_dangling_tool_calls(&mut self.full_history);
         if self.title.is_empty() {
-            self.title = conversation::title_for(prompt);
+            self.title = if prompt.trim().is_empty() && !images.is_empty() {
+                "Image prompt".into()
+            } else {
+                conversation::title_for(prompt)
+            };
         }
         // Saving is best effort: a full disk must not fail the turn that already ran.
         let tasks = self.tasks();
@@ -826,10 +856,16 @@ impl Session {
         let mut result_index = 0;
         for message in messages {
             match message.role {
-                agent::Role::User => body.push_str(&format!(
-                    "## User\n\n{}\n\n",
-                    self.model.redact_sensitive(&message.content)
-                )),
+                agent::Role::User => {
+                    body.push_str(&format!(
+                        "## User\n\n{}",
+                        self.model.redact_sensitive(&message.content)
+                    ));
+                    if !message.images.is_empty() {
+                        body.push_str(&format!("\n\n[attached {} image(s)]", message.images.len()));
+                    }
+                    body.push_str("\n\n");
+                }
                 agent::Role::Assistant => {
                     body.push_str(&format!(
                         "## Assistant\n\n{}\n",
@@ -1738,6 +1774,55 @@ mod stream_enabled_tests {
         assert_eq!(messages[3].tool_call_id.as_deref(), Some("b"));
         super::close_dangling_tool_calls(&mut messages);
         assert_eq!(messages.len(), 4, "already answered calls stay as they are");
+    }
+
+    #[test]
+    fn prompt_with_images_rejects_non_multimodal_model_without_mutating_history() {
+        use crate::*;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let mut config = Config::default();
+        config.provider = Some(config::ProviderConfig {
+            kind: config::ProviderKind::OpenaiCompat,
+            base_url: "http://127.0.0.1:9".into(),
+            api_key_env: String::new(),
+            connector: None,
+            model: "text-only".into(),
+            context_window: 32_768,
+            max_rpm: None,
+            extra_body: Default::default(),
+            pricing: None,
+            capabilities: Some(model_catalog::ModelCapabilities {
+                multimodal: model_catalog::SupportState::Unsupported,
+                ..Default::default()
+            }),
+        });
+        let prompt = approval::ApprovalPrompt::new(std::io::empty(), Vec::new(), false, true);
+        let tools = tools::registry_with_context(tools::MutationContext::new(
+            root.clone(),
+            tools::new_session_id(),
+            prompt,
+        ));
+        let mut session = Session::new(
+            root,
+            config,
+            Profile::Ask,
+            Box::new(agent::ScriptedModel::new(vec![])),
+            tools,
+        );
+        let err = session
+            .prompt_with_images(
+                "describe",
+                vec![agent::ImageAttachment {
+                    media_type: "image/png".into(),
+                    data: "AQID".into(),
+                    label: None,
+                }],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not support image attachments"), "{err}");
+        assert!(session.full_history().is_empty());
     }
 
     use super::stream_enabled;

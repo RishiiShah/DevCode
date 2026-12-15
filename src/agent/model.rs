@@ -48,6 +48,14 @@ impl ToolCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttachment {
+    pub media_type: String,
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
@@ -55,15 +63,22 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
 }
 
 impl Message {
     pub fn user(content: impl Into<String>) -> Self {
+        Self::user_with_images(content, Vec::new())
+    }
+
+    pub fn user_with_images(content: impl Into<String>, images: Vec<ImageAttachment>) -> Self {
         Self {
             role: Role::User,
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            images,
         }
     }
 
@@ -73,6 +88,7 @@ impl Message {
             content: content.into(),
             tool_calls,
             tool_call_id: None,
+            images: Vec::new(),
         }
     }
 
@@ -82,8 +98,26 @@ impl Message {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
+            images: Vec::new(),
         }
     }
+}
+
+pub(crate) fn ensure_multimodal_supported(
+    config: &crate::config::ProviderConfig,
+    req: &Request,
+) -> Result<(), ModelError> {
+    if !req.messages.iter().any(|m| !m.images.is_empty()) {
+        return Ok(());
+    }
+    let caps = crate::model_catalog::resolve(config, None).capabilities;
+    if caps.multimodal == crate::model_catalog::SupportState::Unsupported {
+        return Err(ModelError::Other(format!(
+            "model '{}' does not support image attachments",
+            config.model
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

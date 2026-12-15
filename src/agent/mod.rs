@@ -14,8 +14,8 @@ pub use loop_runner::{
     LoopResult, ProgressEvent, ProgressSink, SteerInbox, VerificationOutcome,
 };
 pub use model::{
-    CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Response,
-    Role, StreamChunk, ToolCall, ToolSchema, Usage, UsageTotals,
+    CancelToken, ImageAttachment, Message, Model, ModelError, Request, RequestOverhead,
+    RequestUsage, Response, Role, StreamChunk, ToolCall, ToolSchema, Usage, UsageTotals,
 };
 pub use scripted::ScriptedModel;
 pub use tool::{Tool, ToolRegistry};

@@ -392,6 +392,7 @@ impl CodeAssist {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
+        crate::agent::model::ensure_multimodal_supported(&self.config, req)?;
         let (mut token, cached_project) = self.current_token()?;
         let project_id = self.ensure_project_id(&mut token, cached_project, cancel)?;
         let body = self.request_body(req, project_id.as_deref());
@@ -519,15 +520,26 @@ fn encode_contents(req: &Request) -> Vec<Value> {
         let msg = &req.messages[i];
         match msg.role {
             Role::User => {
-                let part = json!({"text": msg.content});
+                let mut user_parts = Vec::new();
+                if !msg.content.is_empty() || msg.images.is_empty() {
+                    user_parts.push(json!({"text": msg.content}));
+                }
+                for img in &msg.images {
+                    user_parts.push(json!({
+                        "inlineData": {
+                            "mimeType": img.media_type,
+                            "data": img.data,
+                        }
+                    }));
+                }
                 if let Some(last) = contents.last_mut().filter(|c| c["role"] == "user") {
                     if let Some(arr) = last["parts"].as_array_mut() {
-                        arr.push(part);
+                        arr.extend(user_parts);
                     }
                 } else {
                     contents.push(json!({
                         "role": "user",
-                        "parts": [part],
+                        "parts": user_parts,
                     }));
                 }
             }
@@ -585,7 +597,18 @@ fn encode_contents(req: &Request) -> Vec<Value> {
                 }
                 // A message the user sent mid-run follows the results in the same turn.
                 while i < req.messages.len() && req.messages[i].role == Role::User {
-                    parts.push(json!({"text": req.messages[i].content}));
+                    let user_msg = &req.messages[i];
+                    if !user_msg.content.is_empty() || user_msg.images.is_empty() {
+                        parts.push(json!({"text": user_msg.content}));
+                    }
+                    for img in &user_msg.images {
+                        parts.push(json!({
+                            "inlineData": {
+                                "mimeType": img.media_type,
+                                "data": img.data,
+                            }
+                        }));
+                    }
                     i += 1;
                 }
                 if let Some(last) = contents.last_mut().filter(|c| c["role"] == "user") {
@@ -918,5 +941,26 @@ mod tests {
         assert_eq!(contents[0]["role"], "user");
         assert_eq!(contents[1]["role"], "model");
         assert_eq!(contents[2]["role"], "user");
+    }
+
+    #[test]
+    fn code_assist_encodes_user_images_as_inline_data() {
+        let req = Request {
+            system_prompt: String::new(),
+            messages: vec![Message::user_with_images(
+                "inspect",
+                vec![crate::agent::ImageAttachment {
+                    media_type: "image/png".into(),
+                    data: "AQID".into(),
+                    label: None,
+                }],
+            )],
+            tools: Vec::new(),
+        };
+        let contents = encode_contents(&req);
+        let parts = contents[0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["text"], "inspect");
+        assert_eq!(parts[1]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(parts[1]["inlineData"]["data"], "AQID");
     }
 }

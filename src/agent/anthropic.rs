@@ -214,15 +214,44 @@ impl Anthropic {
             let message = &messages[index];
             match message.role {
                 Role::User => {
-                    if let Some(last) = out.last_mut().filter(|m| m["role"] == "user") {
-                        if let Some(prev) = last["content"].as_str().map(str::to_owned) {
-                            last["content"] = json!([
-                                {"type": "text", "text": prev},
-                                {"type": "text", "text": message.content}
-                            ]);
-                        } else if let Some(arr) = last["content"].as_array_mut() {
-                            arr.push(json!({"type": "text", "text": message.content}));
+                    let user_blocks = if message.images.is_empty() {
+                        None
+                    } else {
+                        let mut blocks: Vec<Value> = message
+                            .images
+                            .iter()
+                            .map(|img| {
+                                json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": img.media_type,
+                                        "data": img.data,
+                                    }
+                                })
+                            })
+                            .collect();
+                        if !message.content.is_empty() {
+                            blocks.push(json!({"type": "text", "text": message.content}));
                         }
+                        Some(blocks)
+                    };
+                    if let Some(last) = out.last_mut().filter(|m| m["role"] == "user") {
+                        let extra = user_blocks.unwrap_or_else(|| {
+                            vec![json!({"type": "text", "text": message.content})]
+                        });
+                        if let Some(prev) = last["content"].as_str().map(str::to_owned) {
+                            let mut merged = vec![json!({"type": "text", "text": prev})];
+                            merged.extend(extra);
+                            last["content"] = json!(merged);
+                        } else if let Some(arr) = last["content"].as_array_mut() {
+                            arr.extend(extra);
+                        }
+                    } else if let Some(blocks) = user_blocks {
+                        out.push(json!({
+                            "role": "user",
+                            "content": blocks,
+                        }));
                     } else {
                         out.push(json!({
                             "role": "user",
@@ -279,7 +308,20 @@ impl Anthropic {
                     }
                     // A message the user sent mid-run follows the results in the same turn.
                     while index < messages.len() && messages[index].role == Role::User {
-                        blocks.push(json!({"type": "text", "text": messages[index].content}));
+                        for img in &messages[index].images {
+                            blocks.push(json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": img.media_type,
+                                    "data": img.data,
+                                }
+                            }));
+                        }
+                        if !messages[index].content.is_empty() || messages[index].images.is_empty()
+                        {
+                            blocks.push(json!({"type": "text", "text": messages[index].content}));
+                        }
                         index += 1;
                     }
                     if let Some(last) = out.last_mut().filter(|m| m["role"] == "user") {
@@ -311,6 +353,7 @@ impl Anthropic {
         req: &Request,
         max_tokens: Option<u32>,
     ) -> Result<Value, ModelError> {
+        crate::agent::model::ensure_multimodal_supported(&self.config, req)?;
         let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
         let thinking_supported = caps.reasoning != crate::model_catalog::SupportState::Unsupported;
         let has_foreign_tool_turn = req.messages.iter().any(|message| {
@@ -1065,5 +1108,25 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "text");
         assert_eq!(blocks[1]["type"], "tool_use");
+    }
+
+    #[test]
+    fn anthropic_messages_encodes_user_images_as_base64_blocks() {
+        let msgs = vec![Message::user_with_images(
+            "what is wrong?",
+            vec![crate::agent::ImageAttachment {
+                media_type: "image/png".into(),
+                data: "AQID".into(),
+                label: None,
+            }],
+        )];
+        let encoded = Anthropic::anthropic_messages(&msgs, false).unwrap();
+        let blocks = encoded[0]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["source"]["type"], "base64");
+        assert_eq!(blocks[0]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[0]["source"]["data"], "AQID");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "what is wrong?");
     }
 }

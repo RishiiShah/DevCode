@@ -117,7 +117,22 @@ impl OpenAiCompat {
             messages.push(json!({"role":"system","content":req.system_prompt}));
         }
         messages.extend(req.messages.iter().map(|m| {
-            let mut v = json!({"role":m.role,"content":m.content});
+            let content = if m.role == crate::agent::Role::User && !m.images.is_empty() {
+                let mut parts = Vec::new();
+                if !m.content.is_empty() {
+                    parts.push(json!({"type":"text","text":m.content}));
+                }
+                for img in &m.images {
+                    parts.push(json!({
+                        "type":"image_url",
+                        "image_url":{"url":format!("data:{};base64,{}", img.media_type, img.data)}
+                    }));
+                }
+                json!(parts)
+            } else {
+                json!(m.content)
+            };
+            let mut v = json!({"role":m.role,"content":content});
             if let Some(id) = &m.tool_call_id { v["tool_call_id"] = json!(id); }
             if !m.tool_calls.is_empty() { v["tool_calls"] = json!(m.tool_calls.iter().map(|c| {
                 let mut call = json!({"id":c.id,"type":"function","function":{"name":c.name,"arguments":c.arguments}});
@@ -198,6 +213,7 @@ impl OpenAiCompat {
         retries: bool,
         cancel: Option<&CancelToken>,
     ) -> Result<(Response, Option<String>), ModelError> {
+        crate::agent::model::ensure_multimodal_supported(&self.config, req)?;
         let body = self.request_body(req, max_tokens);
         let url = format!(
             "{}/chat/completions",
@@ -880,5 +896,41 @@ mod catalog_tests {
     #[test]
     fn model_list_without_data_is_an_error() {
         assert!(model_entries(&json!({"object": "list"})).is_err());
+    }
+
+    #[test]
+    fn request_body_encodes_image_url_parts_for_multimodal_user_turns() {
+        let client = super::OpenAiCompat::new(crate::config::ProviderConfig {
+            kind: crate::config::ProviderKind::OpenaiCompat,
+            base_url: "http://127.0.0.1:9".into(),
+            api_key_env: String::new(),
+            connector: None,
+            model: "gpt-4o".into(),
+            context_window: 0,
+            max_rpm: None,
+            extra_body: Default::default(),
+            capabilities: None,
+            pricing: None,
+        })
+        .unwrap();
+        let req = crate::agent::Request {
+            system_prompt: String::new(),
+            messages: vec![crate::agent::Message::user_with_images(
+                "see screenshot",
+                vec![crate::agent::ImageAttachment {
+                    media_type: "image/png".into(),
+                    data: "AQID".into(),
+                    label: None,
+                }],
+            )],
+            tools: Vec::new(),
+        };
+        let body = client.request_body(&req, None);
+        let parts = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(parts[0], json!({"type": "text", "text": "see screenshot"}));
+        assert_eq!(
+            parts[1],
+            json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}})
+        );
     }
 }

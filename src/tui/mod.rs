@@ -216,8 +216,12 @@ fn event_loop(
         let actions = match input {
             Event::Key(key) if key.kind == KeyEventKind::Press => app.on_key(key),
             Event::Paste(text) => {
-                app.on_paste(&text);
-                Vec::new()
+                if text.is_empty() && app.modal.is_none() {
+                    vec![Action::PasteImage]
+                } else {
+                    app.on_paste(&text);
+                    Vec::new()
+                }
             }
             Event::Mouse(mouse) => {
                 app.on_mouse(mouse);
@@ -257,8 +261,28 @@ fn event_loop(
                         Err(EditDraftError::Terminal(error)) => return Err(error),
                     }
                 }
+                Action::PasteImage => match clipboard::read_image() {
+                    Ok(Some(img)) => {
+                        let attachment =
+                            clipboard::to_attachment(&img, app.pending_images.len() + 1);
+                        if let Err(err) = app.attach_image(attachment) {
+                            app.items.push(app::Item::Info(err));
+                        }
+                    }
+                    Ok(None) => {
+                        app.flash =
+                            Some(("no image on clipboard".into(), std::time::Instant::now()));
+                    }
+                    Err(err) => {
+                        app.items
+                            .push(app::Item::Error(format!("clipboard: {err}")));
+                    }
+                },
                 Action::Send(cmd) => {
-                    if matches!(cmd, Cmd::Prompt(_) | Cmd::Shell(_)) {
+                    if matches!(
+                        cmd,
+                        Cmd::Prompt(_) | Cmd::PromptWithImages { .. } | Cmd::Shell(_)
+                    ) {
                         cancel.reset();
                     }
                     let _ = cmds.send(cmd);

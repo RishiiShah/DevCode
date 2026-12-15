@@ -117,6 +117,8 @@ impl Modal {
 pub enum Action {
     /// Launch `$VISUAL` / `$EDITOR` to edit the current prompt draft.
     EditDraft,
+    /// Read an image from the system clipboard and attach it to the draft.
+    PasteImage,
     Send(Cmd),
     /// Answer line for the blocked approval prompt.
     Answer(String),
@@ -153,6 +155,7 @@ pub struct App {
     pub items: Vec<Item>,
     pub input: String,
     pastes: Vec<Paste>,
+    pub pending_images: Vec<crate::agent::ImageAttachment>,
     /// Cursor position in chars.
     pub cursor: usize,
     /// Lines scrolled up from the bottom; 0 follows new output.
@@ -323,6 +326,7 @@ Up/Down             input history when empty; otherwise move line (edges scroll)
 Mouse drag          select transcript text; release copies it
 Ctrl-P / Ctrl-N     input history (works even when typing)
 Ctrl-R              search saved prompts
+Ctrl-V              attach image from clipboard
 Shift+Enter         new line in message (Alt+Enter also)
 Shift-Tab           cycle ask → plan → build
 Ctrl-C              cancel prompt, or quit (twice while working)";
@@ -336,6 +340,7 @@ impl App {
             conversation_diagnostics: Vec::new(),
             input: String::new(),
             pastes: Vec::new(),
+            pending_images: Vec::new(),
             cursor: 0,
             scroll: 0,
             scroll_limit: 0,
@@ -670,7 +675,10 @@ impl App {
             match message.role {
                 Role::User if message.tool_call_id.is_none() => {
                     prompts += 1;
-                    self.items.push(Item::User(message.content.clone()));
+                    self.items.push(Item::User(format_user_with_images(
+                        &message.content,
+                        &message.images,
+                    )));
                 }
                 Role::Assistant => {
                     if !message.content.trim().is_empty() {
@@ -1455,7 +1463,9 @@ impl App {
             }
             KeyCode::Char('u') if ctrl => {
                 self.set_input(String::new());
+                self.pending_images.clear();
             }
+            KeyCode::Char('v') if ctrl => return vec![Action::PasteImage],
             KeyCode::Char('a') if ctrl => self.cursor = 0,
             KeyCode::Char('e') if ctrl => self.cursor = self.input.chars().count(),
             KeyCode::Char('w') if ctrl => self.delete_word(),
@@ -1499,6 +1509,8 @@ impl App {
                     let at = self.byte_at(self.cursor - 1);
                     self.input.remove(at);
                     self.cursor -= 1;
+                } else if self.input.is_empty() && !self.pending_images.is_empty() {
+                    self.pending_images.pop();
                 }
             }
             KeyCode::Delete => {
@@ -1512,6 +1524,9 @@ impl App {
             KeyCode::Home => self.cursor = self.line_start(self.cursor),
             KeyCode::End if ctrl => self.scroll = 0,
             KeyCode::End => self.cursor = self.line_end(self.cursor),
+            KeyCode::Esc if self.input.is_empty() && !self.pending_images.is_empty() => {
+                self.pending_images.pop();
+            }
             KeyCode::Esc if self.input.is_empty() && !self.queued.is_empty() => {
                 // Pull the last queued message back for editing.
                 if let Some(last) = self.queued.pop() {
@@ -2124,15 +2139,40 @@ impl App {
         };
     }
 
+    pub fn attach_image(&mut self, image: crate::agent::ImageAttachment) -> Result<(), String> {
+        const MAX_ATTACHED_IMAGES: usize = 4;
+        if self.pending_images.len() >= MAX_ATTACHED_IMAGES {
+            return Err(format!(
+                "at most {MAX_ATTACHED_IMAGES} images can be attached to one prompt"
+            ));
+        }
+        let label = image
+            .label
+            .clone()
+            .unwrap_or_else(|| format!("Image #{}", self.pending_images.len() + 1));
+        self.pending_images.push(image);
+        self.flash = Some((format!("attached {label}"), Instant::now()));
+        Ok(())
+    }
+
     fn submit(&mut self) -> Vec<Action> {
         let mut line = std::mem::take(&mut self.input);
+        let images = std::mem::take(&mut self.pending_images);
         self.pastes.clear();
         if line.trim_start().starts_with(['!', '/']) {
             line = line.trim().to_string();
         }
         self.cursor = 0;
         self.history_pos = None;
-        if line.trim().is_empty() {
+        if line.trim().is_empty() && images.is_empty() {
+            return Vec::new();
+        }
+        if !images.is_empty() && line.trim_start().starts_with(['!', '/']) {
+            self.pending_images = images;
+            self.set_input(line);
+            self.items.push(Item::Info(
+                "Remove attached images before running a command.".into(),
+            ));
             return Vec::new();
         }
         if let Some(command) = line.strip_prefix('!') {
@@ -2149,7 +2189,7 @@ impl App {
             self.items.push(Item::Command("! local shell".into()));
             return vec![Action::Send(Cmd::Shell(command.to_string()))];
         }
-        if self.history.last() != Some(&line) {
+        if !line.trim().is_empty() && self.history.last() != Some(&line) {
             self.history.push(line.clone());
         }
         self.scroll = 0;
@@ -2174,19 +2214,40 @@ impl App {
         }
         // A message typed during a run reaches the model at its next step (as Codex steers).
         if self.is_working() {
+            if !images.is_empty() {
+                self.pending_images = images;
+                self.set_input(line);
+                self.items.push(Item::Info(
+                    "Wait for the current run to finish before sending images.".into(),
+                ));
+                return Vec::new();
+            }
             self.queued.push(line.clone());
             return vec![Action::Steer(line)];
         }
-        vec![Action::Send(self.start_run(line))]
+        vec![Action::Send(self.start_run_with_images(line, images))]
     }
 
     fn start_run(&mut self, line: String) -> Cmd {
-        self.items.push(Item::User(line.clone()));
+        self.start_run_with_images(line, Vec::new())
+    }
+
+    fn start_run_with_images(
+        &mut self,
+        line: String,
+        images: Vec<crate::agent::ImageAttachment>,
+    ) -> Cmd {
+        self.items
+            .push(Item::User(format_user_with_images(&line, &images)));
         self.status = Status::Working { step: 0 };
         self.started = Some(Instant::now());
         self.run_in = 0;
         self.run_out = 0;
-        Cmd::Prompt(line)
+        if images.is_empty() {
+            Cmd::Prompt(line)
+        } else {
+            Cmd::PromptWithImages { text: line, images }
+        }
     }
 
     /// Queued messages, joined into one prompt, once the run and any dialog have finished.
@@ -2666,6 +2727,29 @@ pub fn detect_test_command(root: &std::path::Path) -> Option<&'static str> {
         Some("python3 -m pytest -q")
     } else {
         None
+    }
+}
+
+fn format_user_with_images(text: &str, images: &[crate::agent::ImageAttachment]) -> String {
+    if images.is_empty() {
+        return text.to_owned();
+    }
+    let tags: Vec<String> = images
+        .iter()
+        .enumerate()
+        .map(|(i, img)| {
+            let label = img
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("Image #{}", i + 1));
+            format!("[{label}]")
+        })
+        .collect();
+    let badge = tags.join(" ");
+    if text.trim().is_empty() {
+        badge
+    } else {
+        format!("{text}\n{badge}")
     }
 }
 
@@ -4599,5 +4683,40 @@ mod tests {
             .items
             .iter()
             .any(|i| matches!(i, Item::Error(e) if e.contains("budget exceeded"))));
+    }
+
+    #[test]
+    fn ctrl_v_attaches_clipboard_image_and_submits_prompt_with_images() {
+        let mut a = App::new(Profile::Ask, "nim · m".into(), None);
+        assert!(matches!(
+            &a.on_key(ctrl_key(KeyCode::Char('v')))[..],
+            [Action::PasteImage]
+        ));
+        a.attach_image(crate::agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "AQID".into(),
+            label: Some("Image #1 (PNG · 3 B)".into()),
+        })
+        .unwrap();
+        assert_eq!(a.pending_images.len(), 1);
+        type_str(&mut a, "check ui");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &actions[..],
+            [Action::Send(Cmd::PromptWithImages { text, images })]
+                if text == "check ui" && images.len() == 1 && images[0].data == "AQID"
+        ));
+        assert!(a.pending_images.is_empty());
+
+        // Empty input + Backspace pops pending image.
+        a.attach_image(crate::agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "AQID".into(),
+            label: Some("Image #1 (PNG · 3 B)".into()),
+        })
+        .unwrap();
+        assert_eq!(a.pending_images.len(), 1);
+        a.on_key(key(KeyCode::Backspace));
+        assert!(a.pending_images.is_empty());
     }
 }

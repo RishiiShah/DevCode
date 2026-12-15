@@ -195,6 +195,7 @@ fn save_load_preserves_tool_outcomes_separately_from_model_messages() {
             content: "".into(),
             tool_calls: vec![],
             tool_call_id: None,
+            images: vec![],
         },
     ];
     let results = vec![conversation::SavedToolResult {

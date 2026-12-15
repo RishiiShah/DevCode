@@ -119,6 +119,27 @@ pub(super) fn draw_input(frame: &mut Frame, area: Rect, app: &App, (draft, curso
         .borders(Borders::TOP | Borders::BOTTOM)
         .border_style(Style::new().fg(rule_color))
         .padding(Padding::horizontal(2));
+    if !app.pending_images.is_empty() && app.modal.is_none() {
+        let labels: Vec<String> = app
+            .pending_images
+            .iter()
+            .enumerate()
+            .map(|(i, img)| {
+                let tag = img
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| format!("Image #{}", i + 1));
+                format!("[{tag}]")
+            })
+            .collect();
+        block = block.title_top(
+            Line::styled(
+                format!(" {} ", labels.join(" ")),
+                Style::new().fg(theme::accent()),
+            )
+            .left_aligned(),
+        );
+    }
     if app.can_expand_paste() && app.modal.is_none() {
         block = block.title_bottom(
             Line::styled(" Paste again to expand ", Style::new().fg(theme::accent()))

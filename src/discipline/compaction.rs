@@ -557,6 +557,7 @@ fn build_compacted(
         content: summary_text,
         tool_calls: Vec::new(),
         tool_call_id: None,
+        images: Vec::new(),
     });
 
     // Retain up to last 2 messages (e.g. latest assistant call and tool output)
@@ -587,6 +588,15 @@ fn build_compacted(
             .map(|p| format!("; full history: {p}"))
             .unwrap_or_default();
         for m in &mut retained {
+            if !m.images.is_empty() {
+                let count = m.images.len();
+                m.images.clear();
+                if !m.content.is_empty() {
+                    m.content.push('\n');
+                }
+                m.content
+                    .push_str(&format!("[{count} image(s) omitted in compacted context]"));
+            }
             if m.content.len() > 1000 {
                 let total_bytes = m.content.len();
                 let digest = short_sha256(&m.content);

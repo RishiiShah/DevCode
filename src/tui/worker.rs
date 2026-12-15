@@ -12,6 +12,10 @@ use std::sync::Arc;
 /// Work for the worker. No `Debug`: `Connect` carries a secret.
 pub enum Cmd {
     Prompt(String),
+    PromptWithImages {
+        text: String,
+        images: Vec<crate::agent::ImageAttachment>,
+    },
     Shell(String),
     SetProfile(Profile),
     Connect {
@@ -286,6 +290,13 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
         }
         Cmd::Prompt(text) => {
             let ev = match session.prompt(&text) {
+                Ok(result) => Ev::Done(Box::new(result)),
+                Err(e) => Ev::Failed(e.to_string()),
+            };
+            let _ = events.send(ev);
+        }
+        Cmd::PromptWithImages { text, images } => {
+            let ev = match session.prompt_with_images(&text, images) {
                 Ok(result) => Ev::Done(Box::new(result)),
                 Err(e) => Ev::Failed(e.to_string()),
             };

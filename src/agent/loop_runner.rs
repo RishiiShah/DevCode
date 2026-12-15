@@ -261,6 +261,8 @@ pub struct LoopLimits {
     pub initial_usage: UsageTotals,
     /// Optional per-tool execution timeout ceiling.
     pub tool_timeout: Option<Duration>,
+    /// Optional image attachments paired with the initial user message.
+    pub initial_images: Vec<crate::agent::ImageAttachment>,
 }
 
 impl LoopLimits {
@@ -311,6 +313,7 @@ impl Default for LoopLimits {
             pricing: None,
             initial_usage: Default::default(),
             tool_timeout: None,
+            initial_images: Vec::new(),
         }
     }
 }
@@ -460,7 +463,10 @@ fn run_loop(
     let mut active_reads: Vec<ActiveRead> = Vec::new();
 
     let mut messages = limits.history.clone();
-    messages.push(Message::user(initial_user_message));
+    messages.push(Message::user_with_images(
+        initial_user_message,
+        limits.initial_images.clone(),
+    ));
     let mut full_messages = messages.clone();
     let mut compacted_in_run = false;
     let mut tool_output_bounded = false;
@@ -726,6 +732,9 @@ fn run_loop(
                         || (!req.tools.is_empty()
                             && resolved.capabilities.tools
                                 == crate::model_catalog::SupportState::Unsupported)
+                        || (req.messages.iter().any(|m| !m.images.is_empty())
+                            && resolved.capabilities.multimodal
+                                == crate::model_catalog::SupportState::Unsupported)
                     {
                         continue;
                     }
@@ -869,6 +878,7 @@ fn run_loop(
                     content: text,
                     tool_calls: Vec::new(),
                     tool_call_id: None,
+                    images: Vec::new(),
                 };
                 full_messages.push(msg.clone());
                 messages.push(msg);
@@ -1006,6 +1016,7 @@ fn run_loop(
             content: response.text.unwrap_or_default(),
             tool_calls: response.tool_calls.clone(),
             tool_call_id: None,
+            images: Vec::new(),
         };
         full_messages.push(assistant_call_msg.clone());
         messages.push(assistant_call_msg);

@@ -1670,4 +1670,17 @@ mod tests {
             app.visible_links
         );
     }
+
+    #[test]
+    fn composer_renders_pending_image_attachment_badges() {
+        let mut app = App::new(Profile::Ask, "nim · m".into(), None);
+        app.attach_image(crate::agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "AQID".into(),
+            label: Some("Image #1 (PNG · 3 B)".into()),
+        })
+        .unwrap();
+        let screen = render(&mut app, 80, 24);
+        assert!(screen.contains("[Image #1 (PNG · 3 B)]"), "{screen}");
+    }
 }
