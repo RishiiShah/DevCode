@@ -346,6 +346,7 @@ fn parse_entries(raw: &str) -> io::Result<BTreeMap<String, String>> {
 const KEYRING_SERVICE: &str = "devcode";
 const KEYRING_ACCOUNT: &str = "credentials";
 const KEYRING_INDEX_ACCOUNT: &str = "credentials-index";
+const KEYRING_PROBE_ACCOUNT: &str = "credentials-probe";
 const KEYRING_SLOT_PREFIX: &str = "slot:";
 
 struct OsKeyring;
@@ -575,20 +576,24 @@ fn save_accounts_from(
     }
 }
 
+fn keyring_globally_unavailable(
+    keyring: &impl AccountKeyring,
+    unavailable_err: io::Error,
+) -> io::Result<()> {
+    match keyring.get_account(KEYRING_PROBE_ACCOUNT)? {
+        Get::Unavailable(_) => Ok(()),
+        Get::Found(_) | Get::Missing => Err(unavailable_err),
+    }
+}
+
 fn save_or_fallback_unavailable(
     dir: &Path,
     entries: &BTreeMap<String, String>,
     keyring: &impl AccountKeyring,
     unavailable_err: io::Error,
 ) -> io::Result<()> {
-    if let Some((slot, secret)) = entries.iter().next() {
-        match keyring.set_account(&slot_keyring_account(slot), secret) {
-            Ok(()) => return Err(unavailable_err),
-            Err(err) if is_keyring_unavailable(&err) => return save_file(dir, entries),
-            Err(err) => return Err(err),
-        }
-    }
-    Err(unavailable_err)
+    keyring_globally_unavailable(keyring, unavailable_err)?;
+    save_file(dir, entries)
 }
 
 fn set_key_in(
@@ -610,10 +615,14 @@ fn set_key_in(
             Get::Found(raw) => {
                 let mut slots = parse_index_slots(&raw)?;
                 keyring.set_account(&slot_keyring_account(name), secret)?;
-                slots.insert(name.to_owned());
-                let list: Vec<&str> = slots.iter().map(String::as_str).collect();
-                let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
-                keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload)?;
+                if slots.insert(name.to_owned()) {
+                    let list: Vec<&str> = slots.iter().map(String::as_str).collect();
+                    let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
+                    if let Err(err) = keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload) {
+                        let _ = keyring.delete_account(&slot_keyring_account(name));
+                        return Err(err);
+                    }
+                }
                 let _ = keyring.delete_account(KEYRING_ACCOUNT);
                 match fs::remove_file(dir.join("credentials.json")) {
                     Ok(()) => Ok(()),
@@ -626,16 +635,12 @@ fn set_key_in(
                 entries.insert(name.to_owned(), secret.to_owned());
                 save_accounts_from(dir, &entries, StoreMode::Auto, keyring)
             }
-            Get::Unavailable(err) => match keyring.set_account(&slot_keyring_account(name), secret)
-            {
-                Ok(()) => Err(err),
-                Err(set_err) if is_keyring_unavailable(&set_err) => {
-                    let mut entries = load_file(dir)?;
-                    entries.insert(name.to_owned(), secret.to_owned());
-                    save_file(dir, &entries)
-                }
-                Err(set_err) => Err(set_err),
-            },
+            Get::Unavailable(err) => {
+                keyring_globally_unavailable(keyring, err)?;
+                let mut entries = load_file(dir)?;
+                entries.insert(name.to_owned(), secret.to_owned());
+                save_file(dir, &entries)
+            }
         },
     }
 }
@@ -827,13 +832,13 @@ pub struct ResolvedAuth {
 struct OAuthSource {
     dir: PathBuf,
     connector: String,
-    stored: crate::auth::StoredOAuth,
 }
 
 struct ProviderAuthState {
     secret: String,
     previous_secrets: Vec<String>,
     oauth: Option<OAuthSource>,
+    oauth_logged_out: bool,
 }
 
 /// Thread-safe provider credential holder with expiry and HTTP 401 OAuth refresh.
@@ -852,6 +857,7 @@ impl ProviderAuth {
                 secret: resolved.secret,
                 previous_secrets: Vec::new(),
                 oauth,
+                oauth_logged_out: false,
             }),
         })
     }
@@ -864,6 +870,7 @@ impl ProviderAuth {
                 secret: secret.into(),
                 previous_secrets: Vec::new(),
                 oauth: None,
+                oauth_logged_out: false,
             }),
         }
     }
@@ -872,30 +879,47 @@ impl ProviderAuth {
         self.bearer_oauth
     }
 
+    fn record_previous_secret(guard: &mut ProviderAuthState, next_secret: &str) {
+        if !guard.secret.is_empty()
+            && guard.secret != next_secret
+            && !guard.previous_secrets.contains(&guard.secret)
+        {
+            let old = guard.secret.clone();
+            guard.previous_secrets.push(old);
+        }
+    }
+
+    fn clear_cached_oauth(guard: &mut ProviderAuthState) {
+        Self::record_previous_secret(guard, "");
+        guard.secret.clear();
+        guard.oauth = None;
+        guard.oauth_logged_out = true;
+    }
+
     /// Returns a non-expired credential, refreshing OAuth grants on expiry/near-expiry.
+    /// Deleted/logged-out OAuth credentials are never recreated from cached state.
     pub fn current(&self) -> Result<ResolvedAuth, String> {
         let mut guard = self.state.lock().map_err(|e| e.to_string())?;
-        if let Some(source) = guard.oauth.as_mut() {
-            if crate::auth::is_expired_soon(source.stored.expires_at) {
-                let updated = match crate::auth::valid_oauth_for(&source.dir, &source.connector)? {
-                    Some(valid) => valid,
-                    None => crate::auth::force_refresh_oauth_for(
-                        &source.dir,
-                        &source.connector,
-                        &source.stored,
-                    )?,
-                };
-                if guard.secret != updated.access_token && !guard.secret.is_empty() {
-                    let old = guard.secret.clone();
-                    if !guard.previous_secrets.contains(&old) {
-                        guard.previous_secrets.push(old);
-                    }
-                }
-                guard.secret = updated.access_token.clone();
-                if let Some(source) = guard.oauth.as_mut() {
-                    source.stored = updated;
-                }
-            }
+        if guard.oauth_logged_out {
+            return Err("OAuth credentials were removed; run `devcode auth login --oauth`".into());
+        }
+        if let Some(source) = guard.oauth.clone() {
+            let Some(on_store) = crate::auth::load_oauth_for(&source.dir, &source.connector)
+                .map_err(|e| e.to_string())?
+            else {
+                Self::clear_cached_oauth(&mut guard);
+                return Err(format!(
+                    "{} OAuth credentials were removed; run `devcode auth login {} --oauth`",
+                    source.connector, source.connector
+                ));
+            };
+            let current = if crate::auth::is_expired_soon(on_store.expires_at) {
+                crate::auth::force_refresh_oauth_for(&source.dir, &source.connector, &on_store)?
+            } else {
+                on_store
+            };
+            Self::record_previous_secret(&mut guard, &current.access_token);
+            guard.secret = current.access_token;
         }
         Ok(ResolvedAuth {
             secret: guard.secret.clone(),
@@ -904,6 +928,7 @@ impl ProviderAuth {
     }
 
     /// Forces one OAuth refresh after HTTP 401 when `failed_secret` is still the active token.
+    /// Deleted/logged-out OAuth credentials are never recreated from cached state.
     pub fn refresh_on_unauthorized(
         &self,
         failed_secret: &str,
@@ -912,27 +937,33 @@ impl ProviderAuth {
             return Ok(None);
         }
         let mut guard = self.state.lock().map_err(|e| e.to_string())?;
-        if guard.secret != failed_secret {
+        if guard.oauth_logged_out {
+            return Ok(None);
+        }
+        if !guard.secret.is_empty() && guard.secret != failed_secret {
             return Ok(Some(ResolvedAuth {
                 secret: guard.secret.clone(),
                 bearer_oauth: true,
             }));
         }
-        let Some(source) = guard.oauth.as_ref() else {
+        let Some(source) = guard.oauth.clone() else {
             return Ok(None);
         };
-        let updated =
-            crate::auth::force_refresh_oauth_for(&source.dir, &source.connector, &source.stored)?;
-        if !guard.secret.is_empty() && guard.secret != updated.access_token {
-            let old = guard.secret.clone();
-            if !guard.previous_secrets.contains(&old) {
-                guard.previous_secrets.push(old);
-            }
-        }
-        guard.secret = updated.access_token.clone();
-        if let Some(source) = guard.oauth.as_mut() {
-            source.stored = updated;
-        }
+        let Some(on_store) = crate::auth::load_oauth_for(&source.dir, &source.connector)
+            .map_err(|e| e.to_string())?
+        else {
+            Self::clear_cached_oauth(&mut guard);
+            return Ok(None);
+        };
+        let updated = if on_store.access_token != failed_secret
+            && !crate::auth::is_expired_soon(on_store.expires_at)
+        {
+            on_store
+        } else {
+            crate::auth::force_refresh_oauth_for(&source.dir, &source.connector, &on_store)?
+        };
+        Self::record_previous_secret(&mut guard, &updated.access_token);
+        guard.secret = updated.access_token;
         Ok(Some(ResolvedAuth {
             secret: guard.secret.clone(),
             bearer_oauth: true,
@@ -986,7 +1017,6 @@ fn resolve_provider_auth_with_source(
                         Some(OAuthSource {
                             dir,
                             connector: name.to_owned(),
-                            stored: oauth,
                         }),
                     ));
                 }
@@ -1051,7 +1081,6 @@ fn resolve_provider_auth_with_source(
                     Some(OAuthSource {
                         dir,
                         connector: name.clone(),
-                        stored: oauth,
                     }),
                 ));
             }
@@ -1670,17 +1699,54 @@ mod tests {
             .unwrap()
             .contains(&"slot:openai".to_string()));
 
-        // When the index itself is unavailable while slot writes succeed, refuse to clobber it.
+        // When the index itself is unavailable while keyring is reachable, fail BEFORE
+        // writing any slot so neither an existing secret is overwritten nor an orphan created.
         kr.unavailable
             .lock()
             .unwrap()
             .insert(KEYRING_INDEX_ACCOUNT.into());
+        let err = set_key_in(
+            dir.path(),
+            "anthropic",
+            "overwrite-attempt",
+            StoreMode::Auto,
+            &kr,
+        )
+        .unwrap_err();
+        assert!(is_keyring_unavailable(&err), "{err}");
+        assert_eq!(
+            kr.data
+                .lock()
+                .unwrap()
+                .get("slot:anthropic")
+                .map(String::as_str),
+            Some("ant-secret")
+        );
         let err = set_key_in(dir.path(), "xai", "xai-secret", StoreMode::Auto, &kr).unwrap_err();
         assert!(is_keyring_unavailable(&err), "{err}");
+        assert!(
+            !kr.data.lock().unwrap().contains_key("slot:xai"),
+            "failed set_key must not leave an orphaned slot:xai entry"
+        );
         let index: Vec<String> =
             serde_json::from_str(kr.data.lock().unwrap().get(KEYRING_INDEX_ACCOUNT).unwrap())
                 .unwrap();
         assert_eq!(index, vec!["anthropic", "deepseek", "openai"]);
+
+        // When the entire keyring is unavailable (probe also unavailable), fall back cleanly to file.
+        kr.unavailable
+            .lock()
+            .unwrap()
+            .insert(KEYRING_PROBE_ACCOUNT.into());
+        set_key_in(dir.path(), "xai", "xai-file-fallback", StoreMode::Auto, &kr).unwrap();
+        assert_eq!(
+            load_file(dir.path())
+                .unwrap()
+                .get("xai")
+                .map(String::as_str),
+            Some("xai-file-fallback")
+        );
+        assert!(!kr.data.lock().unwrap().contains_key("slot:xai"));
 
         // Once unlocked, all stored keyring entries load intact.
         kr.unavailable.lock().unwrap().clear();

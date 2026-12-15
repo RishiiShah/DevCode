@@ -742,3 +742,107 @@ fn anthropic_and_openai_compat_refresh_oauth_on_expiry_and_401() {
     }
     assert_eq!(token_reqs.lock().unwrap().len(), 5);
 }
+
+#[test]
+fn active_session_never_refreshes_or_recreates_oauth_after_logout() {
+    use devcode::auth::{delete_oauth_for, has_oauth_for, save_oauth_for, StoredOAuth};
+    use devcode::credentials::ProviderAuth;
+
+    let _guard = env_lock();
+    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+    let storage = tempfile::tempdir().unwrap();
+    let dir = storage.path().join("config");
+    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
+
+    let (token_url, token_reqs) = scripted_server(vec![(
+        200,
+        r#"{"access_token":"must-not-resurrect","refresh_token":"new-ref","expires_in":3600}"#
+            .into(),
+    )]);
+
+    save_oauth_for(
+        &dir,
+        "anthropic",
+        &StoredOAuth {
+            access_token: "ant-live".into(),
+            refresh_token: Some("ant-ref".into()),
+            expires_at: Some(u64::MAX / 2),
+            client_id: Some("ant-client".into()),
+            token_url: Some(token_url.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ant_url, ant_reqs) = scripted_server(vec![(401, r#"{"error":"revoked"}"#.into())]);
+    let ant = Anthropic::new(ProviderConfig {
+        kind: ProviderKind::Anthropic,
+        connector: Some("anthropic".into()),
+        base_url: ant_url,
+        model: "claude-sonnet-4-5".into(),
+        api_key_env: String::new(),
+        context_window: 1000,
+        max_rpm: None,
+        extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
+    })
+    .unwrap();
+
+    // User logs out while session is open.
+    delete_oauth_for(&dir, "anthropic").unwrap();
+    assert!(!has_oauth_for(&dir, "anthropic"));
+
+    let req = Request {
+        system_prompt: String::new(),
+        messages: vec![devcode::agent::Message::user("after logout")],
+        tools: vec![],
+    };
+    let err = ant.complete(&req).unwrap_err();
+    assert!(
+        err.to_string().contains("removed") || err.to_string().contains("login"),
+        "{err}"
+    );
+    assert!(
+        !has_oauth_for(&dir, "anthropic"),
+        "logout must not be undone by cached refresh"
+    );
+    assert!(ant_reqs.lock().unwrap().is_empty());
+
+    // Even if `current()` ran just before logout and a 401 triggers `refresh_on_unauthorized()`,
+    // deleted OAuth must stay deleted and never hit `token_url`.
+    save_oauth_for(
+        &dir,
+        "openai",
+        &StoredOAuth {
+            access_token: "oai-live".into(),
+            refresh_token: Some("oai-ref".into()),
+            expires_at: Some(u64::MAX / 2),
+            client_id: Some("oai-client".into()),
+            token_url: Some(token_url),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let oai_auth = ProviderAuth::new(&ProviderConfig {
+        kind: ProviderKind::OpenaiCompat,
+        connector: Some("openai".into()),
+        base_url: "http://127.0.0.1:9".into(),
+        model: "gpt-test".into(),
+        api_key_env: String::new(),
+        context_window: 1000,
+        max_rpm: None,
+        extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
+    })
+    .unwrap();
+    let active = oai_auth.current().unwrap();
+    assert_eq!(active.secret, "oai-live");
+    delete_oauth_for(&dir, "openai").unwrap();
+    assert!(oai_auth
+        .refresh_on_unauthorized(&active.secret)
+        .unwrap()
+        .is_none());
+    assert!(!has_oauth_for(&dir, "openai"));
+    assert!(token_reqs.lock().unwrap().is_empty());
+}
