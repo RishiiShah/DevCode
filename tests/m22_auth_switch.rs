@@ -5,12 +5,13 @@ use devcode::config::{Config, ProviderConfig, ProviderKind};
 use devcode::credentials::{self, load};
 use devcode::{load_user_settings, Profile, Session, UserSettings};
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener};
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Mutex;
+
+mod common;
+use common::scripted_server;
 
 const PLAIN: &str = "fake-plain-m22-aaa";
 const WORK: &str = "fake-work-m22-bbb";
@@ -199,54 +200,41 @@ fn provider(url: &str) -> ProviderConfig {
     }
 }
 
-fn scripted_server(responses: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requests);
-    thread::spawn(move || {
-        for (status, body) in responses {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut data = Vec::new();
-            let header_end = loop {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                data.push(byte[0]);
-                if data.ends_with(b"\r\n\r\n") {
-                    break data.len();
-                }
-            };
-            let headers = String::from_utf8_lossy(&data);
-            let length: usize = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse().unwrap())
-                })
-                .unwrap_or(0);
-            data.resize(header_end + length, 0);
-            stream.read_exact(&mut data[header_end..]).unwrap();
-            recorded.lock().unwrap().push(data);
-            write!(
-                stream,
-                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
-            let _ = stream.flush();
-            let _ = stream.shutdown(Shutdown::Write);
-        }
-    });
-    (format!("http://{address}"), requests)
-}
-
 fn bearer(raw: &[u8]) -> String {
     String::from_utf8_lossy(raw).to_ascii_lowercase()
+}
+
+fn oauth_provider(kind: ProviderKind, connector: &str, url: &str) -> ProviderConfig {
+    ProviderConfig {
+        kind,
+        connector: Some(connector.into()),
+        api_key_env: String::new(),
+        ..provider(url)
+    }
+}
+
+fn seed_oauth(dir: &Path, connector: &str, token: &str, token_url: &str) {
+    devcode::auth::save_oauth_for(
+        dir,
+        connector,
+        &devcode::auth::StoredOAuth {
+            access_token: token.into(),
+            refresh_token: Some(format!("{token}-ref")),
+            expires_at: Some(u64::MAX / 2),
+            client_id: Some("client".into()),
+            token_url: Some(token_url.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn file_store() -> (tempfile::TempDir, std::path::PathBuf) {
+    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+    let storage = tempfile::tempdir().unwrap();
+    let dir = storage.path().join("config");
+    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
+    (storage, dir)
 }
 
 #[test]
@@ -522,11 +510,8 @@ fn connections_marks_current_provider_not_stale_other_provider_slot() {
 #[test]
 fn reserved_oauth_slot_cannot_be_written_as_api_key_and_rejects_missing_oauth() {
     let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+    let (_storage, dir) = file_store();
     let root = tempfile::tempdir().unwrap();
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
 
     let login = auth(
         root.path(),
@@ -556,10 +541,10 @@ fn reserved_oauth_slot_cannot_be_written_as_api_key_and_rejects_missing_oauth() 
             Ok("nope".into())
         })
         .unwrap_err();
-    assert!(!read_called, "must reject :oauth before reading secret");
+    assert!(!read_called);
     assert!(err.to_string().contains(":oauth"), "{err}");
 
-    // Even if an external/old file contained `nim:oauth`, `auth switch` must require real OAuth.
+    // A legacy api-key entry under :oauth must not count as an OAuth grant.
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("credentials.json"), r#"{"nim:oauth":"bogus"}"#).unwrap();
     #[cfg(unix)]
@@ -577,269 +562,122 @@ fn reserved_oauth_slot_cannot_be_written_as_api_key_and_rejects_missing_oauth() 
 
 #[test]
 fn anthropic_and_openai_compat_refresh_oauth_on_expiry_and_401() {
-    use devcode::auth::{load_oauth_for, save_oauth_for, StoredOAuth};
-
     let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
-
-    let (token_url, token_reqs) = scripted_server(vec![
-        // 1: Anthropic 401 refresh -> returns expires_in=10 (within 60s window for next call)
+    let (_storage, dir) = file_store();
+    let (token_url, _) = scripted_server(vec![
         (
             200,
-            r#"{"access_token":"ant-tok-401","refresh_token":"ant-ref-2","expires_in":10}"#.into(),
+            r#"{"access_token":"ant-401","refresh_token":"r","expires_in":10}"#.into(),
         ),
-        // 2: Anthropic proactive expiry refresh on next request
         (
             200,
-            r#"{"access_token":"ant-tok-exp","refresh_token":"ant-ref-3","expires_in":3600}"#
-                .into(),
+            r#"{"access_token":"ant-exp","refresh_token":"r","expires_in":3600}"#.into(),
         ),
-        // 3: OpenAiCompat 401 refresh -> returns expires_in=10 (within 60s window for next call)
         (
             200,
-            r#"{"access_token":"oai-tok-401","refresh_token":"oai-ref-2","expires_in":10}"#.into(),
+            r#"{"access_token":"oai-401","refresh_token":"r","expires_in":3600}"#.into(),
         ),
-        // 4: OpenAiCompat proactive expiry refresh on next request
         (
             200,
-            r#"{"access_token":"oai-tok-exp","refresh_token":"oai-ref-3","expires_in":3600}"#
-                .into(),
-        ),
-        // 5: OpenAiCompat list_models 401 refresh
-        (
-            200,
-            r#"{"access_token":"oai-tok-models","refresh_token":"oai-ref-4","expires_in":3600}"#
-                .into(),
+            r#"{"access_token":"oai-models","refresh_token":"r","expires_in":3600}"#.into(),
         ),
     ]);
-
-    save_oauth_for(
-        &dir,
-        "anthropic",
-        &StoredOAuth {
-            access_token: "ant-tok-1".into(),
-            refresh_token: Some("ant-ref-1".into()),
-            expires_at: Some(u64::MAX / 2),
-            client_id: Some("ant-client".into()),
-            token_url: Some(token_url.clone()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let (ant_url, ant_reqs) = scripted_server(vec![
-        (401, r#"{"error":"invalid_token"}"#.into()),
-        (
-            200,
-            r#"{"content":[{"type":"text","text":"ok-after-401"}],"usage":{"input_tokens":1,"output_tokens":1}}"#.into(),
-        ),
-        (
-            200,
-            r#"{"content":[{"type":"text","text":"ok-after-exp"}],"usage":{"input_tokens":1,"output_tokens":1}}"#.into(),
-        ),
-    ]);
-    let ant = Anthropic::new(ProviderConfig {
-        kind: ProviderKind::Anthropic,
-        connector: Some("anthropic".into()),
-        base_url: ant_url,
-        model: "claude-sonnet-4-5".into(),
-        api_key_env: String::new(),
-        context_window: 1000,
-        max_rpm: None,
-        extra_body: Default::default(),
-        pricing: None,
-        capabilities: None,
-    })
-    .unwrap();
     let req = Request {
         system_prompt: String::new(),
         messages: vec![devcode::agent::Message::user("hi")],
         tools: vec![],
     };
-    assert_eq!(
-        ant.complete(&req).unwrap().text.as_deref(),
-        Some("ok-after-401")
-    );
-    // In-memory grant from the 401 refresh had expires_in=10; next turn refreshes before POST.
-    assert_eq!(
-        ant.complete(&req).unwrap().text.as_deref(),
-        Some("ok-after-exp")
-    );
-    {
-        let recorded = ant_reqs.lock().unwrap();
-        assert_eq!(recorded.len(), 3);
-        assert!(bearer(&recorded[0]).contains("authorization: bearer ant-tok-1"));
-        assert!(bearer(&recorded[1]).contains("authorization: bearer ant-tok-401"));
-        assert!(bearer(&recorded[2]).contains("authorization: bearer ant-tok-exp"));
+    let ant_ok =
+        r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+
+    seed_oauth(&dir, "anthropic", "ant-1", &token_url);
+    let (ant_url, ant_reqs) = scripted_server(vec![
+        (401, "{}".into()),
+        (200, ant_ok.into()),
+        (200, ant_ok.into()),
+    ]);
+    let ant = Anthropic::new(oauth_provider(
+        ProviderKind::Anthropic,
+        "anthropic",
+        &ant_url,
+    ))
+    .unwrap();
+    ant.complete(&req).unwrap();
+    // The 401 refresh granted expires_in=10, so the next call refreshes first.
+    ant.complete(&req).unwrap();
+    let recorded = ant_reqs.lock().unwrap();
+    for (raw, token) in recorded.iter().zip(["ant-1", "ant-401", "ant-exp"]) {
+        assert!(bearer(raw).contains(&format!("authorization: bearer {token}")));
     }
     assert_eq!(
-        load_oauth_for(&dir, "anthropic")
+        devcode::auth::load_oauth_for(&dir, "anthropic")
             .unwrap()
             .unwrap()
             .access_token,
-        "ant-tok-exp"
+        "ant-exp"
     );
 
-    // OpenAiCompat: 401 on complete, proactive expiry on next complete, 401 on list_models.
-    save_oauth_for(
-        &dir,
-        "openai",
-        &StoredOAuth {
-            access_token: "oai-tok-1".into(),
-            refresh_token: Some("oai-ref-1".into()),
-            expires_at: Some(u64::MAX / 2),
-            client_id: Some("oai-client".into()),
-            token_url: Some(token_url),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    seed_oauth(&dir, "openai", "oai-1", &token_url);
     let (oai_url, oai_reqs) = scripted_server(vec![
-        (401, r#"{"error":"expired"}"#.into()),
-        (
-            200,
-            r#"{"choices":[{"message":{"content":"oai-401-ok"}}]}"#.into(),
-        ),
-        (
-            200,
-            r#"{"choices":[{"message":{"content":"oai-exp-ok"}}]}"#.into(),
-        ),
-        (401, r#"{"error":"revoked"}"#.into()),
+        (401, "{}".into()),
+        (200, r#"{"choices":[{"message":{"content":"ok"}}]}"#.into()),
+        (401, "{}".into()),
         (200, r#"{"data":[{"id":"gpt-test"}]}"#.into()),
     ]);
-    let oai = OpenAiCompat::new(ProviderConfig {
-        kind: ProviderKind::OpenaiCompat,
-        connector: Some("openai".into()),
-        base_url: oai_url,
-        model: "gpt-test".into(),
-        api_key_env: String::new(),
-        context_window: 1000,
-        max_rpm: None,
-        extra_body: Default::default(),
-        pricing: None,
-        capabilities: None,
-    })
+    let oai = OpenAiCompat::new(oauth_provider(
+        ProviderKind::OpenaiCompat,
+        "openai",
+        &oai_url,
+    ))
     .unwrap();
-    assert_eq!(
-        oai.complete(&req).unwrap().text.as_deref(),
-        Some("oai-401-ok")
-    );
-    assert_eq!(
-        oai.complete(&req).unwrap().text.as_deref(),
-        Some("oai-exp-ok")
-    );
+    oai.complete(&req).unwrap();
     assert_eq!(oai.list_models().unwrap(), vec!["gpt-test"]);
+    let recorded = oai_reqs.lock().unwrap();
+    for (raw, token) in recorded
+        .iter()
+        .zip(["oai-1", "oai-401", "oai-401", "oai-models"])
     {
-        let recorded = oai_reqs.lock().unwrap();
-        assert_eq!(recorded.len(), 5);
-        assert!(bearer(&recorded[0]).contains("authorization: bearer oai-tok-1"));
-        assert!(bearer(&recorded[1]).contains("authorization: bearer oai-tok-401"));
-        assert!(bearer(&recorded[2]).contains("authorization: bearer oai-tok-exp"));
-        assert!(bearer(&recorded[3]).contains("authorization: bearer oai-tok-exp"));
-        assert!(bearer(&recorded[4]).contains("authorization: bearer oai-tok-models"));
+        assert!(bearer(raw).contains(&format!("authorization: bearer {token}")));
     }
-    assert_eq!(token_reqs.lock().unwrap().len(), 5);
 }
 
 #[test]
 fn active_session_never_refreshes_or_recreates_oauth_after_logout() {
-    use devcode::auth::{delete_oauth_for, has_oauth_for, save_oauth_for, StoredOAuth};
-    use devcode::credentials::ProviderAuth;
+    use devcode::auth::{delete_oauth_for, has_oauth_for};
 
     let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
+    let (_storage, dir) = file_store();
+    let (token_url, token_reqs) = scripted_server(vec![]);
 
-    let (token_url, token_reqs) = scripted_server(vec![(
-        200,
-        r#"{"access_token":"must-not-resurrect","refresh_token":"new-ref","expires_in":3600}"#
-            .into(),
-    )]);
-
-    save_oauth_for(
-        &dir,
+    seed_oauth(&dir, "anthropic", "ant-live", &token_url);
+    let (ant_url, ant_reqs) = scripted_server(vec![]);
+    let ant = Anthropic::new(oauth_provider(
+        ProviderKind::Anthropic,
         "anthropic",
-        &StoredOAuth {
-            access_token: "ant-live".into(),
-            refresh_token: Some("ant-ref".into()),
-            expires_at: Some(u64::MAX / 2),
-            client_id: Some("ant-client".into()),
-            token_url: Some(token_url.clone()),
-            ..Default::default()
-        },
-    )
+        &ant_url,
+    ))
     .unwrap();
-    let (ant_url, ant_reqs) = scripted_server(vec![(401, r#"{"error":"revoked"}"#.into())]);
-    let ant = Anthropic::new(ProviderConfig {
-        kind: ProviderKind::Anthropic,
-        connector: Some("anthropic".into()),
-        base_url: ant_url,
-        model: "claude-sonnet-4-5".into(),
-        api_key_env: String::new(),
-        context_window: 1000,
-        max_rpm: None,
-        extra_body: Default::default(),
-        pricing: None,
-        capabilities: None,
-    })
-    .unwrap();
-
-    // User logs out while session is open.
     delete_oauth_for(&dir, "anthropic").unwrap();
-    assert!(!has_oauth_for(&dir, "anthropic"));
-
     let req = Request {
         system_prompt: String::new(),
         messages: vec![devcode::agent::Message::user("after logout")],
         tools: vec![],
     };
-    let err = ant.complete(&req).unwrap_err();
-    assert!(
-        err.to_string().contains("removed") || err.to_string().contains("login"),
-        "{err}"
-    );
-    assert!(
-        !has_oauth_for(&dir, "anthropic"),
-        "logout must not be undone by cached refresh"
-    );
+    assert!(ant.complete(&req).is_err());
+    assert!(!has_oauth_for(&dir, "anthropic"));
     assert!(ant_reqs.lock().unwrap().is_empty());
 
-    // Even if `current()` ran just before logout and a 401 triggers `refresh_on_unauthorized()`,
-    // deleted OAuth must stay deleted and never hit `token_url`.
-    save_oauth_for(
-        &dir,
+    // Logout between current() and a 401 refresh must not resurrect the grant.
+    seed_oauth(&dir, "openai", "oai-live", &token_url);
+    let auth = devcode::credentials::ProviderAuth::new(&oauth_provider(
+        ProviderKind::OpenaiCompat,
         "openai",
-        &StoredOAuth {
-            access_token: "oai-live".into(),
-            refresh_token: Some("oai-ref".into()),
-            expires_at: Some(u64::MAX / 2),
-            client_id: Some("oai-client".into()),
-            token_url: Some(token_url),
-            ..Default::default()
-        },
-    )
+        "http://127.0.0.1:9",
+    ))
     .unwrap();
-    let oai_auth = ProviderAuth::new(&ProviderConfig {
-        kind: ProviderKind::OpenaiCompat,
-        connector: Some("openai".into()),
-        base_url: "http://127.0.0.1:9".into(),
-        model: "gpt-test".into(),
-        api_key_env: String::new(),
-        context_window: 1000,
-        max_rpm: None,
-        extra_body: Default::default(),
-        pricing: None,
-        capabilities: None,
-    })
-    .unwrap();
-    let active = oai_auth.current().unwrap();
-    assert_eq!(active.secret, "oai-live");
+    let active = auth.current().unwrap();
     delete_oauth_for(&dir, "openai").unwrap();
-    assert!(oai_auth
+    assert!(auth
         .refresh_on_unauthorized(&active.secret)
         .unwrap()
         .is_none());

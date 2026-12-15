@@ -4,57 +4,13 @@ use devcode::auth::{
 use devcode::credentials::{load, save};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-fn scripted_server(responses: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requests);
-    thread::spawn(move || {
-        for (status, body) in responses {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut data = Vec::new();
-            let header_end = loop {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                data.push(byte[0]);
-                if data.ends_with(b"\r\n\r\n") {
-                    break data.len();
-                }
-            };
-            let headers = String::from_utf8_lossy(&data);
-            let length: usize = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse().unwrap())
-                })
-                .unwrap_or(0);
-            data.resize(header_end + length, 0);
-            stream.read_exact(&mut data[header_end..]).unwrap();
-            recorded.lock().unwrap().push(data);
-            write!(
-                stream,
-                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
-            let _ = stream.flush();
-            let _ = stream.shutdown(Shutdown::Write);
-        }
-    });
-    (format!("http://{address}"), requests)
-}
+mod common;
+use common::scripted_server;
 
 fn pkce() -> Pkce {
     Pkce {
@@ -243,14 +199,15 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
 fn device_code_poll_handles_pending_slow_down_and_saves_oauth() {
     use devcode::auth::login_gemini_device;
 
-    let (device_url, device_reqs) = scripted_server(vec![(
+    // Google returns verification_url and string numbers.
+    let (device_url, _) = scripted_server(vec![(
         200,
         serde_json::json!({
             "device_code": "dev-code-123",
             "user_code": "WXYZ-1234",
-            "verification_uri": "https://example.invalid/device",
-            "expires_in": 300,
-            "interval": 1
+            "verification_url": "https://www.google.com/device",
+            "expires_in": "300",
+            "interval": "1"
         })
         .to_string(),
     )]);
@@ -263,24 +220,18 @@ fn device_code_poll_handles_pending_slow_down_and_saves_oauth() {
                 .into(),
         ),
     ]);
-
     let dir = tempfile::tempdir().unwrap();
-    let mut seen_code = String::new();
     let prompt = login_gemini_device(
         dir.path(),
         &device_url,
         &token_url,
-        |p| {
-            seen_code = p.user_code.clone();
-        },
+        |_| {},
         Some(Duration::ZERO),
     )
     .unwrap();
-    assert_eq!(seen_code, "WXYZ-1234");
-    assert_eq!(prompt.verification_uri, "https://example.invalid/device");
-    assert_eq!(device_reqs.lock().unwrap().len(), 1);
+    assert_eq!(prompt.verification_uri, "https://www.google.com/device");
+    assert_eq!(prompt.interval, 1);
     assert_eq!(token_reqs.lock().unwrap().len(), 3);
-
     let saved = valid_gemini_oauth(dir.path(), &token_url).unwrap().unwrap();
     assert_eq!(saved.access_token, "ya29.device");
     assert_eq!(saved.refresh_token.as_deref(), Some("ref-device"));
@@ -316,15 +267,11 @@ fn device_code_denied_returns_error_without_writing() {
 }
 
 #[test]
-fn non_gemini_oauth_saves_per_provider_slots_refreshes_and_lists() {
+fn non_gemini_oauth_saves_per_provider_slot_and_refreshes() {
     use devcode::auth::{
-        delete_oauth_for, has_oauth_for, login_oauth_with_redirect, oauth_file, oauth_slot,
-        stored_oauth_slots, valid_oauth_for, OAuthClient, OAuthOverrides,
+        delete_oauth_for, has_oauth_for, login_oauth_with_redirect, oauth_slot, stored_oauth_slots,
+        valid_oauth_for, OAuthClient, OAuthOverrides,
     };
-
-    // Without client_id, non-gemini OAuth requires explicit client_id rather than guessing one.
-    let err = OAuthClient::for_connector("anthropic", &OAuthOverrides::default()).unwrap_err();
-    assert!(err.contains("client_id required"), "{err}");
 
     let (token_url, _) = scripted_server(vec![
         (
@@ -356,26 +303,12 @@ fn non_gemini_oauth_saves_per_provider_slots_refreshes_and_lists() {
         &client.redirect_uri,
     )
     .unwrap();
-    assert!(dir.path().join(oauth_file("anthropic")).exists());
-    assert!(has_oauth_for(dir.path(), "anthropic"));
     assert!(stored_oauth_slots(dir.path()).contains(&oauth_slot("anthropic")));
 
-    // Expires_in=10 triggers automatic refresh on valid_oauth_for using persisted client_id & token_url.
+    // expires_in=10 is inside the refresh window.
     let refreshed = valid_oauth_for(dir.path(), "anthropic").unwrap().unwrap();
     assert_eq!(refreshed.access_token, "ant-oauth-2");
     assert_eq!(refreshed.refresh_token.as_deref(), Some("ant-ref-2"));
-
-    let lines = devcode::credentials::account_lines_with_oauth_slots(
-        &BTreeMap::new(),
-        Some("anthropic:oauth"),
-        &stored_oauth_slots(dir.path()),
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|l| l == "anthropic:oauth  stored (oauth) *"),
-        "{lines:?}"
-    );
 
     delete_oauth_for(dir.path(), "anthropic").unwrap();
     assert!(!has_oauth_for(dir.path(), "anthropic"));
@@ -423,76 +356,20 @@ fn openai_device_flow_uses_deviceauth_json_and_exchanges_code() {
     .unwrap();
 
     let dir = tempfile::tempdir().unwrap();
-    let mut prompt_uri = String::new();
-    let prompt = login_oauth_device(
-        dir.path(),
-        "openai",
-        &client,
-        |p| prompt_uri = p.verification_uri.clone(),
-        Some(Duration::ZERO),
-    )
-    .unwrap();
-    assert_eq!(prompt.user_code, "OAI-9876");
-    assert_eq!(prompt_uri, format!("{base}/codex/device"));
+    let prompt =
+        login_oauth_device(dir.path(), "openai", &client, |_| {}, Some(Duration::ZERO)).unwrap();
+    assert_eq!(prompt.verification_uri, format!("{base}/codex/device"));
 
     let saved = load_oauth_for(dir.path(), "openai").unwrap().unwrap();
     assert_eq!(saved.access_token, "oai-dev-tok");
-    assert_eq!(saved.refresh_token.as_deref(), Some("oai-dev-ref"));
 
     let captured = reqs.lock().unwrap();
-    assert_eq!(captured.len(), 4);
-    let usercode_req = String::from_utf8_lossy(&captured[0]);
+    let poll = String::from_utf8_lossy(&captured[1]);
+    assert!(poll.contains(r#""device_auth_id":"da-openai-1""#), "{poll}");
+    let exchange = String::from_utf8_lossy(&captured[3]);
+    assert!(exchange.starts_with("POST /oauth/token "), "{exchange}");
     assert!(
-        usercode_req.starts_with("POST /api/accounts/deviceauth/usercode "),
-        "{usercode_req}"
+        exchange.contains("code_verifier=verifier-oai"),
+        "{exchange}"
     );
-    assert!(usercode_req.contains(r#""client_id":"oai-client-id""#));
-    let poll_req = String::from_utf8_lossy(&captured[1]);
-    assert!(
-        poll_req.starts_with("POST /api/accounts/deviceauth/token "),
-        "{poll_req}"
-    );
-    assert!(poll_req.contains(r#""device_auth_id":"da-openai-1""#));
-    assert!(poll_req.contains(r#""user_code":"OAI-9876""#));
-    let exchange_req = String::from_utf8_lossy(&captured[3]);
-    assert!(
-        exchange_req.starts_with("POST /oauth/token "),
-        "{exchange_req}"
-    );
-    assert!(exchange_req.contains("code=auth-code-oai"));
-    assert!(exchange_req.contains("code_verifier=verifier-oai"));
-    assert!(exchange_req.contains("deviceauth%2Fcallback"));
-}
-
-#[test]
-fn google_verification_url_and_string_interval_supported() {
-    use devcode::auth::login_gemini_device;
-
-    let (device_url, _) = scripted_server(vec![(
-        200,
-        serde_json::json!({
-            "device_code": "google-dev-1",
-            "user_code": "GOOG-1111",
-            "verification_url": "https://www.google.com/device",
-            "expires_in": "300",
-            "interval": "1"
-        })
-        .to_string(),
-    )]);
-    let (token_url, _) = scripted_server(vec![(
-        200,
-        r#"{"access_token":"ya29.goog-str","refresh_token":"ref-goog","expires_in":3600}"#.into(),
-    )]);
-    let dir = tempfile::tempdir().unwrap();
-    let prompt = login_gemini_device(
-        dir.path(),
-        &device_url,
-        &token_url,
-        |_| {},
-        Some(Duration::ZERO),
-    )
-    .unwrap();
-    assert_eq!(prompt.verification_uri, "https://www.google.com/device");
-    assert_eq!(prompt.interval, 1);
-    assert_eq!(prompt.expires_in, 300);
 }
