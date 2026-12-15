@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1005-MVP
-REVISION       : 0.2.10
+REVISION       : 0.2.11
 STATUS         : Working plan (implementers: agents; verifier: maintainer).
                  Tasks M0-M13 landed; status lives in TODO.md, not here.
 OWNS           : Per-task deliverables and acceptance (M1-M13), implementer
@@ -281,8 +281,9 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Measure composer height at its rendered width and reserve space for the insertion cursor. Flag potentially masked exit status in collapsed shell summaries.
 - Use `syntect` for fenced source and file-aware diffs. Preserve indentation, wrap styles and diff row backgrounds. Unknown languages remain readable.
 - `/theme` applies a palette to this session. Double and triple clicks copy a word and a displayed line. `--no-alt-screen` selects inline mode.
+- Probe terminal background via OSC 11 (falling back to `COLORFGBG`) at TUI startup to select `light` when appropriate and switch `syntect` to a light palette (`InspiredGitHub`). Emit sanitized OSC 8 hyperlinks for visible transcript links/URLs when no modal covers them, and support `DEVCODE_NOTIFY` (`bell`, `osc9`, `osc777`, `auto`) alerts on completion, failure, shell exit, and approval prompts.
 - Only idle Build accepts `!COMMAND`. Execute with M2.1 and M8 protections, never send command or result to the model. Do not turn a busy shell request into steering input.
-- Evidence in RES-018, `src/tui/view/mod.rs`, `src/tui/app.rs` and `src/lib.rs`.
+- Evidence in RES-018, `src/tui/{osc,syntax,theme,view/mod,app,mod}.rs` and `src/lib.rs`.
 
 ### M10–M11. Live-run fixes and test reporting
 

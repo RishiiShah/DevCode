@@ -7,6 +7,7 @@ mod clipboard;
 mod editor;
 mod fuzzy;
 pub mod markdown;
+mod osc;
 mod syntax;
 pub mod theme;
 pub mod theme_config;
@@ -118,6 +119,9 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
         let _ = disable_raw_mode();
         DevCodeError::Config(err.to_string())
     })?;
+    if let Some(bg) = osc::detect_terminal_background() {
+        app.theme = theme::initial_theme_for(Some(bg)).into();
+    }
     let _ = execute!(
         std::io::stdout(),
         EnableBracketedPaste,
@@ -151,11 +155,14 @@ fn event_loop(
 ) -> std::io::Result<()> {
     let Shared { cancel, steer, .. } = shared;
     let mut pending = None;
-    let bell = std::env::var("DEVCODE_NOTIFY").as_deref() == Ok("bell");
+    let notify_mode = osc::NotifyMode::from_env();
     loop {
         while let Ok(ev) = events.try_recv() {
-            if bell && matches!(ev, Ev::Done(_) | Ev::Shell(_) | Ev::Failed(_)) {
-                let _ = terminal.backend_mut().write_all(b"\x07");
+            if let Some((title, body)) = osc::notification_for_event(&ev) {
+                if let Some(bytes) = osc::format_notification(notify_mode, title, body) {
+                    let _ = terminal.backend_mut().write_all(&bytes);
+                    let _ = terminal.backend_mut().flush();
+                }
             }
             app.on_event(ev);
         }
@@ -169,7 +176,13 @@ fn event_loop(
         }
         app.tick = app.tick.wrapping_add(1);
         app.on_tick();
-        std::io::stdout().sync_update(|_| terminal.draw(|f| view::draw(f, app)).map(|_| ()))??;
+        std::io::stdout().sync_update(|out| {
+            let completed = terminal.draw(|f| view::draw(f, app))?;
+            if app.modal.is_none() && !app.visible_links.is_empty() {
+                osc::write_osc8_links(out, completed.buffer, &app.visible_links)?;
+            }
+            Ok::<(), std::io::Error>(())
+        })??;
         if let Some(text) = app.copied.take() {
             let chars = text.chars().count();
             let notice = if clipboard::copy(&text) {

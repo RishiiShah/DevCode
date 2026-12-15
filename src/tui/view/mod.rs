@@ -99,6 +99,17 @@ fn draw_with_theme(frame: &mut Frame, app: &mut App, theme_name: &str) {
         modals::draw_modal(frame, area, app);
     }
     theme::apply(theme_name, frame.buffer_mut());
+    if app.modal.is_none() {
+        let root = std::env::current_dir().ok();
+        app.visible_links = super::osc::collect_transcript_links(
+            frame.buffer_mut(),
+            app.transcript_area,
+            theme::accent(),
+            root.as_deref(),
+        );
+    } else {
+        app.visible_links.clear();
+    }
 }
 
 pub(super) fn centered_column(area: Rect, max_width: u16) -> Rect {
@@ -1569,5 +1580,46 @@ mod tests {
         assert!(modal_screen.contains("Status line"), "{modal_screen}");
         assert!(modal_screen.contains("[ ] model"), "{modal_screen}");
         assert!(modal_screen.contains("[✓] context"), "{modal_screen}");
+    }
+
+    #[test]
+    fn transcript_collects_visible_osc8_links_and_clears_when_modal_open() {
+        let mut app = App::new(Profile::Ask, "nim · m".into(), None);
+        app.items.push(Item::Assistant(
+            "See [docs](https://example.org/a_b), [src](src/lib.rs), and https://example.org/bare."
+                .into(),
+        ));
+        let buf = render_buffer(&mut app, 120, 24);
+        assert!(
+            app.visible_links
+                .iter()
+                .any(|l| l.url == "https://example.org/a_b"),
+            "{:?}",
+            app.visible_links
+        );
+        assert!(
+            app.visible_links
+                .iter()
+                .any(|l| l.url.starts_with("file://") && l.url.ends_with("/src/lib.rs")),
+            "{:?}",
+            app.visible_links
+        );
+        assert!(
+            app.visible_links
+                .iter()
+                .any(|l| l.url == "https://example.org/bare"),
+            "{:?}",
+            app.visible_links
+        );
+        let mut raw = Vec::new();
+        super::super::osc::write_osc8_links(&mut raw, &buf, &app.visible_links).unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        assert!(text.contains("\x1b]8;id="), "{text:?}");
+        assert!(text.contains(";https://example.org/a_b\x07"), "{text:?}");
+        assert!(text.contains("\x1b]8;;\x07"), "{text:?}");
+
+        app.modal = Some(Modal::Help { scroll: 0 });
+        let _ = render_buffer(&mut app, 120, 24);
+        assert!(app.visible_links.is_empty());
     }
 }

@@ -68,6 +68,7 @@ const BUILTINS: &[&str] = &[
 
 thread_local! {
     static ACTIVE: Cell<ThemePalette> = const { Cell::new(DEFAULT) };
+    static ACTIVE_LIGHT: Cell<bool> = const { Cell::new(false) };
 }
 
 static CUSTOM: OnceLock<RwLock<BTreeMap<String, ThemePalette>>> = OnceLock::new();
@@ -355,16 +356,42 @@ pub fn register_custom_themes(
     Ok(())
 }
 
+fn color_is_light(color: Color) -> Option<bool> {
+    match color {
+        Color::Rgb(r, g, b) => {
+            let weighted = 2126u32 * u32::from(r) + 7152u32 * u32::from(g) + 722u32 * u32::from(b);
+            Some(weighted >= 1_275_000)
+        }
+        _ => None,
+    }
+}
+
+pub fn is_light() -> bool {
+    ACTIVE_LIGHT.with(Cell::get)
+}
+
+pub fn initial_theme_for(bg: Option<super::osc::TerminalBackground>) -> &'static str {
+    match bg {
+        Some(super::osc::TerminalBackground::Light) => "light",
+        Some(super::osc::TerminalBackground::Dark) | None => "default",
+    }
+}
+
 /// Apply a palette for one synchronous draw, restoring the previous palette on panic.
 pub fn with_palette<R>(palette: ThemePalette, draw: impl FnOnce() -> R) -> R {
-    struct Restore(ThemePalette);
+    struct Restore(ThemePalette, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             ACTIVE.with(|active| active.set(self.0));
+            ACTIVE_LIGHT.with(|light| light.set(self.1));
         }
     }
+    let light = color_is_light(palette.canvas)
+        .or_else(|| color_is_light(palette.surface_code))
+        .unwrap_or(false);
     let previous = ACTIVE.with(|active| active.replace(adapt_palette(palette)));
-    let _restore = Restore(previous);
+    let prev_light = ACTIVE_LIGHT.with(|flag| flag.replace(light));
+    let _restore = Restore(previous, prev_light);
     draw()
 }
 
@@ -519,5 +546,21 @@ mod tests {
         ])
         .is_err());
         assert_eq!(theme_names(), before);
+    }
+
+    #[test]
+    fn light_theme_reports_is_light_and_initial_theme_matches_background() {
+        assert!(!with_theme("dark", is_light));
+        assert!(!with_theme("codex", is_light));
+        assert!(with_theme("light", is_light));
+        assert_eq!(
+            initial_theme_for(Some(super::super::osc::TerminalBackground::Light)),
+            "light"
+        );
+        assert_eq!(
+            initial_theme_for(Some(super::super::osc::TerminalBackground::Dark)),
+            "default"
+        );
+        assert_eq!(initial_theme_for(None), "default");
     }
 }

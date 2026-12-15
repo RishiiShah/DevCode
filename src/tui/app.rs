@@ -222,6 +222,8 @@ pub struct App {
     pub copy_requested: bool,
     /// Selected text for the event loop to put on the clipboard.
     pub copied: Option<String>,
+    /// Visible OSC 8 hyperlinks collected during the most recent draw.
+    pub(super) visible_links: Vec<super::osc::Hyperlink>,
     /// Short footer notice and when it was set.
     pub flash: Option<(String, Instant)>,
     /// Messages typed while a run was working; sent together when it ends.
@@ -377,6 +379,7 @@ impl App {
             transcript_top: 0,
             copy_requested: false,
             copied: None,
+            visible_links: Vec::new(),
             flash: None,
             queued: Vec::new(),
             tool_since: None,

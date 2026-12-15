@@ -17,10 +17,16 @@ impl Syntax {
     pub fn new(token: &str) -> Self {
         Self((|| {
             let syntax = SYNTAXES.find_syntax_by_token(token.split_whitespace().next()?)?;
-            Some(HighlightLines::new(
-                syntax,
-                THEMES.themes.get("base16-ocean.dark")?,
-            ))
+            let theme_name = if theme::is_light() {
+                "InspiredGitHub"
+            } else {
+                "base16-ocean.dark"
+            };
+            let syntax_theme = THEMES
+                .themes
+                .get(theme_name)
+                .or_else(|| THEMES.themes.get("base16-ocean.dark"))?;
+            Some(HighlightLines::new(syntax, syntax_theme))
         })())
     }
 
@@ -68,5 +74,22 @@ mod tests {
             syntax.line("fn main() {}", base),
             vec![Span::styled("fn main() {}", base)]
         );
+    }
+
+    #[test]
+    fn light_theme_uses_light_syntect_palette() {
+        let dark = theme::with_theme("dark", || {
+            Syntax::new("rust").line("fn main() {}", Style::new())
+        });
+        let light = theme::with_theme("light", || {
+            Syntax::new("rust").line("fn main() {}", Style::new())
+        });
+        assert_ne!(dark, light);
+        // Light theme syntax colors should remain dark enough to read on light code_surface.
+        let keyword = light.iter().find(|s| s.content == "fn").unwrap();
+        let Some(Color::Rgb(r, g, b)) = keyword.style.fg else {
+            panic!("expected rgb foreground for light syntax token");
+        };
+        assert!((u16::from(r) + u16::from(g) + u16::from(b)) / 3 < 180);
     }
 }

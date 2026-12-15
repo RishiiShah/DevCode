@@ -51,6 +51,8 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - Deferred work is defined in ATSE-1006-FUTURE; this section is current-scope only.
 
+2026-12-14 · DC-015 (U14/U18): landed OSC 11 terminal background detection with `COLORFGBG` fallback and light `syntect` palette (`InspiredGitHub`), sanitized OSC 8 hyperlinks in visible transcript rows, and `DEVCODE_NOTIFY` (`bell | osc9 | osc777 | auto`) completion/approval alerts (`src/tui/{osc,syntax,theme,view/mod,app,mod}.rs`). Unit/view tests, fmt, Clippy and full suite pass; physical terminal appearance unchecked (U13).
+
 2026-12-12 · U14/P10a: `/theme` now uses full semantic Codex, Claude, OpenCode, light/dark and legacy palettes; versioned custom themes load from `<config-dir>/themes/` with bounded strict JSON validation (`src/tui/theme.rs`, `src/tui/theme_config.rs`, `docs/themes.md`). Anthropic `complete()` now requests SSE with HTTP 400 JSON fallback (`src/agent/anthropic.rs`, `tests/m20_anthropic.rs`, `tests/m24_anthropic_stream.rs`). Full `cargo test --no-fail-fast`, TUI tests, Clippy and fmt pass; live provider unchecked.
 
 2026-12-12 · TUI bug hunt: fixed history navigation after editor replacement, short-terminal suggestion clipping, exact-width prompt row, wide-glyph selection, near-white palette mapping, and stale syntax state after oversized lines (`src/tui/{app,theme,syntax}.rs`, `src/tui/view/{composer,selection,transcript}.rs`). TUI tests (199), full `cargo test --no-fail-fast`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and offline full-screen PTY `/help` smoke pass. Live provider and physical terminal appearance remain unchecked (U13).
@@ -152,9 +154,9 @@ Landed baseline:
   - *Landed*: tool-name/argument-byte preparation progress (ARCH §7.6).
   - *Missing*: live keyed full-screen run and peer-bar evidence.
 - [ ] **U13** Interactive full-screen TUI dogfood with a live provider (not only `App` unit tests and `--plain`). Gap from RES-013.
-- [ ] **U14** Syntax highlighting and themes (bar: Codex, OpenCode, Mistral Vibe).
+- [x] **U14** Syntax highlighting and themes (bar: Codex, OpenCode, Mistral Vibe).
   - *Landed*: full semantic Codex, Claude, OpenCode, light/dark and legacy palettes; custom JSON themes in `<config-dir>/themes/` (`src/tui/theme.rs`, `src/tui/theme_config.rs`, `docs/themes.md`); asterisk emphasis, inline links and wrapped task lists.
-  - *Landed*: MVP §M9.2 syntax highlighting and `/theme`. Remaining background auto-detection via OSC 11.
+  - *Landed*: MVP §M9.2 syntax highlighting, `/theme`, OSC 11 + `COLORFGBG` background auto-detection, and light `syntect` palette (`InspiredGitHub`). Physical terminal appearance unchecked (U13).
 - [ ] **U15** Composer `@` mentions, `!` shell mode, and editor ergonomics (bar: Codex, OpenCode, Pi, Gemini CLI).
   - *Landed*: `@` fuzzy file-mention popup, `Ctrl-R` prompt history, multiline paste; Ctrl-G `VISUAL`/`EDITOR` draft launch locally checked (ARCH §7.8, RES-018).
   - *Landed*: guarded `!COMMAND` and compact text paste previews (MVP §M9.2). Clipboard images and optional Vim mode remain open.
@@ -167,8 +169,8 @@ Landed baseline:
   - *Landed*: reject then type the correction, delivered mid-run (`SteerInbox`); standalone `/diff` viewer; per-file scoped edit approval (DC-017 part).
   - *Landed*: historical Ctrl-T cycling (`tui::app::tests::ctrl_t_cycles_through_historical_tool_cards`).
   - *Evidence*: MVP §M8.1, RES-018 peer comparison and explicit limits.
-- [ ] **U18** Terminal protocols and polish (bar: Codex, Pi, Mistral Vibe, OpenCode).
-  - *Landed*: synchronized output, scrollbar, word and line selection, Kitty key disambiguation, opt-in BEL and `--no-alt-screen`. Remaining OSC 8 links and OSC 9/777 alerts.
+- [x] **U18** Terminal protocols and polish (bar: Codex, Pi, Mistral Vibe, OpenCode).
+  - *Landed*: synchronized output, scrollbar, word and line selection, Kitty key disambiguation, `--no-alt-screen`, sanitized OSC 8 clickable links (`src/tui/osc.rs`, `src/tui/view/mod.rs`), and `DEVCODE_NOTIFY` (`bell | osc9 | osc777 | auto`) alerts. Physical terminal rendering/alerts unchecked (U13).
 
 P6/P7 (scripted dogfood and the harder Gemini build) are **evidence**, not peer-done boxes.
 
@@ -306,7 +308,7 @@ Baseline @ `85e28b2` + working tree, before DC-010 (Apple M4 10c/16GB, macOS 27.
 
 - **ID: DC-013** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012 | Scope: `src/agent/`, config, CLI/TUI diagnostics | Implementation/Acceptance: ARCH §7.5; MVP §M4.1. Evidence: `tests/m40_network_resilience.rs` (9/9), `agent::sse::retry_after_regression` (4/4), fmt/Clippy/full tests (557 pass, 2 ignored live)/release build passed 2026-12-11; Linux container full suite green; RES-016. Not Checked: paid providers, Windows, peer parity, performance; blocked socket reads retain transport timeout.
 - **ID: DC-014** | Priority: P2 | Status: Verified (local) | Dependencies: DC-012, DC-013 | Scope/Acceptance: ARCH §7.6; MVP §M4.2. Evidence: `tests/m41_plain_stream.rs` (4/4), adapter/loop streaming tests, fmt/Clippy/full suite (557 pass, 2 ignored live)/release build passed 2026-12-11; Linux container full suite green; RES-017. Not Checked: paid providers, full-screen peer dogfood, Windows, before/after performance.
-- **ID: DC-015** | Priority: P3 | Status: In Progress | Dependencies: DC-014 | Scope: `src/tui/` | Problem: Extends U14/U15/U18. | Landed: visual redesign (workspace home, speaker hierarchy, composer, centered cards, gutters), `@` file mentions, Ctrl-R prompt history, paste handling, adaptive colors (`src/tui/theme.rs`). | Editor portion: ARCH §7.8; MVP §M9.1; editor/Ctrl-G tests and full gates green; RES-018. | MVP §M9.2, RES-018. Remaining terminal and composer gaps in §2.3.
+- **ID: DC-015** | Priority: P3 | Status: In Progress | Dependencies: DC-014 | Scope: `src/tui/` | Problem: Extends U14/U15/U18. | Landed: visual redesign (workspace home, speaker hierarchy, composer, centered cards, gutters), `@` file mentions, Ctrl-R prompt history, paste handling, adaptive colors (`src/tui/theme.rs`), OSC 11 background detection + light syntax, OSC 8 links, OSC 9/777 alerts (`src/tui/osc.rs`). | Editor portion: ARCH §7.8; MVP §M9.1; editor/Ctrl-G tests and full gates green; RES-018. | MVP §M9.2, RES-018. Remaining U15 items (clipboard images, optional Vim mode) in §2.3.
 - **ID: DC-016** | Priority: P3 | Status: Verified (local) | Dependencies: DC-002 | Scope: `src/conversation.rs`, `src/tui/` | Problem/Implementation: U16b/U16 tool `ok`+diffs on resume, atomic writes, `/export`, `/fork`, corrupt-session preservation. | Evidence: `tests/m42_sessions.rs` (13/13), `tests/m46_session_commands.rs` (1/1); plain `--resume` and TUI worker actions wired. | Installed TUI replay checked (§2.1). Windows unchecked.
 - **ID: DC-017** | Priority: P3 | Status: Verified (local) | Dependencies: DC-005 | Scope: `src/approval/`, `src/tui/` | Problem: Extends U3/U4/U17 (historical tool-card nav, `/diff`, scoped allow rules). | Landed: `/diff` viewer, per-file scoped edit approval that never authorizes destructive commands (`tests/m45_scoped_approval.rs` 3/3). | MVP §M8.1 adds exact managed-process rules. Peer source comparison in RES-018, historical Ctrl-T cycling already exists (`tui::app::tests::ctrl_t_cycles_through_historical_tool_cards`).
 - **ID: DC-018** | Priority: P3 | Status: Verified (local) | Dependencies: DC-005, DC-014 | Scope/Acceptance: ARCH §7.7; MVP §M4.3. | Implementation: opt-in JSONL progress/final, typed gate/policy outcomes, fail-closed approvals, shared budgets/cancellation/resume. | Evidence: `tests/m51_headless.rs` 16/16 including delayed request and timeout regressions, blocking accepted sockets also in `tests/m40_network_resilience.rs`. full gates §3.0; RES-018. | Not Checked: Windows patch checks, live clients, JSONL-specific stalled SIGINT; reconstructed initial red chronology in RES-018.
