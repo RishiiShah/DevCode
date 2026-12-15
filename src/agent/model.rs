@@ -282,10 +282,6 @@ impl UsageTotals {
         self.output_tokens + self.estimated_output_tokens
     }
 
-    pub fn effective_total_tokens(&self) -> u64 {
-        self.effective_input_tokens() + self.effective_output_tokens()
-    }
-
     pub fn format_cost(&self) -> String {
         if self.requests == 0 {
             return "none (no requests)".into();

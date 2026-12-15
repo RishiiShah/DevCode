@@ -49,10 +49,6 @@ pub fn gc_dry_run(root: &Path) -> Result<GcReport, ManifestError> {
     gc_dir_dry_run(&crate::state::dir(root), now_secs(), RETENTION_SECS)
 }
 
-pub fn gc_at(root: &Path, now: u64, retention_secs: u64) -> Result<GcReport, ManifestError> {
-    gc_dir(&crate::state::dir(root), now, retention_secs)
-}
-
 /// Operates on an explicit state directory so the retention rules are testable without
 /// touching the developer's real state.
 pub fn gc_dir(state_dir: &Path, now: u64, retention_secs: u64) -> Result<GcReport, ManifestError> {

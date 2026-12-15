@@ -980,12 +980,6 @@ impl ProviderAuth {
     }
 }
 
-pub fn resolve_provider_auth(
-    config: &crate::config::ProviderConfig,
-) -> Result<ResolvedAuth, String> {
-    resolve_provider_auth_with_source(config).map(|(resolved, _)| resolved)
-}
-
 fn resolve_provider_auth_with_source(
     config: &crate::config::ProviderConfig,
 ) -> Result<(ResolvedAuth, Option<OAuthSource>), String> {

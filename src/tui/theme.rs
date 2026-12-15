@@ -73,25 +73,6 @@ thread_local! {
 
 static CUSTOM: OnceLock<RwLock<BTreeMap<String, ThemePalette>>> = OnceLock::new();
 
-pub const SURFACE_CANVAS: Color = DEFAULT.canvas;
-pub const SURFACE_USER: Color = DEFAULT.surface_user;
-pub const SURFACE_CODE: Color = DEFAULT.surface_code;
-pub const SURFACE_MODAL: Color = DEFAULT.surface_modal;
-pub const BORDER_SUBTLE: Color = DEFAULT.border;
-pub const BORDER_ACCENT: Color = DEFAULT.border_accent;
-pub const BORDER_WARN: Color = DEFAULT.border_warn;
-pub const FG_BRIGHT: Color = DEFAULT.bright;
-pub const FG_MUTED: Color = DEFAULT.muted;
-pub const FG_DIM: Color = DEFAULT.dim;
-pub const ACCENT: Color = DEFAULT.accent;
-pub const SUCCESS: Color = DEFAULT.success;
-pub const WARNING: Color = DEFAULT.warning;
-pub const ERROR: Color = DEFAULT.error;
-pub const DIFF_ADD_BG: Color = DEFAULT.diff_add_bg;
-pub const DIFF_ADD_FG: Color = DEFAULT.diff_add_fg;
-pub const DIFF_DEL_BG: Color = DEFAULT.diff_del_bg;
-pub const DIFF_DEL_FG: Color = DEFAULT.diff_del_fg;
-
 #[cfg_attr(test, allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ColorLevel {
@@ -405,10 +386,6 @@ fn active() -> ThemePalette {
 
 pub fn canvas() -> Color {
     active().canvas
-}
-
-pub fn surface_canvas() -> Color {
-    canvas()
 }
 
 pub fn surface_user() -> Color {

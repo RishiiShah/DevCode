@@ -469,12 +469,12 @@ mod tests {
         let mut app = App::new(Profile::Build, "nim · model-x".into(), None);
         app.items.push(Item::User("hello".into()));
         let buf = render_buffer(&mut app, 90, 24);
-        assert_eq!(buf[(1, 0)].bg, theme::surface_canvas());
+        assert_eq!(buf[(1, 0)].bg, theme::canvas());
         let user_y = (0..20)
             .find(|&y| buf[(1, y)].bg == theme::surface_user())
             .expect("user prompt has shaded surface");
         assert!(user_y > 0);
-        assert_eq!(buf[(10, 21)].bg, theme::surface_canvas());
+        assert_eq!(buf[(10, 21)].bg, theme::canvas());
     }
 
     #[test]
@@ -1548,10 +1548,10 @@ mod tests {
         let user_y = (0..20)
             .find(|&y| buf[(4, y)].bg == theme::surface_user())
             .expect("user prompt shaded");
-        assert_eq!(buf[(1, user_y)].bg, theme::surface_canvas());
+        assert_eq!(buf[(1, user_y)].bg, theme::canvas());
         assert_eq!(buf[(2, user_y)].bg, theme::surface_user());
         assert_eq!(buf[(157, user_y)].bg, theme::surface_user());
-        assert_eq!(buf[(158, user_y)].bg, theme::surface_canvas());
+        assert_eq!(buf[(158, user_y)].bg, theme::canvas());
 
         app.statusline.retain(|s| s != "model");
         let hidden_model = render(&mut app, 160, 24);

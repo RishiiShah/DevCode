@@ -466,10 +466,6 @@ impl ProviderConfig {
             self.model = p.default_model.into();
         }
     }
-
-    pub fn apply_nim_preset(&mut self) {
-        self.apply_named_preset("nim");
-    }
 }
 
 fn deserialize_extra_body<'de, D: serde::Deserializer<'de>>(

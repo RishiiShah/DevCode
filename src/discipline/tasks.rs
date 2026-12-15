@@ -146,10 +146,6 @@ impl TaskList {
             .collect()
     }
 
-    pub fn has_unfinished_required(&self) -> bool {
-        !self.unfinished_required().is_empty()
-    }
-
     pub fn required_verifications(&self) -> Vec<(&TaskItem, &str)> {
         self.items
             .iter()

@@ -2207,7 +2207,7 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
                     Err(compat_err) => {
                         let has_oauth = credentials::config_dir()
                             .ok()
-                            .is_some_and(|dir| auth::has_oauth_gemini(&dir));
+                            .is_some_and(|dir| auth::has_oauth_for(&dir, "gemini"));
                         if has_oauth {
                             Box::new(
                                 agent::code_assist::CodeAssist::new(provider.clone())

@@ -14,7 +14,6 @@ pub const AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_DEVICE_AUTH_URL: &str = "https://oauth2.googleapis.com/device/code";
 pub const OAUTH_FILE: &str = "oauth-gemini.json";
-pub const OAUTH_KEYRING_ACCOUNT: &str = "oauth-gemini";
 pub const OAUTH_SLOT: &str = "gemini:oauth";
 
 const SCOPES: &[&str] = &[
@@ -328,26 +327,6 @@ pub fn authorize_url_with_redirect(pkce: &Pkce, redirect_uri: &str) -> String {
     authorize_url_for(&client, pkce, redirect_uri)
 }
 
-pub fn exchange_code(token_url: &str, code: &str, pkce: &Pkce) -> Result<GoogleTokens, String> {
-    exchange_code_with_redirect(token_url, code, pkce, REDIRECT_URI)
-}
-
-pub fn exchange_code_with_redirect(
-    token_url: &str,
-    code: &str,
-    pkce: &Pkce,
-    redirect_uri: &str,
-) -> Result<GoogleTokens, String> {
-    exchange_code_for_client(
-        token_url,
-        CLIENT_ID,
-        Some(CLIENT_SECRET),
-        code,
-        pkce,
-        redirect_uri,
-    )
-}
-
 pub fn exchange_code_for_client(
     token_url: &str,
     client_id: &str,
@@ -370,10 +349,6 @@ pub fn exchange_code_for_client(
         .set("Accept", "application/json")
         .send_form(&form);
     parse_token_response(response)
-}
-
-pub fn refresh_access_token(token_url: &str, refresh_token: &str) -> Result<GoogleTokens, String> {
-    refresh_access_token_for_client(token_url, CLIENT_ID, Some(CLIENT_SECRET), refresh_token)
 }
 
 pub fn refresh_access_token_for_client(
@@ -527,14 +502,6 @@ pub fn load_oauth(dir: &Path) -> io::Result<Option<StoredOAuth>> {
     load_oauth_for(dir, "gemini")
 }
 
-pub fn delete_oauth_gemini(dir: &Path) -> io::Result<()> {
-    delete_oauth_for(dir, "gemini")
-}
-
-pub fn has_oauth_gemini(dir: &Path) -> bool {
-    has_oauth_for(dir, "gemini")
-}
-
 pub fn save_oauth(dir: &Path, stored: &StoredOAuth) -> io::Result<()> {
     save_oauth_for(dir, "gemini", stored)
 }
@@ -643,7 +610,8 @@ pub fn force_refresh_gemini_oauth(
     let refresh = stored.refresh_token.as_deref().ok_or_else(|| {
         "Gemini OAuth token expired; run `devcode auth login gemini --oauth`".to_string()
     })?;
-    let tokens = refresh_access_token(token_url, refresh)?;
+    let tokens =
+        refresh_access_token_for_client(token_url, CLIENT_ID, Some(CLIENT_SECRET), refresh)?;
     let updated = StoredOAuth {
         access_token: tokens.access_token,
         refresh_token: tokens

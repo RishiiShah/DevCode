@@ -111,16 +111,7 @@ pub fn archive_path(root: &Path, id: &str) -> PathBuf {
 }
 
 pub fn save_archive(root: &Path, id: &str, messages: &[Message]) -> std::io::Result<PathBuf> {
-    save_archive_with_metadata(root, id, messages, &[])
-}
-
-pub fn save_archive_with_metadata(
-    root: &Path,
-    id: &str,
-    messages: &[Message],
-    tool_results: &[SavedToolResult],
-) -> std::io::Result<PathBuf> {
-    save_archive_with_turns(root, id, messages, tool_results, &[])
+    save_archive_with_turns(root, id, messages, &[], &[])
 }
 
 pub fn save_archive_with_turns(
@@ -236,17 +227,7 @@ pub fn title_for(prompt: &str) -> String {
 
 /// Writes the conversation (temp file, then rename, so a crash never leaves half a file).
 pub fn save(root: &Path, id: &str, title: &str, messages: &[Message]) -> std::io::Result<()> {
-    save_with_tasks(root, id, title, messages, &TaskList::default())
-}
-
-pub fn save_with_tasks(
-    root: &Path,
-    id: &str,
-    title: &str,
-    messages: &[Message],
-    tasks: &TaskList,
-) -> std::io::Result<()> {
-    save_with_metadata(root, id, title, messages, tasks, &[])
+    save_with_metadata(root, id, title, messages, &TaskList::default(), &[])
 }
 
 pub fn save_with_metadata(
@@ -392,44 +373,6 @@ fn atomic_write(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> 
         let _ = std::fs::remove_file(tmp);
     }
     result
-}
-
-pub fn save_fork(
-    root: &Path,
-    id: &str,
-    title: &str,
-    messages: &[Message],
-    tasks: &TaskList,
-    tool_results: &[SavedToolResult],
-) -> std::io::Result<()> {
-    save_fork_with_lineage(root, id, title, messages, tasks, tool_results, None, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn save_fork_with_lineage(
-    root: &Path,
-    id: &str,
-    title: &str,
-    messages: &[Message],
-    tasks: &TaskList,
-    tool_results: &[SavedToolResult],
-    parent_id: Option<&str>,
-    branched_at_turn: Option<usize>,
-) -> std::io::Result<()> {
-    save_record(
-        root,
-        &SaveRecord {
-            id,
-            title,
-            messages,
-            tasks,
-            tool_results,
-            parent_id,
-            branched_at_turn,
-            turn_boundaries: &[],
-        },
-        true,
-    )
 }
 
 fn atomic_create(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {

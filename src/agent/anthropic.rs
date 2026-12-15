@@ -480,15 +480,6 @@ impl Anthropic {
         })
     }
 
-    fn apply_headers(
-        &self,
-        call: ureq::Request,
-        auth: &crate::credentials::ResolvedAuth,
-        beta: Option<&str>,
-    ) -> ureq::Request {
-        apply_anthropic_headers(call, &auth.secret, auth.bearer_oauth, beta)
-    }
-
     fn effective_beta(&self, with_thinking: bool) -> Option<String> {
         let mut parts: Vec<String> = self.beta_header(with_thinking).into_iter().collect();
         if self.auth.is_oauth() {
@@ -1052,7 +1043,12 @@ impl Model for Anthropic {
         let mut resolved = self.auth.current().map_err(ModelError::Other)?;
         let mut refreshed_401 = false;
         let value: Value = loop {
-            let call = self.apply_headers(self.client.get(&url), &resolved, beta.as_deref());
+            let call = apply_anthropic_headers(
+                self.client.get(&url),
+                &resolved.secret,
+                resolved.bearer_oauth,
+                beta.as_deref(),
+            );
             match call.call() {
                 Ok(response) => {
                     break response
@@ -1175,9 +1171,10 @@ mod tests {
             model.effective_beta(true).as_deref(),
             Some("interleaved-thinking-2025-05-14,oauth-2025-04-20")
         );
-        let req = model.apply_headers(
+        let req = apply_anthropic_headers(
             model.client.post("http://127.0.0.1:9/v1/messages"),
-            &resolved,
+            &resolved.secret,
+            resolved.bearer_oauth,
             model.effective_beta(false).as_deref(),
         );
         assert_eq!(req.header("authorization"), Some("Bearer oauth-tok-abc"));

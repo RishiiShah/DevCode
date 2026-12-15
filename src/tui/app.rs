@@ -2726,7 +2726,7 @@ impl App {
                     .push(Item::Info("wait for the current run to finish".into()));
                 return Vec::new();
             }
-            return vec![Action::Send(self.start_run(line))];
+            return vec![Action::Send(self.start_run_with_images(line, Vec::new()))];
         }
         if let Some(rest) = line.strip_prefix('/') {
             let trimmed = rest.trim();
@@ -2753,10 +2753,6 @@ impl App {
             return vec![Action::Steer(line)];
         }
         vec![Action::Send(self.start_run_with_images(line, images))]
-    }
-
-    fn start_run(&mut self, line: String) -> Cmd {
-        self.start_run_with_images(line, Vec::new())
     }
 
     fn start_run_with_images(
@@ -2789,7 +2785,7 @@ impl App {
             return None;
         }
         let line = std::mem::take(&mut self.queued).join("\n\n");
-        Some(self.start_run(line))
+        Some(self.start_run_with_images(line, Vec::new()))
     }
 
     fn slash(&mut self, rest: &str) -> Vec<Action> {
