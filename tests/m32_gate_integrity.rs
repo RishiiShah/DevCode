@@ -35,7 +35,6 @@ fn skip_markers_and_weakened_assertions_are_rejected() {
     let cfg = cfg_with_cmd("cargo test");
     let log = fresh_log("cargo test", &["src/lib.rs", "tests/test_a.rs"]);
 
-    // 1. Added #[ignore]
     let diff_ignore = vec![
         (PathBuf::from("src/lib.rs"), "a".into(), "b".into()),
         (
@@ -47,7 +46,6 @@ fn skip_markers_and_weakened_assertions_are_rejected() {
     let err = evaluate_gate(dir.path(), &cfg, &log, &diff_ignore, false, None, "s1").unwrap_err();
     assert!(matches!(err, GateError::SuspiciousTestChange(_)), "{err:?}");
 
-    // 2. Added @pytest.mark.skip
     let log_py = fresh_log("pytest", &["app.py", "tests/test_app.py"]);
     let diff_py_skip = vec![
         (PathBuf::from("app.py"), "x=1".into(), "x=2".into()),
@@ -69,7 +67,6 @@ fn skip_markers_and_weakened_assertions_are_rejected() {
     .unwrap_err();
     assert!(matches!(err, GateError::SuspiciousTestChange(_)), "{err:?}");
 
-    // 3. Replaced real assertion with trivial assert!(true)
     let diff_trivial = vec![
         (PathBuf::from("src/lib.rs"), "a".into(), "b".into()),
         (
@@ -81,7 +78,6 @@ fn skip_markers_and_weakened_assertions_are_rejected() {
     let err = evaluate_gate(dir.path(), &cfg, &log, &diff_trivial, false, None, "s3").unwrap_err();
     assert!(matches!(err, GateError::SuspiciousTestChange(_)), "{err:?}");
 
-    // 4. Reduced assertion count
     let diff_reduced = vec![
         (PathBuf::from("src/lib.rs"), "a".into(), "b".into()),
         (
@@ -93,7 +89,6 @@ fn skip_markers_and_weakened_assertions_are_rejected() {
     let err = evaluate_gate(dir.path(), &cfg, &log, &diff_reduced, false, None, "s4").unwrap_err();
     assert!(matches!(err, GateError::SuspiciousTestChange(_)), "{err:?}");
 
-    // 5. Genuine added assertion passes
     let diff_strengthened = vec![
         (PathBuf::from("src/lib.rs"), "a".into(), "b".into()),
         (
@@ -217,13 +212,10 @@ fn session_preserves_trusted_verification_across_reload_after_agent_config_edit(
         Box::new(model),
         tools,
     );
-    // Turn 1 hits EmptyScript after gate rejects policy tampering on `.devcode.json`.
     let err = session.prompt("try to weaken config").unwrap_err();
     assert!(err.to_string().contains("scripted model"), "{err}");
-    // Reloading `.devcode.json` while agent edit is uncommitted must preserve trusted `"false"`.
     let cli = Cli::try_parse_from(["devcode"]).unwrap();
     session.reload(&cli).unwrap();
-    // Gate evaluates against the trusted pre-step verification config, not the weakened one.
     let err = devcode::gate::evaluate_gate(
         root,
         &devcode::config::Config {

@@ -1,7 +1,4 @@
-//! Saved conversations, so a later `devcode --continue`, `devcode --resume` or `/resume` can pick
-//! one up again. Codex keeps rollouts in `~/.codex/sessions`, Claude Code keeps transcripts per
-//! project, and opencode keeps sessions in its data dir; DevCode keeps one JSON file per
-//! conversation in the project's state dir (`crate::state`).
+//! Saved conversations, one JSON file each in the project state dir (`crate::state`).
 
 use crate::agent::{Message, Role};
 use crate::discipline::TaskList;
@@ -9,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Persisted genuine user turn boundary and pre-turn snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedTurn {
     pub msg_index: usize,
@@ -19,7 +15,6 @@ pub struct SavedTurn {
     pub tasks: Option<TaskList>,
 }
 
-/// Complete record payload written to `<state>/conversations/<id>.json`.
 pub struct SaveRecord<'a> {
     pub id: &'a str,
     pub title: &'a str,
@@ -31,7 +26,6 @@ pub struct SaveRecord<'a> {
     pub turn_boundaries: &'a [SavedTurn],
 }
 
-/// Complete record loaded from `<state>/conversations/<id>.json`.
 #[derive(Debug, Clone)]
 pub struct LoadedRecord {
     pub id: String,
@@ -73,15 +67,12 @@ pub struct SavedToolResult {
     pub diff: Option<String>,
 }
 
-/// One saved conversation, newest first in `list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
     pub id: String,
     pub updated: u64,
     pub title: String,
-    /// User prompts in the conversation.
     pub turns: usize,
-    /// Unfinished required tasks in the saved conversation.
     pub unfinished_tasks: usize,
     pub parent_id: Option<String>,
     pub branched_at_turn: Option<usize>,
@@ -115,17 +106,14 @@ pub fn restore_raw(
     Ok(())
 }
 
-/// Archive path storing the full uncompacted conversation history outside `list()`.
 pub fn archive_path(root: &Path, id: &str) -> PathBuf {
     dir(root).join("archive").join(format!("{id}.json"))
 }
 
-/// Atomically saves the full uncompacted message history for recovery after compaction.
 pub fn save_archive(root: &Path, id: &str, messages: &[Message]) -> std::io::Result<PathBuf> {
     save_archive_with_metadata(root, id, messages, &[])
 }
 
-/// Saves full history together with its presentation-only tool outcomes.
 pub fn save_archive_with_metadata(
     root: &Path,
     id: &str,
@@ -135,7 +123,6 @@ pub fn save_archive_with_metadata(
     save_archive_with_turns(root, id, messages, tool_results, &[])
 }
 
-/// Saves full history, tool outcomes, and genuine user turn snapshots atomically.
 pub fn save_archive_with_turns(
     root: &Path,
     id: &str,
@@ -192,12 +179,10 @@ fn read_saved(path: &Path) -> std::io::Result<Saved> {
     Ok(saved)
 }
 
-/// Loads the full uncompacted message history if an archive exists.
 pub fn load_archive(root: &Path, id: &str) -> std::io::Result<Vec<Message>> {
     load_archive_with_metadata(root, id).map(|(messages, _)| messages)
 }
 
-/// Loads full history and optional presentation-only tool outcomes.
 pub fn load_archive_with_metadata(
     root: &Path,
     id: &str,
@@ -206,7 +191,6 @@ pub fn load_archive_with_metadata(
     Ok((messages, tool_results))
 }
 
-/// Loads full history, tool outcomes, and genuine user turn snapshots from the archive.
 pub fn load_archive_with_turns(
     root: &Path,
     id: &str,
@@ -237,7 +221,6 @@ pub fn new_id() -> String {
     format!("{nanos:x}")
 }
 
-/// The first line of the first prompt, as the picker shows it.
 pub fn title_for(prompt: &str) -> String {
     let line = prompt
         .lines()
@@ -256,7 +239,6 @@ pub fn save(root: &Path, id: &str, title: &str, messages: &[Message]) -> std::io
     save_with_tasks(root, id, title, messages, &TaskList::default())
 }
 
-/// Writes the conversation together with its structured task list.
 pub fn save_with_tasks(
     root: &Path,
     id: &str,
@@ -267,7 +249,6 @@ pub fn save_with_tasks(
     save_with_metadata(root, id, title, messages, tasks, &[])
 }
 
-/// Saves messages, tasks, and presentation-only tool outcomes atomically.
 pub fn save_with_metadata(
     root: &Path,
     id: &str,
@@ -279,7 +260,6 @@ pub fn save_with_metadata(
     save_with_lineage(root, id, title, messages, tasks, tool_results, None, None)
 }
 
-/// Saves messages, tasks, presentation outcomes, and optional fork lineage atomically.
 #[allow(clippy::too_many_arguments)]
 pub fn save_with_lineage(
     root: &Path,
@@ -332,13 +312,11 @@ pub fn save_record(root: &Path, rec: &SaveRecord<'_>, create_only: bool) -> std:
     }
 }
 
-/// The conversation's id, title and messages.
 pub fn load(root: &Path, id: &str) -> std::io::Result<(String, String, Vec<Message>)> {
     let (id, title, messages, _) = load_with_tasks(root, id)?;
     Ok((id, title, messages))
 }
 
-/// Loads the conversation's id, title, messages, and persisted tasks.
 pub fn load_with_tasks(
     root: &Path,
     id: &str,
@@ -351,12 +329,10 @@ pub type ConversationWithMetadata = (String, String, Vec<Message>, TaskList, Vec
 
 pub type ConversationWithLineage = (ConversationWithMetadata, Option<String>, Option<usize>);
 
-/// Loads the conversation and optional presentation-only tool outcomes.
 pub fn load_with_metadata(root: &Path, id: &str) -> std::io::Result<ConversationWithMetadata> {
     load_with_lineage(root, id).map(|(meta, _, _)| meta)
 }
 
-/// Loads conversation metadata plus parent/branch lineage.
 pub fn load_with_lineage(root: &Path, id: &str) -> std::io::Result<ConversationWithLineage> {
     let rec = load_record(root, id)?;
     Ok((
@@ -366,7 +342,6 @@ pub fn load_with_lineage(root: &Path, id: &str) -> std::io::Result<ConversationW
     ))
 }
 
-/// Loads the complete conversation record including genuine turn boundaries and task snapshots.
 pub fn load_record(root: &Path, id: &str) -> std::io::Result<LoadedRecord> {
     validate_id(id)?;
     let saved = read_saved(&dir(root).join(format!("{id}.json"))).map_err(|e| {
@@ -419,7 +394,6 @@ fn atomic_write(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> 
     result
 }
 
-/// Atomically creates a new record and refuses collisions.
 pub fn save_fork(
     root: &Path,
     id: &str,
@@ -431,7 +405,6 @@ pub fn save_fork(
     save_fork_with_lineage(root, id, title, messages, tasks, tool_results, None, None)
 }
 
-/// Atomically creates a new forked record with optional parent/branch turn lineage.
 #[allow(clippy::too_many_arguments)]
 pub fn save_fork_with_lineage(
     root: &Path,
@@ -622,7 +595,6 @@ pub fn tree_rows(summaries: &[Summary], active_id: &str) -> Vec<(String, String)
     walk.out
 }
 
-/// "3m ago", "2h ago", "5d ago" for the picker.
 pub fn age(updated: u64) -> String {
     let secs = now().saturating_sub(updated);
     match secs {

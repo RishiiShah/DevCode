@@ -136,7 +136,6 @@ fn defines_symbol(trimmed: &str, symbol_hint: &str) -> bool {
     if let Some(rest) = trimmed.strip_prefix("impl") {
         let rest = rest.trim_start();
         if !symbol_hint.is_empty() {
-            // Match `impl Foo` or `impl<T> Trait for Foo`
             let header = rest.split('{').next().unwrap_or(rest);
             return has_word_boundary(header, symbol_hint);
         }

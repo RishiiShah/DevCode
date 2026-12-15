@@ -1,4 +1,3 @@
-//! Codex / Claude Code style transcript aligned to column rails (`col+2` icons, `col+4` text).
 use super::super::app::{App, Item};
 use super::super::theme;
 use super::layout_input;
@@ -327,7 +326,6 @@ fn exact_width_user_prompt_does_not_render_cursor_reservation_row() {
     );
 }
 
-/// Hanging indent for wrapped bullet/quote lines inside `markdown::render` output.
 fn markdown_hanging_indent(line: &Line<'_>) -> usize {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     let lead_spaces = text.chars().take_while(|c| *c == ' ').count();
@@ -342,8 +340,7 @@ fn markdown_hanging_indent(line: &Line<'_>) -> usize {
     }
 }
 
-/// Word-wraps styled spans cleanly within `max_width`, returning `(row_spans, token_wrapped)`
-/// where `token_wrapped` is true only when a single non-whitespace token was split across rows.
+/// Returns `(row_spans, token_wrapped)`; token_wrapped is true only when one token was split.
 fn wrap_styled_spans(
     spans: &[Span<'static>],
     max_width: usize,
@@ -352,7 +349,6 @@ fn wrap_styled_spans(
     let max_width = max_width.max(1);
     let cont_hang = hang.min(max_width.saturating_sub(1));
 
-    // Tokenize into styled segments separating whitespace vs non-whitespace runs.
     let mut tokens: Vec<(String, Style, bool)> = Vec::new();
     for sp in spans {
         let mut cur = String::new();
@@ -398,7 +394,6 @@ fn wrap_styled_spans(
         if is_ws {
             prev_ws = true;
             if row_w == 0 && rows.len() > 1 {
-                // Drop leading whitespace after an automatic wrap.
                 continue;
             }
             if row_w + tok_w <= max_width {
@@ -425,10 +420,8 @@ fn wrap_styled_spans(
             continue;
         }
 
-        // Start a new line for the word if we already have content on the current row.
         let min_start = if rows.len() == 1 { 0 } else { cont_hang };
         if row_w > min_start {
-            // Trim trailing spaces on the finished line cleanly.
             if let Some(last) = rows.last_mut().and_then(|r| r.0.last_mut()) {
                 let trimmed = last.content.trim_end_matches(' ').to_string();
                 last.content = trimmed.into();
@@ -444,7 +437,6 @@ fn wrap_styled_spans(
             }
         }
 
-        // If the single token still exceeds the line width, split by char width safely.
         if row_w + tok_w <= max_width {
             push_span(&mut rows.last_mut().unwrap().0, tok, style);
             row_w += tok_w;
@@ -861,8 +853,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
     let total = paragraph.line_count(area.width);
     let max_scroll = total.saturating_sub(area.height as usize);
-    // Scroll deltas apply to the previous viewport. Keep its first row fixed
-    // while content arrives or the composer grows. Zero follows the latest row.
+    // Scroll stays on the same first row while content arrives; zero follows the latest row.
     if app.scroll > 0 && app.transcript_area.width == area.width {
         let first = app.scroll_limit.saturating_sub(app.scroll);
         app.scroll = max_scroll.saturating_sub(first);

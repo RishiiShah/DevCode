@@ -1,13 +1,7 @@
 //! Model metadata: context window, output ceiling, and chat capability.
-//!
-//! Shape follows T3 Code's bundled `model-manifest.json` plus cached remote copy
-//! (`apps/server/src/provider/ModelManifest.ts`): explicit configuration wins, provider
-//! catalog data ranks next, a small built-in table covers models whose published limits are
-//! stable, and an unknown model falls back to a conservative 128k window rather than a
-//! guess that would trigger compaction on every step (DEVCODE-RES-015).
-//!
-//! The provider cache is a local file with `version`, `updated_at`, and a provider key;
-//! a different provider or an age past the TTL invalidates it.
+//! Priority: explicit config, then provider catalog, then a small built-in table.
+//! Unknown models use a conservative 128k window, not a guess (DEVCODE-RES-015).
+//! The provider cache is invalid after a provider switch or past its TTL.
 
 use crate::config::ProviderConfig;
 use serde::{Deserialize, Serialize};
@@ -15,20 +9,17 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Conservative window when neither configuration nor metadata names one.
-/// T3 Code uses the same fallback (docs/user/portable-handoffs.md).
 pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
 
 /// Preset default written by releases before P11. It is treated as "unknown, ask the
 /// catalog" when the model is known, so an upgrade does not pin every model to 32k.
 pub const LEGACY_PRESET_WINDOW: u64 = 32_000;
 
-/// Output reserve when the catalog has no maximum.
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 16_384;
 
 pub const CATALOG_VERSION: u32 = 1;
 pub const CATALOG_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// Where a resolved context window came from. Shown by `/status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowSource {
     Config,
@@ -52,15 +43,11 @@ impl WindowSource {
 pub struct ModelPricing {
     /// Verified USD microdollars per 1,000,000 uncached input tokens.
     pub input_micros_per_million: u64,
-    /// Verified USD microdollars per 1,000,000 cached input tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_micros_per_million: Option<u64>,
-    /// Verified USD microdollars per 1,000,000 cache-write tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_micros_per_million: Option<u64>,
-    /// Verified USD microdollars per 1,000,000 output tokens.
     pub output_micros_per_million: u64,
-    /// Verified pricing source label (`"config"`, `"catalog"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
@@ -210,7 +197,6 @@ pub struct ResolvedModel {
     pub capabilities: ModelCapabilities,
 }
 
-/// Local provider catalog cache.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogCache {
@@ -245,7 +231,6 @@ pub fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Loads the cache when it matches `provider` and has not expired at `now`.
 pub fn load_at(dir: &Path, provider: &ProviderConfig, now: u64) -> Option<CatalogCache> {
     let data = std::fs::read(cache_path(dir)).ok()?;
     let cache: CatalogCache = serde_json::from_slice(&data).ok()?;
@@ -260,7 +245,7 @@ pub fn load(dir: &Path, provider: &ProviderConfig) -> Option<CatalogCache> {
     load_at(dir, provider, now_secs())
 }
 
-/// Loads any cached catalog matching `provider` even past TTL (used during provider outages).
+/// Like the above, but ignores TTL: used during provider outages.
 pub fn load_stale_fallback(dir: &Path, provider: &ProviderConfig) -> Option<CatalogCache> {
     let data = std::fs::read(cache_path(dir)).ok()?;
     let cache: CatalogCache = serde_json::from_slice(&data).ok()?;
@@ -307,8 +292,7 @@ pub fn save_at(
     result
 }
 
-/// Resolves the window and capabilities for the provider's current model, loading cached
-/// `/models` metadata from the active config directory when available.
+/// Also loads cached `/models` metadata from the active config directory.
 pub fn resolve_cached(provider: &ProviderConfig) -> ResolvedModel {
     let cached = crate::credentials::config_dir()
         .ok()
@@ -316,7 +300,6 @@ pub fn resolve_cached(provider: &ProviderConfig) -> ResolvedModel {
     resolve(provider, cached.as_ref())
 }
 
-/// Resolves the window and output ceiling for the provider's current model.
 pub fn resolve(provider: &ProviderConfig, cached: Option<&CatalogCache>) -> ResolvedModel {
     let ids = model_candidates(&provider.model);
     let cached_entry = cached.and_then(|cache| {
@@ -326,8 +309,7 @@ pub fn resolve(provider: &ProviderConfig, cached: Option<&CatalogCache>) -> Reso
     let builtin_entry = ids.iter().find_map(|id| builtin_entry(id));
 
     let configured = provider.context_window;
-    // An explicit non-zero value wins. The legacy preset default (32000) is overridden when
-    // model metadata is known, but kept for unknown models (ARCH §7.1.1).
+    // An explicit non-zero value wins. The 32000 preset is overridden when metadata is known (ARCH §7.1.1).
     let explicit = configured != 0 && configured != LEGACY_PRESET_WINDOW;
     let (context_window, window_source) = if explicit {
         (configured, WindowSource::Config)

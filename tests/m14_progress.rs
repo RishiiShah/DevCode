@@ -61,7 +61,6 @@ fn no_test_command_finishes_unverified_and_progress_is_reported() {
         &Config::default(),
     )
     .unwrap();
-    // The gate cannot be satisfied without a test command; it must not loop to the step limit.
     assert_eq!(result.exit_reason, ExitReason::Completed);
     assert_eq!(result.steps, 2);
     let summary = result.verification.unwrap();
@@ -78,7 +77,6 @@ fn no_test_command_finishes_unverified_and_progress_is_reported() {
     assert!(events.iter().any(
         |e| matches!(e, ProgressEvent::ToolResult { name, ok: true, .. } if name == "write_file")
     ));
-    // The user sees the diff of the write; the model sees only "Updated a".
     assert!(events.iter().any(|e| matches!(
         e,
         ProgressEvent::ToolResult { diff: Some(d), preview, .. } if d.contains("+x") && preview == "Updated a"

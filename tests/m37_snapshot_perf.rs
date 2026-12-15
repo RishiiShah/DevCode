@@ -24,13 +24,11 @@ fn initial_and_incremental_1200_file_snapshots_meet_nfr9_targets() {
         fs::write(sub.join(format!("file_{i:04}.rs")), body).unwrap();
     }
 
-    // Cold/initial snapshot (no prior snapshot, empty blobs dir).
     let t0 = Instant::now();
     let snap1 = snapshot_guard_set(root, None).expect("initial snapshot");
     let cold_elapsed = t0.elapsed();
     assert_eq!(snap1.files.len(), 1200);
 
-    // Warm/incremental snapshot (unchanged repo).
     let t1 = Instant::now();
     let snap2 = snapshot_guard_set(root, Some(&snap1)).expect("incremental snapshot");
     let warm_elapsed = t1.elapsed();
@@ -97,7 +95,6 @@ fn incremental_snapshot_detects_same_size_same_mtime_edit_and_missing_blob() {
         assert_eq!(read_blob(root, &hash2).unwrap(), b"omega_002\n");
     }
 
-    // Touch-only (mtime changes, bytes identical) must NOT cause reconcile false positive.
     let before_touch = snapshot_guard_set(root, None).unwrap();
     let touch_target = root.join("touch_me.txt");
     fs::write(&touch_target, "same bytes\n").unwrap();
@@ -112,7 +109,6 @@ fn incremental_snapshot_detects_same_size_same_mtime_edit_and_missing_blob() {
         rec_touch
     );
 
-    // Missing blob on disk invalidates cache and re-stores blob cleanly.
     let touch_hash = snap_b
         .files
         .get(Path::new("touch_me.txt"))

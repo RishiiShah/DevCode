@@ -131,7 +131,6 @@ pub(crate) fn run_command(
     out_cap: usize,
     cancel: Option<&crate::agent::CancelToken>,
 ) -> Result<RunResult, GuardError> {
-    // Create a pipe for merged stdout and stderr
     let (read_fd, write_fd, write_fd_err) = {
         let mut fds = [0i32; 2];
         // SAFETY: `fds` is a stack-allocated array of two c_int values, valid for writes by libc::pipe.
@@ -142,7 +141,6 @@ pub(crate) fn run_command(
         let read_fd = fds[0];
         let write_fd = fds[1];
 
-        // Duplicate write_fd for stderr so both write to the same kernel pipe
         // SAFETY: `write_fd` is a valid open file descriptor created by libc::pipe above.
         let write_fd_err = unsafe { libc::dup(write_fd) };
         if write_fd_err < 0 {
@@ -169,7 +167,6 @@ pub(crate) fn run_command(
         return Err(GuardError::Io(std::io::Error::last_os_error()));
     }
 
-    // Spawn child with write_fd and write_fd_err attached to stdout/stderr.
     // The Command object is scoped and dropped immediately after spawn,
     // which closes the parent's write ends so reader thread receives EOF when child dies.
     let mut child = {
@@ -188,7 +185,6 @@ pub(crate) fn run_command(
     let stop_reader = Arc::new(AtomicBool::new(false));
     let reader_stop = Arc::clone(&stop_reader);
 
-    // Reader thread reading merged stdout/stderr until EOF
     let reader_handle = thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
@@ -238,7 +234,6 @@ pub(crate) fn run_command(
                 libc::killpg(pid, libc::SIGTERM);
             }
 
-            // Grace period: wait up to 50ms for process group to exit cleanly
             let grace_deadline = Instant::now() + Duration::from_millis(50);
             let mut exited_status = child_status;
             while Instant::now() < grace_deadline {
@@ -262,7 +257,6 @@ pub(crate) fn run_command(
                 child.wait().map_err(GuardError::Io)?
             };
 
-            // Ensure all processes in the group are dead
             let group_deadline = Instant::now() + Duration::from_millis(150);
             while Instant::now() < group_deadline {
                 // SAFETY: `pid` is the positive PGID being queried for existence.

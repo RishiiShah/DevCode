@@ -8,7 +8,6 @@ use std::fs;
 fn resolve_config_empty_project_uses_nim_preset() {
     let root = tempfile::tempdir().unwrap();
     let config_dir = tempfile::tempdir().unwrap();
-    // No settings file.
     let cli = Cli::try_parse_from(["devcode"]).unwrap();
     let cfg =
         resolve_config_at(root.path(), &cli, config_dir.path()).expect("resolve should succeed");

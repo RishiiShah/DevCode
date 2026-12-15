@@ -757,13 +757,11 @@ pub fn parse_slot(name: &str) -> Option<(&str, &str)> {
     Some((base, alias))
 }
 
-/// True when `name` uses the reserved `:oauth` suffix (`<connector>:oauth` or `:oauth`).
 pub fn is_oauth_slot(name: &str) -> bool {
     name.rsplit_once(':')
         .is_some_and(|(_, alias)| alias.eq_ignore_ascii_case("oauth"))
 }
 
-/// Rejects API-key slot names using the reserved `:oauth` suffix.
 pub fn ensure_api_key_slot_allowed(name: &str) -> Result<(), String> {
     if is_oauth_slot(name) {
         let base = name.rsplit_once(':').map(|(b, _)| b).unwrap_or("");
@@ -777,7 +775,6 @@ pub fn ensure_api_key_slot_allowed(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Base connector for a stored key. `nim:work` is `nim`; a plain name is unchanged.
 pub fn connector_of(name: &str) -> &str {
     parse_slot(name).map(|(base, _)| base).unwrap_or(name)
 }
@@ -801,7 +798,6 @@ fn read_active_slot(dir: &Path) -> io::Result<Option<String>> {
         .map_err(|err| io::Error::other(err.to_string()))
 }
 
-/// Credential name selected for `connector` (`nim:work` or the plain connector).
 pub fn selected_slot_name(dir: &Path, connector: &str) -> io::Result<String> {
     let active = read_active_slot(dir)?;
     Ok(selected_key(active.as_deref(), connector).to_owned())
@@ -821,7 +817,6 @@ pub fn switched_key(connector: &str) -> Option<String> {
     stored_key(&dir, connector).ok().flatten()
 }
 
-/// Resolved credential for `OpenAiCompat` / `Anthropic` adapters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedAuth {
     pub secret: String,
@@ -841,14 +836,12 @@ struct ProviderAuthState {
     oauth_logged_out: bool,
 }
 
-/// Thread-safe provider credential holder with expiry and HTTP 401 OAuth refresh.
 pub struct ProviderAuth {
     bearer_oauth: bool,
     state: std::sync::Mutex<ProviderAuthState>,
 }
 
 impl ProviderAuth {
-    /// Resolves initial provider credentials and captures any backing OAuth source for refresh.
     pub fn new(config: &crate::config::ProviderConfig) -> Result<Self, String> {
         let (resolved, oauth) = resolve_provider_auth_with_source(config)?;
         Ok(Self {
@@ -896,7 +889,6 @@ impl ProviderAuth {
         guard.oauth_logged_out = true;
     }
 
-    /// Returns a non-expired credential, refreshing OAuth grants on expiry/near-expiry.
     /// Deleted/logged-out OAuth credentials are never recreated from cached state.
     pub fn current(&self) -> Result<ResolvedAuth, String> {
         let mut guard = self.state.lock().map_err(|e| e.to_string())?;
@@ -988,7 +980,6 @@ impl ProviderAuth {
     }
 }
 
-/// Resolves an API key or `<connector>:oauth` token for `config` (P10e + multi-provider OAuth).
 pub fn resolve_provider_auth(
     config: &crate::config::ProviderConfig,
 ) -> Result<ResolvedAuth, String> {
@@ -1105,7 +1096,6 @@ fn resolve_provider_auth_with_source(
     ))
 }
 
-/// Stored API key for `connector`.
 /// When `active_slot` is `connector` or `connector:alias`, that exact entry is used
 /// and a missing entry does not fall back to the plain key. Otherwise the plain key.
 pub fn stored_key(dir: &Path, connector: &str) -> io::Result<Option<String>> {
@@ -1576,7 +1566,6 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let kr = MapKeyring::default();
-        // Legacy single blob still loads before migration.
         kr.set_account(KEYRING_ACCOUNT, r#"{"nim":"legacy-secret"}"#)
             .unwrap();
         assert_eq!(
@@ -1609,7 +1598,6 @@ mod tests {
             multi
         );
 
-        // Removing a slot deletes its per-account keyring entry.
         multi.remove("nim:work");
         save_accounts_from(dir.path(), &multi, StoreMode::Auto, &kr).unwrap();
         assert!(!kr.data.lock().unwrap().contains_key("slot:nim:work"));
@@ -1658,7 +1646,6 @@ mod tests {
         initial.insert("openai".into(), "openai-secret".into());
         save_accounts_from(dir.path(), &initial, StoreMode::Auto, &kr).unwrap();
 
-        // Mark `slot:openai` unavailable before performing credential updates.
         kr.unavailable.lock().unwrap().insert("slot:openai".into());
 
         // Single-slot upsert leaves `openai` in the index and never deletes `slot:openai`.
@@ -1668,7 +1655,6 @@ mod tests {
                 .unwrap();
         assert_eq!(index, vec!["anthropic", "nim", "openai"]);
 
-        // Single-slot removal removes only `nim` and preserves `openai`.
         assert!(remove_key_in(dir.path(), "nim", StoreMode::Auto, &kr).unwrap());
         let index: Vec<String> =
             serde_json::from_str(kr.data.lock().unwrap().get(KEYRING_INDEX_ACCOUNT).unwrap())
@@ -1748,7 +1734,6 @@ mod tests {
         );
         assert!(!kr.data.lock().unwrap().contains_key("slot:xai"));
 
-        // Once unlocked, all stored keyring entries load intact.
         kr.unavailable.lock().unwrap().clear();
         let recovered = load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap();
         assert_eq!(

@@ -1,12 +1,6 @@
 //! Server-sent events and chunk-safe secret redaction for model streams.
-//!
-//! `Model::redact_sensitive` replaces the provider API key in a finished string.
-//! That replace is not safe on arbitrary chunks, because the key can be split
-//! across them. [`RedactTail`] is that same replacement done incrementally:
-//! a finished key is rewritten before it is emitted, and concatenating every
-//! emit equals one full `replace`. The crate has no other sensitive-text pattern, so this does not try
-//! to apply a second redactor. `run_loop` still redacts the raw `Response.text`
-//! after the stream ends; that pass is what stored messages use.
+//! `RedactTail` applies `Model::redact_sensitive` incrementally, so a key split across chunks is still redacted.
+//! `run_loop` redacts the full `Response.text` after the stream ends; stored messages use that pass.
 
 use super::model::{cancel_channel, CancelToken, GateSender, ModelError};
 use std::io::Read;
@@ -444,7 +438,6 @@ impl SseParser {
     }
 }
 
-/// Take one complete line, stripping a trailing `\r`. `None` when no `\n` yet.
 fn next_line(buf: &mut Vec<u8>) -> Result<Option<String>, ModelError> {
     let Some(nl) = buf.iter().position(|b| *b == b'\n') else {
         return Ok(None);

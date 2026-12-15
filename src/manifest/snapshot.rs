@@ -95,10 +95,8 @@ fn can_reuse_fingerprint(
         .is_some_and(|h| existing_blobs.contains(h))
 }
 
-/// Snapshots the guard set (all non-ignored workspace files excluding .devcode/).
-/// Checks budgets (5,000 files, 50 MB blob storage). Uses previous snapshot + metadata
-/// (`size`, `mtime_ns`, `ctime_ns`, `inode`, `mode`, existing blobs) for incremental hashing
-/// and bounded parallel hashing/blob storage for new or changed paths.
+/// Snapshots non-ignored workspace files, excluding .devcode/, within 5,000-file and 50 MB budgets.
+/// Reuses previous snapshot metadata to skip hashing unchanged paths.
 pub fn snapshot_guard_set(
     root: &Path,
     previous: Option<&GuardSetSnapshot>,
@@ -153,7 +151,6 @@ pub fn snapshot_guard_set(
             continue;
         }
 
-        // Exclude .git directory
         let is_git_dir = rel_path
             .components()
             .any(|c| c.as_os_str().to_string_lossy() == ".git");
@@ -390,7 +387,6 @@ fn content_equal(a: &FileFingerprint, b: &FileFingerprint) -> bool {
         && a.symlink_target == b.symlink_target
 }
 
-/// Reconciles differences between pre-command and post-command snapshots.
 pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> ReconcileResult {
     let mut created = Vec::new();
     let mut modified = Vec::new();

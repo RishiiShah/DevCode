@@ -1,4 +1,3 @@
-//! Mouse drag selection highlight and off-screen wrapped copy extraction.
 use super::super::app::App;
 use ratatui::{
     layout::Rect,

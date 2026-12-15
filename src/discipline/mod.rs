@@ -23,10 +23,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Applies a file edit with full discipline controls:
-/// 1. Scope contract check: out-of-scope edits prompt with "outside declared scope" even with auto-approve.
-/// 2. Dependency check: additions to dependency manifests require approval and justification logged to ToolLog.
-/// 3. Unified diff and step-manifest rollback capture.
+/// Applies an edit. Scope check runs first, then dependency check, then diff and rollback capture.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
     root: &Path,
@@ -99,7 +96,6 @@ pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    // Check for dependency addition
     let mut justification = None;
     if has_dependency_addition(rel_path, &old_content, new_content) {
         let just_opt = prompt_dependency_addition(

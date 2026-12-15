@@ -120,7 +120,6 @@ fn gemini_smoke() {
         println!("trying model: {model}");
         config.model = model;
         let client = OpenAiCompat::new(config.clone()).unwrap();
-        // Retries on 503; complete_once does not.
         match client.complete(&request) {
             Ok(response) => {
                 println!("tool_calls: {}", !response.tool_calls.is_empty());

@@ -125,7 +125,6 @@ impl ToolLog {
         false
     }
 
-    /// Evaluates the freshness status of a given test command against the log.
     pub fn check_status_for_command(&self, test_cmd: &str) -> CheckStatus {
         let last_edit_order = self
             .entries
@@ -134,7 +133,6 @@ impl ToolLog {
             .map(|e| e.order)
             .max();
 
-        // Find the latest execution of the test command
         let latest_cmd_run = self
             .entries
             .iter()

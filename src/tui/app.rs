@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
-    /// Startup card: name, version, model, folder (as Claude Code and Codex open).
     Welcome,
     /// A slash command the user ran; its output (Info lines) nests under it.
     Command(String),
@@ -32,22 +31,18 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Modal {
-    /// Edit approval: yes / always / no, with the diff text.
     Approve {
         text: String,
         scroll: u16,
     },
-    /// Yes / no question (destructive command, out-of-scope edit).
     Confirm {
         text: String,
         scroll: u16,
     },
-    /// Free-text answer (dependency justification).
     Text {
         text: String,
         input: String,
     },
-    /// Masked API key entry.
     Secret {
         name: Option<String>,
         input: String,
@@ -55,12 +50,10 @@ pub enum Modal {
     ConfirmRollback {
         step: Option<usize>,
     },
-    /// Scrollable workspace diff from `/diff`.
     Diff {
         text: String,
         scroll: u16,
     },
-    /// Filterable list: models (fetched from the provider), providers, reasoning effort.
     Picker {
         kind: PickKind,
         items: Vec<String>,
@@ -93,19 +86,12 @@ pub enum PickKind {
     Effort,
     Theme,
     Command,
-    /// Saved conversations (`/resume`).
     Conversation,
-    /// Conversation branching lineage tree (`/tree`).
     Tree,
-    /// Prompt rewind points (`/rewind` or double-`Esc`).
     Rewind,
-    /// Rewind action selector (conversation / files / branch).
     RewindMode,
-    /// Saved user prompts (`Ctrl-R`).
     PromptHistory,
-    /// Fuzzy workspace file mention (`@`).
     FileMention,
-    /// Interactive status line toggles (`/statusline`).
     Statusline,
 }
 
@@ -120,7 +106,6 @@ impl Modal {
         }
     }
 
-    /// Items matching the filter via fuzzy subsequence rank. Empty for non-pickers.
     pub fn visible(&self) -> Vec<&str> {
         match self {
             Modal::Picker { items, filter, .. } => super::fuzzy::filter_ranked(items, filter),
@@ -129,26 +114,18 @@ impl Modal {
     }
 }
 
-/// What the event loop must do after the app handled an input.
 pub enum Action {
-    /// Launch `$VISUAL` / `$EDITOR` to edit the current prompt draft.
     EditDraft,
-    /// Read an image from the system clipboard and attach it to the draft.
     PasteImage,
     Send(Cmd),
-    /// Answer line for the blocked approval prompt.
     Answer(String),
-    /// Write `.devcode.json` for this provider, then reload.
     Init(String),
     /// Hand a message typed during a run to the loop's next step.
     Steer(String),
     /// Take back a steering message that the loop has not read yet.
     Unsteer(String),
-    /// List managed background processes (works during a run).
     Processes,
-    /// Stop a managed background process by id (works during a run).
     StopProcess(String),
-    /// Cancel an in-flight model stream / agent run.
     Cancel,
     Quit,
 }
@@ -195,86 +172,60 @@ pub struct App {
     history_pos: Option<usize>,
     pending_prompt: String,
     quit_armed: bool,
-    /// Items holding the current model call's answer and reasoning. Streamed text replaces
-    /// these in place; tracking them by index keeps a late reasoning tail (held back for key
-    /// redaction) from starting a second copy after the answer has begun.
+    /// Indices of this call's answer and reasoning items; streamed text replaces them in place.
     step_text: Option<usize>,
     step_reasoning: Option<usize>,
     pub tick: usize,
     /// Index in `items` of an `Item::Tool` row shown expanded; `None` = all tool cards collapsed.
     pub expanded_tool: Option<usize>,
-    /// Last model catalog from the provider (`/models` prefetch after connect/switch).
     pub models: Vec<String>,
     /// Show model reasoning in the transcript (`/thinking`). Hidden by default, as in Codex.
     pub show_thinking: bool,
-    /// When the current call's reasoning began; drives the footer's "thinking" label.
     pub thinking_since: Option<Instant>,
-    /// Transcript area from the last draw, for mapping mouse positions to cells.
     pub transcript_area: Rect,
-    /// Mouse text selection as (anchor, head), each (screen column, transcript row). Rows count
-    /// wrapped transcript lines from the top, so the selection survives scrolling.
+    /// Mouse selection as (anchor, head) of (screen column, wrapped transcript row).
     pub selection: Option<((u16, usize), (u16, usize))>,
     /// A left-button drag is in progress; at the top or bottom edge it scrolls (-1 / 1).
     pub dragging: bool,
     last_click: Option<(Instant, (u16, usize))>,
     pub(super) clicks: u8,
-    /// Configured context window and the size of the latest request, for the status line.
     pub context_window: Option<u64>,
-    /// Where `context_window` came from (`config`, `provider catalog`, ...).
     pub context_source: Option<&'static str>,
     pub context_used: u64,
     pub context_estimated: bool,
-    /// Git branch of the working folder, read at start and after each run.
     pub branch: Option<String>,
-    /// Items shown on the status line, in order (`/statusline`).
     pub statusline: Vec<String>,
-    /// Quick visibility toggle for status line details (`Ctrl-B`).
     pub show_statusline_details: bool,
-    /// Optional Vim modal keybindings for the composer (`/vim`).
     pub vim_mode: bool,
     /// When `vim_mode` is enabled: `true` = Insert, `false` = Normal.
     pub vim_insert: bool,
     vim_pending: Option<char>,
-    /// Saved conversations as (picker label, id) while the `/resume` picker is open.
     pub conversations: Vec<(String, String)>,
-    /// Conversation tree rows as (display label, id) while `/tree` is open.
     pub tree_items: Vec<(String, String)>,
-    /// Prompt rewind points in the active conversation while `/rewind` is open.
     pub rewind_points: Vec<crate::RewindPoint>,
     /// Selected 1-based turn awaiting `PickKind::RewindMode` confirmation.
     pending_rewind_turn: Option<usize>,
-    /// Timestamp of the last idle `Esc` on an empty prompt for double-`Esc` rewind.
     esc_armed: Option<Instant>,
-    /// Recent saved conversations that could not be loaded.
     pub conversation_diagnostics: Vec<String>,
     pub drag_edge: i8,
     /// First transcript row on screen, set by each draw.
     pub transcript_top: usize,
     /// Set on mouse release; the next draw reads the selected cells into `copied`.
     pub copy_requested: bool,
-    /// Selected text for the event loop to put on the clipboard.
     pub copied: Option<String>,
-    /// Visible OSC 8 hyperlinks collected during the most recent draw.
     pub(super) visible_links: Vec<super::osc::Hyperlink>,
     /// Per-visible-row flag indicating a mid-token soft wrap from the preceding row.
     pub(super) transcript_token_wraps: Vec<bool>,
-    /// Short footer notice and when it was set.
     pub flash: Option<(String, Instant)>,
-    /// Messages typed while a run was working; sent together when it ends.
     pub queued: Vec<String>,
-    /// Tool call in progress and when it started; drives the footer timer.
     pub tool_since: Option<(String, Instant)>,
-    /// Managed background processes still running.
     pub bg_processes: usize,
-    /// Highlighted option in the approval panel.
     pub approval_choice: usize,
-    /// Highlighted slash command suggestion while typing `/…`.
     pub suggest: usize,
     /// Last prompt submitted to the worker, restored on preflight/unsupported rejection.
     last_submitted: Option<(String, Vec<crate::agent::ImageAttachment>, usize)>,
 }
 
-/// One option in the approval panel: label shown, line sent to the approval code, transcript note.
 pub struct ApprovalChoice {
     pub label: &'static str,
     pub key: &'static str,
@@ -451,8 +402,6 @@ impl App {
     pub fn is_working(&self) -> bool {
         matches!(self.status, Status::Working { .. })
     }
-
-    // ---------- worker events ----------
 
     pub fn on_event(&mut self, ev: Ev) {
         match ev {
@@ -646,7 +595,6 @@ impl App {
                 self.context_source = source;
                 self.context_used = 0;
                 self.context_estimated = false;
-                // Drop the previous provider's catalog; prefetch fills models next.
                 self.models.clear();
                 self.items.push(Item::Info(format!("now using {label}")));
                 self.provider = label;
@@ -785,7 +733,6 @@ impl App {
         vec![Action::Send(Cmd::ListConversations)]
     }
 
-    /// Rebuilds the transcript from a saved conversation, as Codex and Claude Code replay it.
     fn on_resumed(
         &mut self,
         messages: &[crate::agent::Message],
@@ -865,7 +812,6 @@ impl App {
         match result {
             Ok(list) => {
                 // Hide embeddings, rerankers and guard models even if a provider lists them;
-                // a typed id still works through `/model ID`.
                 let list: Vec<String> = list
                     .into_iter()
                     .filter(|id| crate::model_catalog::is_chat_model(id))
@@ -915,9 +861,7 @@ impl App {
         }
     }
 
-    /// Merges streamed text into the current call's answer (`reasoning == false`) or reasoning
-    /// item: cumulative text replaces it, a delta appends. A user message or tool card after that
-    /// item starts a new one, so text never jumps above later activity.
+    /// Cumulative text replaces the current step item; a delta appends.
     fn merge_step_text(&mut self, text: String, reasoning: bool) {
         if text.is_empty() {
             return;
@@ -960,8 +904,7 @@ impl App {
         }
     }
 
-    /// Mouse input: the wheel scrolls; a left-button drag inside the transcript selects text,
-    /// and releasing the button asks the next draw to copy it.
+    /// Wheel scrolls; a left-drag inside the transcript selects text, copied on release.
     pub fn on_mouse(&mut self, event: MouseEvent) {
         if matches!(
             event.kind,
@@ -1000,7 +943,6 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
                 self.last_click = None;
                 self.clicks = 0;
-                // Past the top or bottom edge the transcript scrolls under the pointer.
                 self.drag_edge = if row <= area.y {
                     -1
                 } else if row >= area.bottom() - 1 {
@@ -1027,7 +969,6 @@ impl App {
         }
     }
 
-    /// Share of the context window still free after the latest request, as Gemini CLI shows it.
     pub fn context_left(&self) -> Option<u64> {
         let window = self.context_window.filter(|w| *w > 0)?;
         (self.context_used > 0).then(|| 100 - (self.context_used.min(window) * 100 / window))
@@ -1234,8 +1175,7 @@ impl App {
                 ..
             } => {
                 self.tool_since = None;
-                // Pair results with the oldest matching unpaired tool call in the active batch
-                // (so parallel tool batches stay paired and approval notes stay attached).
+                // Pairs each result with the oldest unpaired tool call in the active batch.
                 let zone_start = self
                     .items
                     .iter()
@@ -1312,8 +1252,7 @@ impl App {
                 )));
             }
             ProgressEvent::Usage { input, output } => {
-                // Totals are cumulative per run; active context is the latest request's input
-                // plus its answer, not the sum of every step.
+                // Run totals are cumulative; active context is the latest request only.
                 let step_in = input.saturating_sub(self.run_in);
                 let step_out = output.saturating_sub(self.run_out);
                 if step_in > 0 || step_out > 0 {
@@ -1361,7 +1300,6 @@ impl App {
         }
         self.run_in = 0;
         self.run_out = 0;
-        // Verification details matter only when something changed.
         let changed = result
             .summary
             .as_ref()
@@ -1436,8 +1374,6 @@ impl App {
         }
     }
 
-    // ---------- keyboard ----------
-
     pub(super) fn can_expand_paste(&self) -> bool {
         self.pastes
             .last()
@@ -1473,8 +1409,7 @@ impl App {
             }
             Some(_) => {}
             None => {
-                // One insertion keeps large pastes linear. Tabs stay tabs (Makefiles, Go); the
-                // input box draws them as four columns.
+                // One insertion keeps large pastes linear; tabs stay tabs.
                 let text: String = clean
                     .chars()
                     .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
@@ -1530,8 +1465,7 @@ impl App {
         actions
     }
 
-    /// Slash commands matching what is typed, as Claude Code and Codex list them under the
-    /// input: prefix matches first, then names that contain the text.
+    /// Prefix matches first, then names containing the text.
     pub fn suggestions(&self) -> Vec<(&'static str, &'static str)> {
         let typed = self.input.as_str();
         if self.modal.is_some() || !typed.starts_with('/') || typed.contains(char::is_whitespace) {
@@ -1673,7 +1607,6 @@ impl App {
                 self.pending_images.pop();
             }
             KeyCode::Esc if self.input.is_empty() && !self.queued.is_empty() => {
-                // Pull the last queued message back for editing.
                 if let Some(last) = self.queued.pop() {
                     self.cursor = last.chars().count();
                     self.input = last.clone();
@@ -2135,7 +2068,6 @@ impl App {
         vec![Action::Send(Cmd::SetProfile(next))]
     }
 
-    /// The info row badge shows the profile; a short notice says what it allows.
     fn flash_profile(&mut self) {
         let note = match self.profile {
             Profile::Ask => "ask: read-only answers",
@@ -2477,8 +2409,6 @@ impl App {
         vec![Action::Answer(line.to_string())]
     }
 
-    // ---------- input line ----------
-
     fn byte_at(&self, char_index: usize) -> usize {
         self.input
             .char_indices()
@@ -2501,7 +2431,6 @@ impl App {
         self.cursor += 1;
     }
 
-    /// Character index of the start of the line that contains `cursor`.
     fn line_start(&self, cursor: usize) -> usize {
         self.input[..self.byte_at(cursor)]
             .rfind('\n')
@@ -2509,7 +2438,6 @@ impl App {
             .unwrap_or(0)
     }
 
-    /// Character index just past the last character on the line that contains `cursor`.
     fn line_end(&self, cursor: usize) -> usize {
         let tail = &self.input[self.byte_at(cursor)..];
         tail.find('\n')
@@ -2548,7 +2476,6 @@ impl App {
         }
     }
 
-    /// Mouse wheel: up = older transcript lines.
     pub fn on_mouse_scroll(&mut self, lines_up: bool) {
         if let Some(modal) = &mut self.modal {
             if let Some(scroll) = modal.scroll_mut() {
@@ -2686,7 +2613,6 @@ impl App {
         }
     }
 
-    /// Opens a picker on the current choice, as Codex and Claude Code do.
     fn focus_current(&mut self) {
         let Some(current) = self.picker_current() else {
             return;
@@ -3208,8 +3134,6 @@ pub fn help_text() -> &'static str {
     HELP
 }
 
-/// Slash commands shown in the command palette (same set as `/help`).
-/// One-line description shown next to a slash command suggestion.
 pub fn command_about(name: &str) -> &'static str {
     match name {
         "/ask" => "read-only answers",
@@ -3260,7 +3184,6 @@ fn is_transient_slash(rest: &str) -> bool {
     }
 }
 
-/// Commands that read an argument; completing them leaves room to type it.
 fn takes_argument(name: &str) -> bool {
     matches!(
         name,
@@ -3310,8 +3233,7 @@ pub fn slash_command_items() -> &'static [&'static str] {
     ]
 }
 
-/// Status line items (name, what it shows), in their default order. When the row is too
-/// narrow the last ones are dropped first.
+/// Status line items in default order; the last ones drop first on narrow rows.
 pub const STATUSLINE_ITEMS: &[(&str, &str)] = &[
     ("model", "active model name"),
     ("processes", "background processes"),
@@ -3348,7 +3270,6 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Token counts as people read them: 504, 40.5k, 1.2M.
 pub(crate) fn tokens(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
@@ -3381,7 +3302,6 @@ pub fn classify_prompt(text: String) -> Modal {
     }
 }
 
-/// Turns terse core errors into next steps.
 fn hint_for(message: &str) -> String {
     let message = &message.replace("model error: model error: ", "model error: ");
     if message.contains("devcode auth login") {
@@ -5122,7 +5042,6 @@ mod tests {
             output: 500,
         }));
         assert_eq!(a.context_left(), Some(70));
-        // Usage is cumulative within a run; the second request sent 40k.
         a.on_event(Ev::Progress(ProgressEvent::Usage {
             input: 70_000,
             output: 900,
@@ -5151,7 +5070,6 @@ mod tests {
         assert!(a.on_key(key(KeyCode::Enter)).is_empty());
         assert!(matches!(a.items.last(), Some(Item::Error(e)) if e.contains("unknown item")));
 
-        // Bare `/statusline` opens interactive toggle modal; Space/Enter toggle live without closing.
         type_str(&mut a, "/statusline");
         assert!(a.on_key(key(KeyCode::Enter)).is_empty());
         assert!(matches!(
@@ -5170,7 +5088,6 @@ mod tests {
         a.on_key(key(KeyCode::Esc));
         assert!(a.modal.is_none());
 
-        // Presets and Ctrl-B collapse.
         type_str(&mut a, "/statusline minimal");
         a.on_key(key(KeyCode::Enter));
         assert_eq!(a.statusline, vec!["context".to_string()]);
@@ -5453,7 +5370,6 @@ mod tests {
         ));
         assert!(a.pending_images.is_empty());
 
-        // Empty input + Backspace pops pending image.
         a.attach_image(crate::agent::ImageAttachment {
             media_type: "image/png".into(),
             data: "AQID".into(),
@@ -5505,11 +5421,9 @@ mod tests {
     #[test]
     fn double_esc_and_tree_slash_drive_rewind_and_branch_pickers() {
         let mut a = App::new(Profile::Ask, "nim · m".into(), None);
-        // Single Esc while idle does not open rewind.
         assert!(a.on_key(key(KeyCode::Esc)).is_empty());
         assert!(a.modal.is_none());
 
-        // Second Esc shortly after dispatches RewindList.
         let actions = a.on_key(key(KeyCode::Esc));
         assert!(matches!(&actions[..], [Action::Send(Cmd::RewindList)]));
 
@@ -5534,7 +5448,6 @@ mod tests {
                 ..
             })
         ));
-        // Selecting newest ("2. second prompt [edits]") opens RewindMode picker.
         assert!(a.on_key(key(KeyCode::Enter)).is_empty());
         assert!(matches!(
             &a.modal,
@@ -5552,7 +5465,6 @@ mod tests {
             })]
         ));
 
-        // `/tree` dispatches Cmd::Tree and opens PickKind::Tree.
         type_str(&mut a, "/tree");
         let tree_act = a.on_key(key(KeyCode::Enter));
         assert!(matches!(&tree_act[..], [Action::Send(Cmd::Tree)]));
@@ -5620,13 +5532,11 @@ mod tests {
         assert!(a.vim_insert);
 
         type_str(&mut a, "hello world");
-        // Esc from Insert enters Normal mode keeping draft intact.
         a.on_key(key(KeyCode::Esc));
         assert!(!a.vim_insert);
         assert_eq!(a.input, "hello world");
         assert_eq!(a.cursor, 10);
 
-        // Normal motions: 0, w, r, x, b, dw, $, a, C, dd, Esc-Esc.
         a.on_key(key(KeyCode::Char('0')));
         assert_eq!(a.cursor, 0);
         a.on_key(key(KeyCode::Char('w')));
@@ -5645,7 +5555,6 @@ mod tests {
         type_str(&mut a, "!");
         assert_eq!(a.input, "World!");
 
-        // Esc -> Normal -> dd clears line -> double-Esc opens rewind when empty.
         a.on_key(key(KeyCode::Esc));
         a.on_key(key(KeyCode::Char('d')));
         a.on_key(key(KeyCode::Char('d')));
@@ -5654,7 +5563,6 @@ mod tests {
         let rw = a.on_key(key(KeyCode::Esc));
         assert!(matches!(&rw[..], [Action::Send(Cmd::RewindList)]));
 
-        // Enter submits from either Insert or Normal and returns to Insert.
         a.on_key(key(KeyCode::Char('i')));
         type_str(&mut a, "/vim off");
         let off = a.on_key(key(KeyCode::Enter));

@@ -32,7 +32,6 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use worker::{ChannelReader, ChannelWriter, Cmd, Ev};
 
-/// True when the interactive TUI can run: both ends are terminals.
 pub fn available() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
@@ -397,7 +396,6 @@ impl Drop for EditorTerminal<'_> {
     }
 }
 
-/// What the UI thread shares with the worker's session.
 struct Shared {
     inline: bool,
     cancel: crate::agent::CancelToken,
@@ -407,8 +405,7 @@ struct Shared {
 }
 
 impl Shared {
-    /// /ps and /stop run beside the agent: a helper thread waits for the tool context (free
-    /// between tool calls) and reports back, so the UI never blocks.
+    /// /ps and /stop run beside the agent; a helper thread reports back so the UI never blocks.
     fn on_processes(&self, stop: Option<String>) {
         let Some(control) = self.processes.clone() else {
             let _ = self

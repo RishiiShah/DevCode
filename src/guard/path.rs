@@ -53,7 +53,6 @@ pub fn canonicalize(root: &Path, path: &Path) -> Result<PathBuf, GuardError> {
                     }
                     current = canonical_cand;
                 } else if let Ok(meta) = candidate.symlink_metadata() {
-                    // Check if it's a symlink (possibly broken)
                     if meta.file_type().is_symlink() {
                         let link_target = fs::read_link(&candidate).map_err(GuardError::Io)?;
                         let resolved = if link_target.is_absolute() {

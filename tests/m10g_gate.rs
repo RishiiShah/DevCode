@@ -303,7 +303,6 @@ fn abab_alternating_loop_recovers_when_model_pivots() {
         response(vec![b.clone()]),
         response(vec![a]),
         response(vec![b]),
-        // After receiving recovery feedback on step 4, model pivots and finishes.
         response(vec![]),
     ]);
     let result = run_agent_with_config(

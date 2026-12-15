@@ -164,7 +164,6 @@ fn tool_result_round_trip_in_next_request() {
     follow_up
         .messages
         .push(Message::tool("file contents", "tu_1"));
-    // A message the user sent mid-run joins the tool results' user turn.
     follow_up.messages.push(Message::user("use port 3000"));
     model.complete(&follow_up).unwrap();
     let captured = requests.lock().unwrap();

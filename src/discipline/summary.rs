@@ -15,7 +15,6 @@ pub struct TaskSummary {
 }
 
 impl TaskSummary {
-    /// Formats the end-of-task summary line matching the spec:
     /// "steps: N, tokens in: X, tokens out: Y, files edited: F, outside scope: S, dependencies added: D"
     pub fn format_line(&self) -> String {
         let mut line = format!(

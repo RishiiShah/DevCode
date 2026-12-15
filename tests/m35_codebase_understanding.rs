@@ -50,7 +50,6 @@ fn grep_ranks_source_definitions_above_test_and_comment_noise() {
     fs::create_dir_all(root.join("tests/fixtures")).unwrap();
     fs::create_dir_all(root.join("src")).unwrap();
 
-    // Create 60 test/fixture files mentioning process_payment first alphabetically.
     for i in 0..60 {
         fs::write(
             root.join(format!("tests/fixtures/aa_{i:02}.rs")),
@@ -116,7 +115,6 @@ fn symbol_lookup_and_dependency_discovery_find_defs_and_importers() {
         "reverse importer missing:\n{deps}"
     );
 
-    // Also callable via GrepTool with mode="symbol" / mode="deps" and respects boundaries.
     let tool = GrepTool {
         root: root.to_path_buf(),
     };
@@ -155,7 +153,6 @@ fn overlapping_reads_dedup_when_unchanged_and_invalidate_on_external_or_edit_cha
     ));
 
     let (model, seen) = InspectModel::new(vec![
-        // 1. Read lines 1..=120
         Ok(Response {
             text: None,
             tool_calls: vec![ToolCall {
@@ -166,7 +163,6 @@ fn overlapping_reads_dedup_when_unchanged_and_invalidate_on_external_or_edit_cha
             }],
             usage: Usage::reported(100, 10),
         }),
-        // 2. Overlapping read lines 20..=80 while unchanged -> should dedup cleanly
         Ok(Response {
             text: None,
             tool_calls: vec![ToolCall {
@@ -177,7 +173,6 @@ fn overlapping_reads_dedup_when_unchanged_and_invalidate_on_external_or_edit_cha
             }],
             usage: Usage::reported(120, 10),
         }),
-        // 3. Final
         Ok(Response {
             text: Some("done".into()),
             tool_calls: Vec::new(),
@@ -215,7 +210,6 @@ fn overlapping_reads_dedup_when_unchanged_and_invalidate_on_external_or_edit_cha
     );
     drop(seen);
 
-    // Now test external workspace change invalidation (e.g. git branch switch / external edit).
     struct ExternalMutateModel {
         file: std::path::PathBuf,
         step: Mutex<usize>,
@@ -236,7 +230,6 @@ fn overlapping_reads_dedup_when_unchanged_and_invalidate_on_external_or_edit_cha
                     usage: Usage::reported(10, 5),
                 }),
                 2 => {
-                    // Simulate external edit / branch change before 2nd read of same range.
                     fs::write(&self.file, "pub fn branch_switched_symbol() -> u8 { 42 }\n")
                         .unwrap();
                     Ok(Response {
@@ -312,8 +305,7 @@ fn multi_call_turn_enforces_prd_nfr4_tool_context_budget_and_warm_latency() {
         "NFR warm grep latency exceeded 150ms: {elapsed:?}"
     );
 
-    // Multi-call turn: 3 files * 10 KB = 30 KB (> 18 KB NFR-4 turn budget);
-    // combined tool context tokens added to messages in one turn must stay <= 6,000 tokens.
+    // 3 files * 10 KB exceeds the 18 KB NFR-4 turn budget; tokens must stay <= 6,000.
     let big_chunk = "a".repeat(10_000);
     for name in ["f1.txt", "f2.txt", "f3.txt"] {
         fs::write(root.join(name), &big_chunk).unwrap();

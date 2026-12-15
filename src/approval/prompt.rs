@@ -2,7 +2,6 @@ use crate::approval::diff::format_diff;
 use std::collections::HashSet;
 use std::io::{BufRead, IsTerminal, Write};
 
-/// Manages interactive and automated approvals for file edits and destructive commands.
 pub struct ApprovalPrompt<R, W> {
     pub reader: R,
     pub writer: W,
@@ -24,7 +23,6 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
         }
     }
 
-    /// Requests user approval for a proposed file edit.
     /// In non-interactive mode (no TTY), edits are rejected unless `--yes` was provided.
     pub fn request_edit(
         &mut self,
@@ -74,7 +72,6 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
         }
     }
 
-    /// Requests user approval for a destructive command pattern.
     /// Note: Destructive patterns always ask, even when `--yes` is active.
     /// With no TTY, destructive commands are strictly denied.
     pub fn request_command(&mut self, command: &str, reason: &str) -> Result<bool, std::io::Error> {
@@ -103,7 +100,6 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
     }
 }
 
-/// Creates a standard terminal-attached approval prompt.
 pub fn terminal_prompt(
     auto_approve_edits: bool,
 ) -> ApprovalPrompt<std::io::BufReader<std::io::Stdin>, std::io::Stderr> {

@@ -1,4 +1,3 @@
-//! Multi-turn memory and retry of dropped model connections.
 use devcode::agent::model::{Message, Model, ModelError, Request, Response, Role, Usage};
 use devcode::agent::{run_agent_loop, LoopLimits, ProgressEvent, ProgressSink, ToolRegistry};
 use devcode::Profile;
@@ -170,7 +169,6 @@ fn message_sent_while_the_model_answers_continues_the_run() {
         steer: Some(inbox),
         stream: false,
         progress: Some(ProgressSink(Arc::new(move |e| {
-            // The user types while the first answer arrives.
             if matches!(e, ProgressEvent::Thinking { step: 1 }) {
                 pending.lock().unwrap().push("and add a test".into());
             }

@@ -1,4 +1,3 @@
-//! Codex / Claude Code style minimal session intro card (`>_ DevCode`), aligned to column rails.
 use super::super::app::App;
 use super::super::theme;
 use super::{label_parts, short_model_name};

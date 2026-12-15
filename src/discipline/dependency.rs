@@ -2,8 +2,7 @@ use similar::{ChangeTag, TextDiff};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
-/// Returns true if `path` matches any recognized dependency manifest:
-/// Cargo.toml, package.json, pyproject.toml, go.mod, or requirements*.txt.
+/// True for dependency manifests: Cargo.toml, package.json, pyproject.toml, go.mod, requirements*.txt.
 pub fn is_dependency_manifest(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -26,7 +25,6 @@ pub fn is_dependency_manifest(path: &Path) -> bool {
     false
 }
 
-/// Detects if `new_content` introduces a new dependency addition compared to `old_content`.
 pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str) -> bool {
     if !is_dependency_manifest(path) {
         return false;
@@ -55,7 +53,6 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
         .to_ascii_lowercase();
 
     if name == "cargo.toml" {
-        // Find added lines that reside within [dependencies], [dev-dependencies], [build-dependencies], or [target.*.dependencies]
         let mut in_dep_section = false;
         for line in new_content.lines() {
             let trimmed = line.trim();
@@ -135,7 +132,6 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
     }
 }
 
-/// Prompts the user for approval and a one-line justification for a dependency addition.
 pub fn prompt_dependency_addition<R: BufRead, W: Write>(
     path: &str,
     reader: &mut R,

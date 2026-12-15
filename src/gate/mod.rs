@@ -165,7 +165,6 @@ impl std::error::Error for GateError {
     }
 }
 
-/// Evaluates gate status for finalization.
 pub fn evaluate_gate(
     root: &Path,
     config: &Config,
@@ -175,13 +174,10 @@ pub fn evaluate_gate(
     skip_reason: Option<&str>,
     diff_sha: &str,
 ) -> Result<VerificationSummary, GateError> {
-    // 1. Verify audit chain at start and before finalization
     verify_audit_chain(root)?;
 
-    // 2. Classify diff
     let classification = classify_diff(modified_files);
 
-    // 3. Find matching test files in modified_files
     let test_globs = &config.verification.test_globs;
     let mut matchers = Vec::new();
     for g in test_globs {
@@ -197,7 +193,6 @@ pub fn evaluate_gate(
         }
     }
 
-    // 4. Determine test command status from tool log
     let configured_cmd = config.verification.test_command.as_deref();
     let status = match configured_cmd {
         None => CheckStatus::NotRun,
@@ -230,12 +225,10 @@ pub fn evaluate_gate(
         generated_artifacts,
     };
 
-    // If Class C (whitespace only): exempt from tests
     if classification == ChangeClass::ClassC {
         return Ok(summary);
     }
 
-    // If --skip-tests provided: record audit entry and allow
     if skip_tests {
         let touched_paths: Vec<PathBuf> =
             modified_files.iter().map(|(p, _, _)| p.clone()).collect();

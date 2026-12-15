@@ -1,5 +1,4 @@
-//! Rollback snapshots in `.devcode/`: commands may not delete them, and a missing one does not
-//! break the run.
+//! Snapshots in `.devcode/` survive commands; a missing one does not break the run.
 use devcode::agent::{
     run_agent_with_config, ExitReason, LoopLimits, ModelError, ProgressEvent, ProgressSink,
     Response, ScriptedModel, ToolCall, Usage,
@@ -56,7 +55,6 @@ fn missing_snapshot_blob_does_not_fail_the_run() {
     ));
     let blobs = devcode::state::dir(dir.path()).join("blobs");
     let limits = LoopLimits {
-        // Simulate a command that wiped the snapshot store right after the edit.
         progress: Some(ProgressSink(Arc::new(move |e| {
             if matches!(e, ProgressEvent::ToolResult { ref name, .. } if name == "write_file") {
                 let _ = std::fs::remove_dir_all(&blobs);

@@ -140,7 +140,6 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
         .filter_map(|entry| entry.path().strip_prefix(root).ok().map(Path::to_path_buf))
         .collect();
 
-    // 2. Lexical check
     let check = check_shell_command(cmd_str, root, &guard_set_paths);
     match check {
         CommandCheck::Denied(reason) => return Err(ExecutionError::Denied(reason)),
@@ -225,7 +224,6 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     })
 }
 
-/// Saves the step manifest for changes found by a post-run reconciliation.
 /// Shared by guarded commands and managed processes. Writes nothing when no path changed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_reconciled_changes(
@@ -330,8 +328,6 @@ pub(crate) fn save_reconciled_changes(
     Ok(())
 }
 
-/// Applies a file edit guarded by boundary checks, unified diff approval,
-/// and step-manifest capture.
 pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
     root: &Path,
     rel_path: &Path,
@@ -377,7 +373,6 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
     }
     fs::write(&full_path, new_content.as_bytes()).map_err(ExecutionError::Io)?;
 
-    // Record post-mutation state
     crate::manifest::record::record_post(root, session_id, step_id)
         .map_err(ExecutionError::Manifest)?;
 

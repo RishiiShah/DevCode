@@ -73,14 +73,12 @@ impl ToolRegistry {
     }
 
     /// Runs `f` on the managed processes and tool log, for UI commands between model turns.
-    /// Handle for listing and stopping managed processes from another thread.
     pub(crate) fn process_control(&self) -> Option<crate::tools::managed::ProcessControl> {
         self.context
             .as_ref()
             .map(|c| crate::tools::managed::ProcessControl(Arc::clone(c)))
     }
 
-    /// Diff of the edit the last tool call applied, if it applied one.
     pub(crate) fn take_diff(&self) -> Option<String> {
         self.context.as_ref()?.lock().ok()?.last_diff.take()
     }

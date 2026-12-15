@@ -9,7 +9,6 @@ use std::sync::Mutex;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// Computes hex SHA-256 of `content`.
 pub(crate) fn hash_bytes(content: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(content);
@@ -96,7 +95,6 @@ pub fn store_blob(root: &Path, content: &[u8]) -> Result<String, ManifestError> 
         file.flush().map_err(ManifestError::Storage)?;
         file.sync_all().map_err(ManifestError::Storage)?;
 
-        // Fsync parent directory
         let _ = sync_blobs_dir(&blobs_dir);
     }
 

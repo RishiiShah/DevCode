@@ -23,7 +23,6 @@ const SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/userinfo.profile",
 ];
 
-/// Optional OAuth configuration overrides (CLI flags or `DEVCODE_OAUTH_*`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OAuthOverrides {
     pub client_id: Option<String>,
@@ -34,7 +33,6 @@ pub struct OAuthOverrides {
     pub scopes: Option<Vec<String>>,
 }
 
-/// Resolved OAuth 2.0 client configuration for a connector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OAuthClient {
     pub authorize_url: String,
@@ -71,7 +69,6 @@ pub fn oauth_slot(connector: &str) -> String {
 }
 
 impl OAuthClient {
-    /// Resolves OAuth endpoints and client credentials for `connector`.
     /// Non-Gemini providers require `client_id` via flag or `DEVCODE_OAUTH_CLIENT_ID`.
     pub fn for_connector(connector: &str, overrides: &OAuthOverrides) -> Result<Self, String> {
         validate_connector(connector)?;
@@ -199,7 +196,6 @@ pub struct GoogleTokens {
     pub expires_in: Option<u64>,
 }
 
-/// RFC 8628 OAuth 2.0 Device Authorization response shown to the user before polling.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceCodePrompt {
     pub device_code: String,
@@ -474,7 +470,6 @@ pub fn load_oauth_for(dir: &Path, connector: &str) -> io::Result<Option<StoredOA
     Ok(Some(parsed))
 }
 
-/// Removes stored OAuth tokens for `connector` from every store they may live in.
 pub fn delete_oauth_for(dir: &Path, connector: &str) -> io::Result<()> {
     validate_connector(connector).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     crate::credentials::delete_aux_secret(
@@ -493,7 +488,6 @@ pub fn has_oauth_for(dir: &Path, connector: &str) -> bool {
         )
 }
 
-/// All `<connector>:oauth` slots that currently have stored OAuth tokens in `dir`.
 pub fn stored_oauth_slots(dir: &Path) -> Vec<String> {
     let mut found = std::collections::BTreeSet::new();
     for preset in &crate::config::PRESETS {
@@ -533,7 +527,6 @@ pub fn load_oauth(dir: &Path) -> io::Result<Option<StoredOAuth>> {
     load_oauth_for(dir, "gemini")
 }
 
-/// Removes stored Gemini OAuth tokens from every store they may live in.
 pub fn delete_oauth_gemini(dir: &Path) -> io::Result<()> {
     delete_oauth_for(dir, "gemini")
 }
@@ -568,7 +561,6 @@ pub(crate) fn is_expired_soon(expires_at: Option<u64>) -> bool {
     expires_at.is_some_and(|exp| now_secs().saturating_add(60) >= exp)
 }
 
-/// Returns a non-expired OAuth grant for `connector`, refreshing when expired/near-expiry.
 pub fn valid_oauth_for(dir: &Path, connector: &str) -> Result<Option<StoredOAuth>, String> {
     let Some(stored) = load_oauth_for(dir, connector).map_err(|e| e.to_string())? else {
         return Ok(None);
@@ -629,7 +621,6 @@ pub fn force_refresh_oauth_for(
     Ok(updated)
 }
 
-/// Returns a non-expired Gemini OAuth grant, refreshing via `refresh_token` if expired/near-expiry.
 pub fn valid_gemini_oauth(dir: &Path, token_url: &str) -> Result<Option<StoredOAuth>, String> {
     let Some(stored) = load_oauth(dir).map_err(|e| e.to_string())? else {
         return Ok(None);
@@ -864,7 +855,6 @@ fn poll_openai_device_token(
     }
 }
 
-/// Starts an RFC 8628 device authorization session with `device_auth_url`.
 pub fn request_device_code(
     device_auth_url: &str,
     client_id: &str,
@@ -922,7 +912,6 @@ pub fn request_device_code(
     })
 }
 
-/// Polls an RFC 8628 token endpoint until authorization succeeds, fails, or times out.
 pub fn poll_device_token(
     token_url: &str,
     client_id: &str,
@@ -1068,7 +1057,6 @@ pub fn login_gemini_device(
     )
 }
 
-/// Short-lived localhost callback listener for browser OAuth redirects.
 pub struct LoopbackServer {
     listener: TcpListener,
     pub redirect_uri: String,

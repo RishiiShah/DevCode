@@ -39,7 +39,6 @@ struct StreamState {
     reasoning_tail: RedactTail,
     text: String,
     tools: BTreeMap<u64, ToolSlot>,
-    /// Thinking and redacted_thinking blocks by content index, rebuilt from deltas.
     thinking: BTreeMap<u64, Value>,
     input_tokens: u64,
     cached_input_tokens: Option<u64>,
@@ -955,7 +954,6 @@ fn attach_thinking(calls: &mut [ToolCall], thinking: Vec<Value>) -> Result<(), M
     Ok(())
 }
 
-/// Attaches `cache_control: {"type": "ephemeral"}` to the last non-empty content block of a message.
 fn attach_cache_breakpoint(message: &mut Value) {
     let Some(obj) = message.as_object_mut() else {
         return;
@@ -992,7 +990,6 @@ fn attach_cache_breakpoint(message: &mut Value) {
     }
 }
 
-/// Thinking blocks stored by `attach_thinking` on an assistant turn's tool calls.
 fn stored_thinking(calls: &[ToolCall]) -> Vec<Value> {
     calls
         .iter()

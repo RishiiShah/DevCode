@@ -63,17 +63,13 @@ pub struct Session {
     pub trace: bool,
     pub progress: Option<agent::ProgressSink>,
     pub cancel: agent::CancelToken,
-    /// Conversation so far, carried into the next prompt.
     history: Vec<agent::Message>,
     /// Uncompacted conversation history (persisted to archive when compaction runs).
     full_history: Vec<agent::Message>,
-    /// Cumulative token, request, cache, retry, compaction, and cost accounting across turns.
     usage: agent::UsageTotals,
-    /// Per-request breakdown from the most recent completed model request.
     last_request_usage: Option<agent::RequestUsage>,
     /// Messages typed during a run; the loop reads them at its next step.
     pub steer: agent::SteerInbox,
-    /// Id and title under which the conversation is saved (`conversation`).
     conversation: String,
     title: String,
     /// UI-only tool outcomes, kept outside model messages and context.
@@ -350,12 +346,10 @@ impl Session {
             turn_snapshots: Vec::new(),
         }
     }
-    /// Runs one user turn on top of the conversation so far and records the turn in it.
     pub fn prompt(&mut self, prompt: &str) -> Result<agent::LoopResult, DevCodeError> {
         self.prompt_with_images(prompt, Vec::new())
     }
 
-    /// Runs one user turn with optional image attachments.
     pub fn prompt_with_images(
         &mut self,
         prompt: &str,
@@ -562,17 +556,14 @@ impl Session {
         result
     }
 
-    /// Cumulative session usage accounting across turns and provider switches.
     pub fn usage(&self) -> &agent::UsageTotals {
         &self.usage
     }
 
-    /// Most recent model request's detailed usage and prompt overhead breakdown.
     pub fn last_request_usage(&self) -> Option<&agent::RequestUsage> {
         self.last_request_usage.as_ref()
     }
 
-    /// Multi-line usage summary for `/usage`.
     pub fn usage_lines(&self) -> Vec<String> {
         let u = &self.usage;
         let mut lines = Vec::new();
@@ -758,7 +749,6 @@ impl Session {
         })
     }
 
-    /// Current structured task list (empty for trivial sessions).
     pub fn tasks(&self) -> discipline::TaskList {
         self.tools
             .task_tracker()
@@ -776,7 +766,6 @@ impl Session {
         Ok(())
     }
 
-    /// Updates a task status from user steering (`/tasks done|fail|block|pending <id>`) and saves.
     pub fn set_task_status(
         &mut self,
         id: &str,
@@ -793,7 +782,6 @@ impl Session {
         Ok(())
     }
 
-    /// Removes a task from user steering (`/tasks rm <id>`) and saves.
     pub fn remove_task(&mut self, id: &str) -> Result<(), DevCodeError> {
         let tracker = self.tools.task_tracker().ok_or_else(|| {
             DevCodeError::Config("task tracker unavailable for this session".into())
@@ -1027,12 +1015,10 @@ impl Session {
         replay_tasks_from_messages(prefix)
     }
 
-    /// Conversation lineage tree rows `(display_label, conversation_id)` for `/tree`.
     pub fn conversation_tree(&self) -> Vec<(String, String)> {
         conversation::tree_rows(&self.conversations(), &self.conversation)
     }
 
-    /// User prompt turns eligible for `/rewind`.
     pub fn rewind_points(&self) -> Vec<RewindPoint> {
         let source = if self.full_history.is_empty() {
             &self.history
@@ -1279,7 +1265,6 @@ impl Session {
         &self.tool_results[self.tool_results.len().saturating_sub(visible)..]
     }
 
-    /// Current uncommitted workspace diff, formatted for `/diff`.
     pub fn diff(&self) -> Result<String, DevCodeError> {
         let state = agent::session::session_state(&self.tools)
             .map_err(|e| DevCodeError::Config(e.to_string()))?;
@@ -1471,7 +1456,6 @@ impl Session {
     pub fn legacy_state_note(&self) -> Option<String> {
         state::legacy_state_note(&self.root, &state::dir(&self.root))
     }
-    /// Configured context window of the current model, in tokens.
     pub fn context_window(&self) -> Option<u64> {
         self.resolved_model().map(|m| m.context_window)
     }
@@ -1487,7 +1471,6 @@ impl Session {
         Some(model_catalog::resolve_cached(provider))
     }
 
-    /// Status line items saved by `/statusline`, if any.
     pub fn statusline(&self) -> Option<Vec<String>> {
         let dir = credentials::config_dir().ok()?;
         settings::load_user_settings(&dir).ok()?.statusline
@@ -1501,7 +1484,6 @@ impl Session {
         settings::save_user_settings(&dir, &user).map_err(|e| DevCodeError::Config(e.to_string()))
     }
 
-    /// Whether optional Vim composer editing is enabled (`/vim`).
     pub fn vim_mode(&self) -> bool {
         credentials::config_dir()
             .ok()
@@ -1711,21 +1693,18 @@ impl Session {
         self.tools.process_control()
     }
 
-    /// Managed background processes, one line each.
     pub fn processes(&self) -> Vec<String> {
         self.tools
             .with_processes(|processes, _| processes.list())
             .unwrap_or_default()
     }
 
-    /// Number of managed background processes still running.
     pub fn running_processes(&self) -> usize {
         self.tools
             .with_processes(|processes, _| processes.running_count())
             .unwrap_or(0)
     }
 
-    /// Stops a managed background process by id.
     pub fn stop_process(&self, id: &str) -> Result<String, String> {
         self.tools
             .with_processes(|processes, log| tools::managed::stop(processes, id, log))

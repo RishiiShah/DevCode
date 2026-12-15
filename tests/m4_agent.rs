@@ -42,8 +42,6 @@ fn test_normal_run_ends_on_no_tool_response() {
     let mut tools = ToolRegistry::new();
     tools.register(EchoTool);
 
-    // Step 1: Tool call
-    // Step 2: Final response (no tool calls)
     let responses = vec![
         Ok(Response {
             text: Some("Invoking echo tool".to_string()),
@@ -81,7 +79,6 @@ fn test_normal_run_ends_on_no_tool_response() {
     assert_eq!(result.total_input_tokens, 250);
     assert_eq!(result.total_output_tokens, 50);
 
-    // Check message log
     let final_msg = result.messages.last().unwrap();
     assert_eq!(final_msg.role, Role::Assistant);
     assert_eq!(final_msg.content, "Final answer: hello");
@@ -127,7 +124,6 @@ fn test_tool_error_becomes_observation_not_crash() {
     assert_eq!(result.exit_reason, ExitReason::Completed);
     assert_eq!(result.steps, 2);
 
-    // Find the tool observation message
     let tool_obs = result
         .messages
         .iter()
@@ -146,7 +142,6 @@ fn test_tool_error_becomes_observation_not_crash() {
 fn test_step_limit_ends_run_with_matching_reason() {
     let tools = ToolRegistry::new();
 
-    // Model keeps making tool calls indefinitely
     let mut responses = Vec::new();
     for i in 0..10 {
         responses.push(Ok(Response {
@@ -216,7 +211,6 @@ fn test_wall_time_limit_ends_run_with_matching_reason() {
 fn test_consecutive_format_errors_limit_ends_run() {
     let tools = ToolRegistry::new();
 
-    // 3 consecutive format errors
     let responses = vec![
         Err(ModelError::FormatError("malformed json".to_string())),
         Err(ModelError::FormatError("missing closing tag".to_string())),

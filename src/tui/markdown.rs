@@ -122,7 +122,6 @@ fn is_table_separator(line: &str) -> bool {
     t.starts_with('|') && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
 }
 
-/// Renders consecutive table lines with aligned columns; the first row is bold.
 fn table(rows: &[&str]) -> Vec<Line<'static>> {
     let parsed: Vec<Vec<Vec<Span<'static>>>> = rows
         .iter()

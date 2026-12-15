@@ -1,6 +1,4 @@
 //! Scripted TUI dogfood for RES-013 checklist rows D5–D12.
-//! Live provider/model/effort and build runs are recorded in
-//! `docs/research/tui-dogfood-and-harder-task.md`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use devcode::tui::app::{Action, App, Item, Modal, PickKind};
@@ -28,13 +26,11 @@ fn type_str(app: &mut App, s: &str) {
 #[test]
 fn dogfood_checklist_d5_through_d12() {
     let mut app = App::new(Profile::Ask, "gemini · gemini-3.8-flash".into(), None);
-    // D1: provider label present at startup.
     assert!(
         app.provider.contains("gemini"),
         "D1: startup provider label"
     );
 
-    // D5: scroll pin + Ctrl-End.
     app.scroll = 25;
     app.on_event(Ev::Progress(devcode::agent::ProgressEvent::Assistant {
         text: "more".into(),
@@ -43,7 +39,6 @@ fn dogfood_checklist_d5_through_d12() {
     app.on_key(ctrl_key(KeyCode::End));
     assert_eq!(app.scroll, 0, "D5: Ctrl-End jumps to latest");
 
-    // D6: tool card toggle.
     app.items.push(Item::Tool {
         name: "grep".into(),
         summary: "pattern".into(),
@@ -86,7 +81,6 @@ fn dogfood_checklist_d5_through_d12() {
     assert_eq!(after, before, "D7: PageDown at bottom is stable");
     app.modal = None;
 
-    // D8: command palette.
     app.on_key(ctrl('k'));
     match &app.modal {
         Some(Modal::Picker {
@@ -97,7 +91,6 @@ fn dogfood_checklist_d5_through_d12() {
     }
     app.on_key(key(KeyCode::Esc));
 
-    // D9: model picker filter collects characters.
     app.modal = Some(Modal::Picker {
         kind: PickKind::Model,
         items: vec![
@@ -116,20 +109,17 @@ fn dogfood_checklist_d5_through_d12() {
     }
     app.modal = None;
 
-    // D10: working status flips with Thinking progress.
     assert!(!app.is_working(), "D10: idle");
     app.on_event(Ev::Progress(devcode::agent::ProgressEvent::Thinking {
         step: 1,
     }));
     assert!(app.is_working(), "D10: working after Thinking");
 
-    // D11: Shift+Enter inserts newline.
     app.input = "hello".into();
     app.cursor = app.input.len();
     app.on_key(shift_key(KeyCode::Enter));
     assert!(app.input.contains('\n'), "D11: Shift+Enter newline");
 
-    // D12: empty Up recalls history; nonempty Up does not.
     app.history.push("prior".into());
     app.input.clear();
     app.cursor = 0;

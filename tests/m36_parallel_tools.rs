@@ -93,8 +93,7 @@ fn independent_reads_run_concurrently_with_bounded_workers_and_deterministic_ord
         order: Arc::clone(&order),
     });
 
-    // 8 reads * 60ms = 480ms sequential; bounded <= 4 workers should complete in <= 220ms
-    // (2 waves of <= 4) with peak concurrency in 2..=4.
+    // 8 reads * 60ms is 480ms sequential; 4 workers in 2 waves must finish in <= 220ms.
     let calls: Vec<ToolCall> = (0..8)
         .map(|i| ToolCall {
             id: format!("c{i}"),
@@ -245,7 +244,6 @@ fn mutations_stay_serialized_across_read_barriers_and_preserve_real_edits() {
         assert!(ev.iter().position(|e| e == r).unwrap() > w2_pos, "{ev:?}");
     }
 
-    // Also verify real Build workspace batch preserves post-edit freshness & permissions.
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("a.txt"), "before\n").unwrap();
     let real_tools = registry_with_context(MutationContext::new(

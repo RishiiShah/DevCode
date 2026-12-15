@@ -345,7 +345,6 @@ pub const PRESETS: [Preset; 5] = [
         api_key_env: "OPENAI_API_KEY",
         default_model: "gpt-4o",
     },
-    // Native Anthropic Messages API (P10a). Peer bar: OpenCode/pi anthropic providers.
     Preset {
         name: "anthropic",
         kind: ProviderKind::Anthropic,
@@ -353,7 +352,6 @@ pub const PRESETS: [Preset; 5] = [
         api_key_env: "ANTHROPIC_API_KEY",
         default_model: "claude-sonnet-4-20250514",
     },
-    // Other vendors / Claude via OpenRouter's OpenAI-compatible API.
     Preset {
         name: "openrouter",
         kind: ProviderKind::OpenaiCompat,
@@ -436,7 +434,6 @@ impl ProviderConfig {
         }
     }
 
-    /// True when the backend supports `/effort` reasoning controls.
     pub fn supports_effort(&self) -> bool {
         self.connector.as_deref() == Some("gemini")
             || self.base_url.contains("generativelanguage.googleapis.com")

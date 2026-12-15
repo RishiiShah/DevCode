@@ -9,8 +9,6 @@ pub enum CommandCheck {
 }
 
 /// Strips multiline heredoc bodies from shell scripts prior to lexical analysis.
-/// Handles single and multiple heredocs per line (e.g. `cat <<EOF1 <<EOF2`),
-/// tab-stripped heredocs (`<<-EOF`), and preserves command text outside heredoc bodies.
 pub fn strip_heredocs(script: &str) -> String {
     let lines: Vec<&str> = script.lines().collect();
     if lines.is_empty() {
@@ -74,12 +72,10 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
         }
 
         if b == b'#' {
-            // Comment: rest of the line is a comment
             cleaned.push_str(&line[idx..]);
             break;
         }
 
-        // Check for heredoc <<
         if b == b'<' && idx + 1 < bytes.len() && bytes[idx + 1] == b'<' {
             if idx + 2 < bytes.len() && bytes[idx + 2] == b'<' {
                 // <<< herestring in bash, keep as is
@@ -95,12 +91,10 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
                 idx += 1;
             }
 
-            // Skip whitespace
             while idx < bytes.len() && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
                 idx += 1;
             }
 
-            // Parse delimiter
             let mut delim = String::new();
             if idx < bytes.len() && (bytes[idx] == b'\'' || bytes[idx] == b'"') {
                 let delim_quote = bytes[idx];
@@ -153,7 +147,6 @@ pub fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bo
         return false;
     }
 
-    // 1. Check .devcode case-insensitively
     let normalized_slash = clean_target.replace('\\', "/");
     for comp in normalized_slash.split('/') {
         if comp.eq_ignore_ascii_case(".devcode") {
@@ -166,7 +159,6 @@ pub fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bo
         return true;
     }
 
-    // 2. Check guard_set
     let rel_target = clean_target.strip_prefix("./").unwrap_or(clean_target);
     let rel_target_path = Path::new(rel_target);
 
@@ -182,7 +174,6 @@ pub fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bo
         }
     }
 
-    // Compare canonical paths if possible
     if let Ok(canonical_target) = canonicalize(root, target_path) {
         for g in guard_set {
             if let Ok(cg) = canonicalize(root, g) {
@@ -220,7 +211,6 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             continue;
         }
 
-        // Tokenize subcommand into words and inspect redirections
         let parsed = match parse_subcommand(trimmed, root, guard_set) {
             Ok(p) => p,
             Err(denied) => return CommandCheck::Denied(denied),
@@ -261,7 +251,6 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             }
         }
 
-        // Check utilities targeting protected paths: tee, cp, mv
         match bin_name {
             "tee" => {
                 for arg in parsed.words.iter().skip(1) {
@@ -416,7 +405,6 @@ fn parse_subcommand(
             continue;
         }
 
-        // Check for redirection operators: >, >>, &>, >|, 1>, 2>, etc.
         let is_digit_fd = current_word.chars().all(|c| c.is_ascii_digit());
         let is_amp_redirection = b == b'&' && idx + 1 < bytes.len() && bytes[idx + 1] == b'>';
         let is_gt_redirection = b == b'>';
@@ -433,12 +421,10 @@ fn parse_subcommand(
                 }
             }
 
-            // Skip whitespace after redirection operator
             while idx < bytes.len() && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
                 idx += 1;
             }
 
-            // Parse target token
             let mut target = String::new();
             if idx < bytes.len() && (bytes[idx] == b'\'' || bytes[idx] == b'"') {
                 let quote = bytes[idx];
@@ -468,7 +454,6 @@ fn parse_subcommand(
                 }
             }
 
-            // Check if target is a file descriptor duplication (e.g. &1, &2, &-)
             let is_fd_dup = target.starts_with('&')
                 && target[1..].chars().all(|c| c.is_ascii_digit() || c == '-');
 

@@ -1,4 +1,3 @@
-//! Claude Code / Codex style hairline composer, subtle suggestions list, and quiet footer.
 use super::super::app::App;
 use super::super::theme;
 use super::{
@@ -104,7 +103,6 @@ pub(super) fn draw_suggestions(frame: &mut Frame, body: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Hairline-framed composer (Claude Code / Codex signature): top rule, `› ` input, bottom rule.
 pub(super) fn draw_input(frame: &mut Frame, area: Rect, app: &App, (draft, cursor): (&str, usize)) {
     if area.is_empty() {
         return;

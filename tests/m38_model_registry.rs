@@ -99,7 +99,6 @@ fn capability_resolution_distinguishes_supported_unsupported_and_unknown() {
     assert_eq!(r_unk.capabilities.reasoning, SupportState::Unknown);
     assert_eq!(r_unk.capabilities.multimodal, SupportState::Unknown);
 
-    // Explicit config override wins over built-in/catalog values.
     let mut overridden = gpt4o.clone();
     overridden.capabilities = Some(ModelCapabilities {
         tools: SupportState::Unsupported,
@@ -112,7 +111,6 @@ fn capability_resolution_distinguishes_supported_unsupported_and_unknown() {
 
 #[test]
 fn adapters_omit_unsupported_parameters_and_fallback_when_streaming_unsupported() {
-    // 1. OpenAI-compat: known non-reasoning gpt-4o strips reasoning_effort; tools Unsupported omits tools/tool_choice.
     let mut cfg = custom_provider(
         ProviderKind::OpenaiCompat,
         "https://api.openai.com/v1",
@@ -140,7 +138,6 @@ fn adapters_omit_unsupported_parameters_and_fallback_when_streaming_unsupported(
     assert!(body.get("tools").is_none(), "{body}");
     assert!(body.get("tool_choice").is_none(), "{body}");
 
-    // Streaming Unsupported falls back cleanly to non-streaming HTTP request.
     let json_reply = serde_json::json!({
         "choices": [{"message": {"role": "assistant", "content": "non-stream ok"}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 5, "completion_tokens": 3}
@@ -161,7 +158,6 @@ fn adapters_omit_unsupported_parameters_and_fallback_when_streaming_unsupported(
     assert_eq!(resp.text.as_deref(), Some("non-stream ok"));
     assert_eq!(chunks.concat(), "non-stream ok");
 
-    // 2. Anthropic: claude-3-5-sonnet does not support thinking -> omit thinking even if reasoning_effort set.
     let mut ant_cfg = custom_provider(
         ProviderKind::Anthropic,
         "https://api.anthropic.com",
@@ -180,8 +176,6 @@ fn catalog_filters_non_chat_by_capabilities_and_picker_survives_outage() {
     let tmp = tempfile::tempdir().unwrap();
     let cfg_dir = tempfile::tempdir().unwrap();
 
-    // Provider returns a disguised non-chat model with explicit `chat: false` / `type: "embedding"`,
-    // plus a valid chat/vision model with supported_parameters.
     let models_json = serde_json::json!({
         "data": [
             {
@@ -224,8 +218,6 @@ fn catalog_filters_non_chat_by_capabilities_and_picker_survives_outage() {
         .collect();
     assert_eq!(filtered, vec!["custom/coder-v2"]);
 
-    // Seed an expired cache (stale beyond TTL), then simulate provider outage (503).
-    // Picker listing still succeeds using stale cached catalog rather than failing empty.
     let dead_provider = custom_provider(ProviderKind::OpenaiCompat, &url, "custom/coder-v2");
     let (err_url, h_err) = spawn_http_once("503 Service Unavailable", "text/plain", "down".into());
     let mut outage_provider = dead_provider.clone();
@@ -250,7 +242,6 @@ fn catalog_filters_non_chat_by_capabilities_and_picker_survives_outage() {
     h_err.join().unwrap();
     assert_eq!(listed, vec!["custom/coder-v2"]);
 
-    // Manually entering an unknown model id works even during outage.
     assert!(session.set_model("manual-custom-model").is_ok());
     let _ = (CatalogCache {
         version: CATALOG_VERSION,

@@ -63,7 +63,6 @@ impl MutationContext {
     }
 }
 
-/// Unique id for one run's manifests and blobs.
 pub fn new_session_id() -> String {
     format!(
         "{}-{}",
@@ -75,7 +74,6 @@ pub fn new_session_id() -> String {
     )
 }
 
-/// Builds the concrete tool registry for one session.
 pub fn registry(root: PathBuf, auto_approve_edits: bool) -> ToolRegistry {
     registry_with_context(MutationContext::new(
         root,

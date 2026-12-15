@@ -1,4 +1,3 @@
-//! Saved conversations: every prompt saves the conversation, and resume continues it.
 use clap::Parser;
 use devcode::agent::{Message, ModelError, Response, Role, ScriptedModel, Usage};
 use devcode::config::Config;
@@ -61,7 +60,6 @@ fn a_new_session_resumes_the_saved_conversation() {
     assert_eq!(list[0].title, "first question");
     assert_eq!(list[0].turns, 1);
 
-    // Empty id takes the latest, as `devcode --continue` does.
     let mut second = session(dir.path(), vec![reply("again")]);
     let messages = second.resume("").unwrap();
     assert!(messages
@@ -79,7 +77,6 @@ fn a_new_session_resumes_the_saved_conversation() {
     );
     assert!(users.last().unwrap().content.contains("follow up"));
 
-    // Still one conversation, now with two prompts; /clear starts a second one.
     let list = devcode::conversation::list(dir.path());
     assert_eq!((list.len(), list[0].turns), (1, 2));
     second.clear_history();
@@ -118,7 +115,6 @@ fn manual_compact_preserves_full_history_archive() {
     assert!(report.after_messages < report.before_messages);
     let archive = report.archive_path.expect("archive path returned");
     assert!(archive.exists());
-    // Full original history remains recoverable even after compaction and resume.
     assert_eq!(s.full_history().len(), 6);
     let list = devcode::conversation::list(dir.path());
     assert_eq!(list.len(), 1, "archive must not appear as extra session");

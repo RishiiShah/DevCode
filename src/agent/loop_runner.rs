@@ -35,17 +35,24 @@ pub enum VerificationOutcome {
 /// Live progress notifications for a UI. Never carries file contents beyond a short preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgressEvent {
-    /// A model request started (1-based step number).
-    Thinking { step: usize },
-    /// The model emitted reasoning / thinking tokens.
-    Reasoning { text: String },
-    /// The model produced text (a final answer or commentary before tool calls).
-    Assistant { text: String },
-    /// A tool call is about to run.
-    ToolCall { name: String, summary: String },
+    Thinking {
+        step: usize,
+    },
+    Reasoning {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    ToolCall {
+        name: String,
+        summary: String,
+    },
     /// Preparation only; arguments remain untrusted until response validation finishes.
-    ToolArguments { name: String, argument_bytes: usize },
-    /// A tool call finished; `preview` is the first line(s) of its output.
+    ToolArguments {
+        name: String,
+        argument_bytes: usize,
+    },
     ToolResult {
         name: String,
         ok: bool,
@@ -53,13 +60,15 @@ pub enum ProgressEvent {
         /// Unified diff when the call edited a file (shown to the user, not the model).
         diff: Option<String>,
     },
-    /// Cumulative token usage after a model response.
-    Usage { input: u64, output: u64 },
-    /// Detailed per-request usage, overhead, and verified cost (if pricing is known).
+    Usage {
+        input: u64,
+        output: u64,
+    },
     UsageDetail(Box<RequestUsage>),
     /// Estimated active context occupancy when the provider omits usage metrics.
-    ContextEstimate { tokens: u64 },
-    /// Conversation history was compacted.
+    ContextEstimate {
+        tokens: u64,
+    },
     Compacted {
         before_tokens: u64,
         after_tokens: u64,
@@ -71,10 +80,12 @@ pub enum ProgressEvent {
         max: usize,
         reason: String,
     },
-    /// A configured same-provider fallback is about to receive the current request.
-    ModelFallback { model: String },
-    /// A message the user sent during the run went to the model.
-    Steered { text: String },
+    ModelFallback {
+        model: String,
+    },
+    Steered {
+        text: String,
+    },
 }
 
 /// Retries for a model request that fails on a dropped connection (reset, timeout, early end).
@@ -101,8 +112,7 @@ pub(crate) fn retry_entropy() -> u64 {
         .subsec_nanos() as u64
 }
 
-/// Replaces old turns with the bounded deterministic summary. Shared by the pre-flight
-/// budget check and the post-response safety check.
+/// Replaces old turns with the bounded summary. Shared by the pre-flight budget check and post-response safety check.
 #[allow(clippy::too_many_arguments)]
 fn compact_history(
     messages: &mut Vec<Message>,
@@ -159,7 +169,6 @@ mod backoff_tests {
 
     #[test]
     fn backoff_is_bounded_jittered_exponential() {
-        // attempt 1: 800-1200ms, attempt 2: 1600-2400ms, attempt 3: 3200-4800ms.
         for (attempt, low, high) in [(1, 800, 1_200), (2, 1_600, 2_400), (3, 3_200, 4_800)] {
             for entropy in [0, 1, 17, 999, u64::MAX] {
                 let delay = retry_backoff(attempt, entropy);
@@ -188,7 +197,6 @@ impl std::fmt::Debug for ProgressSink {
     }
 }
 
-/// Up to three non-empty lines of a tool result, each cut to 110 chars, indentation kept.
 fn preview_lines(text: &str) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let mut out: Vec<String> = lines
@@ -219,7 +227,6 @@ fn short(text: &str, max: usize) -> String {
     }
 }
 
-/// One-line, content-free-ish description of a call: its path/pattern/command, never file bodies.
 pub fn call_summary(arguments: &str) -> String {
     let value: serde_json::Value = serde_json::from_str(arguments).unwrap_or_default();
     for key in ["path", "command", "pattern", "query"] {
@@ -247,7 +254,6 @@ pub struct LoopLimits {
     /// No sink (for example `--plain`) stays on one `complete` call.
     pub stream: bool,
     pub cancel: Option<CancelToken>,
-    /// Earlier turns of the conversation; the new user message is appended to them.
     pub history: Vec<Message>,
     pub steer: Option<SteerInbox>,
     pub conversation_id: Option<String>,
@@ -255,19 +261,14 @@ pub struct LoopLimits {
     pub max_no_progress_recoveries: usize,
     /// Optional session budget overrides (merged with `Config::budget`).
     pub budget: crate::config::BudgetConfig,
-    /// Verified pricing metadata used to compute per-request cost.
     pub pricing: Option<crate::model_catalog::ModelPricing>,
     /// Prior cumulative usage carried into this run (for session-wide budgets).
     pub initial_usage: UsageTotals,
-    /// Optional per-tool execution timeout ceiling.
     pub tool_timeout: Option<Duration>,
-    /// Optional image attachments paired with the initial user message.
     pub initial_images: Vec<crate::agent::ImageAttachment>,
-    /// Optional recorder capturing per-user-turn checkpoints and task snapshots during the run.
     pub turn_boundaries: Option<TurnBoundaryRecorder>,
 }
 
-/// Snapshot of session state right as a genuine user turn (initial or steered) enters the loop.
 #[derive(Debug, Clone)]
 pub struct TurnBoundary {
     pub msg_index: usize,
@@ -373,7 +374,6 @@ pub struct LoopResult {
     pub last_request_usage: Option<RequestUsage>,
     pub compactions: usize,
     pub messages: Vec<Message>,
-    /// Full uncompacted conversation messages when compaction ran during this run.
     pub full_messages: Option<Vec<Message>>,
     pub summary: Option<TaskSummary>,
     pub verification: Option<String>,
@@ -383,7 +383,6 @@ pub struct LoopResult {
     pub fallback_models: Vec<String>,
 }
 
-/// Measures token overhead of a complete model request by prompt component.
 pub fn measure_prompt_overhead(req: &Request) -> RequestOverhead {
     let sys_tokens = crate::discipline::compaction::estimate_tokens(&req.system_prompt);
     let schemas_json = serde_json::to_string(&req.tools).unwrap_or_default();
@@ -540,7 +539,6 @@ fn run_loop(
         .clone()
         .or_else(|| context.and_then(|(_, c)| c.provider.as_ref().and_then(|p| p.pricing.clone())));
 
-    // Filter tool schemas based on the active profile's allowlist and model capabilities.
     let tools_unsupported = context
         .and_then(|(_, c)| c.provider.as_ref())
         .is_some_and(|p| {
@@ -913,7 +911,6 @@ fn run_loop(
                     )?;
                 }
             }
-            // Model produced a final response without any tool calls
             if let Some(text) = response.text {
                 let msg = Message {
                     role: Role::Assistant,
@@ -1050,7 +1047,6 @@ fn run_loop(
             break ExitReason::Completed;
         }
 
-        // Assistant invoked one or more tools
         let assistant_call_msg = Message {
             role: Role::Assistant,
             content: response.text.unwrap_or_default(),
@@ -1185,7 +1181,6 @@ fn run_loop(
             } else {
                 None
             };
-            // Defense in depth: reject any tool outside profile allowlist
             limits.emit(ProgressEvent::ToolCall {
                 name: call.name.clone(),
                 summary: call_summary(&call.arguments),
@@ -1365,7 +1360,6 @@ fn run_loop(
                 )?;
             }
         }
-        // Context compaction check if context_window limit is set
         if let Some(window) = limits.context_window.filter(|w| *w > 0) {
             if crate::discipline::compaction::compaction_due(
                 steps,

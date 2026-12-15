@@ -76,7 +76,6 @@ pub fn to_attachment(img: &ClipboardImage, index: usize) -> crate::agent::ImageA
     }
 }
 
-/// Reads an image from the system clipboard if one is present.
 pub fn read_image() -> Result<Option<ClipboardImage>, String> {
     if cfg!(target_os = "macos") {
         read_macos_clipboard_image()
@@ -248,8 +247,7 @@ fn read_linux_clipboard_image() -> Result<Option<ClipboardImage>, String> {
     Ok(None)
 }
 
-/// Copies `text`. Returns true when a platform clipboard tool accepted it; OSC 52 is sent
-/// either way but gives no confirmation.
+/// Returns true when a platform tool accepted the text; OSC 52 is sent either way.
 pub fn copy(text: &str) -> bool {
     let mut out = std::io::stdout();
     let osc = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));

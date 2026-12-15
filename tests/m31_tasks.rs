@@ -191,7 +191,6 @@ fn unfinished_required_task_prevents_verified_completion() {
                 call("run_true_2", "run_command", json!({"command": "true"})),
             ],
         ),
-        // Tries to finish early twice without completing t2, then still stops.
         reply("done!", vec![]),
         reply("still done!", vec![]),
         reply("giving up", vec![]),
@@ -232,9 +231,7 @@ fn completed_task_cannot_substitute_for_actual_verification() {
                 }),
             )],
         ),
-        // Model tries to finish without having run `true`.
         reply("all good", vec![]),
-        // Harness blocks it; model actually runs `true` and finishes.
         reply(
             "running check",
             vec![call("v", "run_command", json!({"command": "true"}))],

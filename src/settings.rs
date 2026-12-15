@@ -19,7 +19,6 @@ pub struct UserSettings {
     /// Items on the TUI status line (`/statusline`). Absent means the default set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statusline: Option<Vec<String>>,
-    /// Optional Vim modal keybindings for the TUI composer (`/vim`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vim_mode: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

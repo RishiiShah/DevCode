@@ -18,7 +18,6 @@ fn test_source_edit_no_test_change_blocked() {
     tool_log.record_file_edit("src/lib.rs", 100);
     tool_log.record_command("cargo test", Some(0), 200);
 
-    // Only source modified, no test files
     let diff = vec![(
         PathBuf::from("src/lib.rs"),
         "fn old() {}".to_string(),
@@ -114,7 +113,6 @@ fn test_test_command_not_run_blocked() {
     let mut tool_log = ToolLog::new();
     tool_log.record_file_edit("src/lib.rs", 100);
     tool_log.record_file_edit("tests/test_lib.rs", 150);
-    // cargo test was NEVER run
 
     let diff = vec![
         (
@@ -147,7 +145,6 @@ fn test_whitespace_only_change_is_class_c_and_allowed_without_test() {
 
     let tool_log = ToolLog::new(); // No tests run
 
-    // Whitespace only difference
     let diff = vec![(
         PathBuf::from("src/lib.rs"),
         "fn hello() {\n    let x = 1;\n}\n".to_string(),
@@ -171,21 +168,17 @@ fn test_skip_tests_audit_chain_integrity() {
     let files2 = vec![PathBuf::from("src/auth.rs")];
     append_skip_tests_audit(root, "cli", &files2, "sha_diff_2", "hotfix bypass 2").unwrap();
 
-    // Verify valid chain
     verify_audit_chain(root).expect("audit chain should be valid");
 
-    // Tamper with audit log: modify first line
     let audit_path = devcode::state::dir(root).join("audit.log");
     let content = fs::read_to_string(&audit_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
     assert_eq!(lines.len(), 2);
 
-    // Tamper with first line's reason
     let tampered_line_0 = lines[0].replace("hotfix bypass 1", "unauthorized edit");
     let tampered_content = format!("{}\n{}\n", tampered_line_0, lines[1]);
     fs::write(&audit_path, tampered_content).unwrap();
 
-    // Verifying chain must now fail!
     let res = verify_audit_chain(root);
     assert!(
         matches!(res, Err(GateError::AuditChainBroken { .. })),
@@ -193,7 +186,6 @@ fn test_skip_tests_audit_chain_integrity() {
         res
     );
 
-    // Delete first line
     let deleted_first_line = format!("{}\n", lines[1]);
     fs::write(&audit_path, deleted_first_line).unwrap();
 

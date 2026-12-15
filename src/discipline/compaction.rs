@@ -17,8 +17,7 @@ pub struct CompactionContext<'a> {
     pub tool_log: &'a ToolLog,
 }
 
-/// Consecutive compactions without a step of new work defeat their purpose (the summary
-/// plus pinned state is not smaller). Require this many steps between compactions.
+/// Consecutive compactions without new work do not shrink history; require steps between them.
 pub const COMPACTION_COOLDOWN_STEPS: usize = 2;
 
 /// Returns true when total tokens burned exceeds 75% of the configured context window.
@@ -29,7 +28,6 @@ pub fn should_compact(total_tokens: u64, context_window: u64) -> bool {
     u128::from(total_tokens) * 4 > u128::from(context_window) * 3
 }
 
-/// `should_compact` with a cooldown after the last compaction.
 pub fn compaction_due(
     step: usize,
     last_compaction_step: Option<usize>,
@@ -53,7 +51,6 @@ pub fn estimate_image_tokens(image: &crate::agent::ImageAttachment) -> u64 {
     1_600 + (image.data.len() as u64 / 1024).min(16_384)
 }
 
-/// Estimated tokens of a message slice, including tool-call arguments, images, and overhead.
 pub fn estimate_message_tokens(messages: &[Message]) -> u64 {
     messages
         .iter()
@@ -92,7 +89,6 @@ pub fn output_reserve(context_window: u64) -> u64 {
     (context_window / 4).clamp(512, 16_384)
 }
 
-/// Output reserve bounded by the active model's documented `max_output_tokens`, if known.
 pub fn output_reserve_for(context_window: u64, max_output_tokens: Option<u64>) -> u64 {
     let base = output_reserve(context_window);
     match max_output_tokens {
@@ -101,13 +97,11 @@ pub fn output_reserve_for(context_window: u64, max_output_tokens: Option<u64>) -
     }
 }
 
-/// Produces a deterministic, model-call-free compacted message history.
-/// Pins the active manifest, current diff, config, and preserves the last test result verbatim.
+/// Deterministic, model-call-free compaction. Pins manifest, current diff, config, and last test result.
 pub fn compact_messages(messages: &[Message], ctx: &CompactionContext) -> Vec<Message> {
     compact_messages_with_ref(messages, ctx, None)
 }
 
-/// Deterministic compaction that optionally includes a recoverable history archive reference.
 pub fn compact_messages_with_ref(
     messages: &[Message],
     ctx: &CompactionContext,
@@ -137,7 +131,6 @@ pub fn compact_messages_bounded(
     )
 }
 
-/// Bounded compaction with explicit active task state preserved across compaction.
 pub fn compact_messages_bounded_with_tasks(
     messages: &[Message],
     ctx: &CompactionContext,
@@ -161,12 +154,10 @@ pub fn compact_messages_bounded_with_tasks(
     if fits(&compacted) {
         return Ok(compacted);
     }
-    // Step 1: shed optional diff body while retaining mandatory constraints, errors, and status.
     compacted = build_compacted(messages, ctx, archive_ref, tasks, false);
     if fits(&compacted) {
         return Ok(compacted);
     }
-    // Step 2: shed optional retained tail turns, keeping only [goal, summary].
     if compacted.len() > 2 {
         let unseen_images = unseen_active_images(messages);
         if !unseen_images.is_empty() && compacted[0].images.is_empty() {
@@ -404,7 +395,6 @@ fn build_compacted(
     let prior = parse_prior_summary(messages);
     let effective_archive = archive_ref.map(str::to_owned).or(prior.archive_ref.clone());
 
-    // 1. Current user request (latest non-tool user message) and preserved original task.
     let users: Vec<&Message> = messages
         .iter()
         .filter(|m| m.role == Role::User && m.tool_call_id.is_none())
@@ -429,7 +419,6 @@ fn build_compacted(
         push_unique(&mut earlier, &format!("- {text}"), 5);
     }
 
-    // 2. Files modified from tool log (bounded for large workspaces)
     let mut modified_files = HashSet::new();
     for entry in &ctx.tool_log.entries {
         if matches!(entry.kind, ToolKind::FileEdit | ToolKind::CommandFileChange) {
@@ -445,7 +434,6 @@ fn build_compacted(
         format!("{:?}", files_list)
     };
 
-    // 3. Last result of the configured test command (not merely the last command run).
     let test_command = ctx.config.verification.test_command.as_deref();
     let last_test = ctx.tool_log.entries.iter().rev().find(|e| {
         e.kind == ToolKind::RunCommand && test_command.is_none_or(|command| e.detail == command)
@@ -477,7 +465,6 @@ fn build_compacted(
         None => "no test command configured".to_string(),
     };
 
-    // 4. Constraints, architectural decisions, rejected approaches, unresolved errors, active state
     let constraints = extract_constraints_and_decisions(messages, &prior.constraints);
     let constraints_block = if constraints.is_empty() {
         "- none".to_string()
@@ -504,7 +491,6 @@ fn build_compacted(
         verification
     );
 
-    // 5. Pinned Configuration & Active Manifest
     let pinned_config = format!(
         "Test Command: {:?}, Test Globs: {:?}",
         ctx.config.verification.test_command, ctx.config.verification.test_globs
@@ -520,7 +506,6 @@ fn build_compacted(
         None => "No active manifest pinned".to_string(),
     };
 
-    // 6. Bounded diff section
     let diff_section = if !include_diff {
         if ctx.current_diff.is_empty() {
             String::new()
@@ -553,7 +538,6 @@ fn build_compacted(
         _ => String::new(),
     };
 
-    // 7. Build harness summary text
     let summary_text = format!(
         "{SUMMARY_HEADER}\n\
          Goal (the user's current request): {initial_goal}\n\
@@ -580,7 +564,6 @@ fn build_compacted(
         },
     );
 
-    // 8. Compact intermediate messages: retain goal, summary, and recent turns cleanly
     let unseen_idx = unseen_active_user_index(messages);
     let mut unseen_images = unseen_idx
         .map(|idx| messages[idx].images.clone())
@@ -835,7 +818,6 @@ mod tests {
             config: &cfg,
             tool_log: &log,
         };
-        // Older turn had an image + assistant reply; newest unseen user prompt has a fresh image.
         let msgs = vec![
             Message::user_with_images("old task", vec![old_img]),
             Message::assistant("done old task", Vec::new()),

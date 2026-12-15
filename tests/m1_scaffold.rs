@@ -60,7 +60,6 @@ fn test_cli_missing_configuration_and_manifest() {
 
     let root = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
-    // Root execution
     let output_root = ProcessCommand::new(binary)
         .arg("prompt")
         .current_dir(root.path())
@@ -72,7 +71,6 @@ fn test_cli_missing_configuration_and_manifest() {
     let stderr_root = String::from_utf8_lossy(&output_root.stderr);
     assert!(stderr_root.contains("devcode auth login"));
 
-    // Rollback subcommand
     let output_rollback = ProcessCommand::new(binary)
         .arg("rollback")
         .current_dir(root.path())
@@ -82,7 +80,6 @@ fn test_cli_missing_configuration_and_manifest() {
     let stderr_rollback = String::from_utf8_lossy(&output_rollback.stderr);
     assert!(stderr_rollback.contains("no manifest found"));
 
-    // Rollback with step
     let output_rollback_step = ProcessCommand::new(binary)
         .args(["rollback", "--step", "3"])
         .current_dir(root.path())
@@ -95,25 +92,21 @@ fn test_cli_missing_configuration_and_manifest() {
 
 #[test]
 fn test_cli_parsing_structure() {
-    // Default profile is build
     let cli = Cli::try_parse_from(["devcode", "do something"]).unwrap();
     assert_eq!(cli.profile, Profile::Build);
     assert_eq!(cli.prompt.as_deref(), Some("do something"));
     assert_eq!(cli.command, None);
 
-    // Profile ask
     let cli = Cli::try_parse_from(["devcode", "--profile", "ask", "explain this"]).unwrap();
     assert_eq!(cli.profile, Profile::Ask);
     assert_eq!(cli.prompt.as_deref(), Some("explain this"));
     assert_eq!(cli.command, None);
 
-    // Profile plan
     let cli = Cli::try_parse_from(["devcode", "--profile", "plan"]).unwrap();
     assert_eq!(cli.profile, Profile::Plan);
     assert_eq!(cli.prompt, None);
     assert_eq!(cli.command, None);
 
-    // Rollback subcommand
     let cli = Cli::try_parse_from(["devcode", "rollback", "--step", "5"]).unwrap();
     assert_eq!(cli.command, Some(Command::Rollback { step: Some(5) }));
 }
@@ -149,7 +142,6 @@ fn test_config_valid_file() {
 
 #[test]
 fn test_config_unknown_field_names_the_field() {
-    // Root level unknown field
     let json_root = r#"{
         "unexpected_field": "val"
     }"#;
@@ -160,7 +152,6 @@ fn test_config_unknown_field_names_the_field() {
         "error should name unexpected_field: {msg_root}"
     );
 
-    // Verification level unknown field
     let json_verif = r#"{
         "verification": {
             "unknown_verif_prop": 123
@@ -173,7 +164,6 @@ fn test_config_unknown_field_names_the_field() {
         "error should name unknown_verif_prop: {msg_verif}"
     );
 
-    // Sandbox level unknown field
     let json_sandbox = r#"{
         "sandbox": {
             "extra_sandbox_option": true

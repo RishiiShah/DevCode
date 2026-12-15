@@ -199,7 +199,6 @@ fn anthropic_attaches_ephemeral_cache_control_only_for_cacheable_prefixes() {
     };
     let adapter = Anthropic::new(cfg).unwrap();
 
-    // Small prompt (< 1024 tokens): system remains plain string, no wasted cache markers.
     let small_req = Request {
         system_prompt: "repo rules".into(),
         messages: vec![Message::user("hi")],
@@ -208,7 +207,6 @@ fn anthropic_attaches_ephemeral_cache_control_only_for_cacheable_prefixes() {
     let small_body = adapter.request_body(&small_req, None).unwrap();
     assert_eq!(small_body["system"], "repo rules");
 
-    // Large cacheable prefix (>= 1024 tokens): ephemeral cache_control attached on system & last tool.
     let large_sys = "rule line for prompt caching verification\n".repeat(120);
     let large_req = Request {
         system_prompt: large_sys.clone(),
@@ -244,7 +242,6 @@ fn anthropic_attaches_ephemeral_cache_control_only_for_cacheable_prefixes() {
 fn read_glob_and_grep_truncate_with_pagination_references() {
     let dir = tempfile::tempdir().unwrap();
 
-    // 1. read_file > TOOL_OUTPUT_CAP yields line-based pagination footer and reachable page 2.
     let mut big_file = String::new();
     for i in 1..=900 {
         big_file.push_str(&format!("line {i:04}: {}\n", "x".repeat(40)));
@@ -274,7 +271,6 @@ fn read_glob_and_grep_truncate_with_pagination_references() {
     .unwrap();
     assert!(page2.contains(&format!("{next_start:4} | line {next_start:04}:")));
 
-    // 2. glob pagination offset & limit
     for i in 0..10 {
         fs::write(dir.path().join(format!("f_{i:02}.rs")), "// hi\n").unwrap();
     }
@@ -291,7 +287,6 @@ fn read_glob_and_grep_truncate_with_pagination_references() {
     assert!(g2.contains("f_04.rs"), "{g2}");
     assert!(!g2.contains("f_00.rs"), "{g2}");
 
-    // 3. grep pagination offset & max_results
     fs::write(
         dir.path().join("matches.txt"),
         (1..=10)
@@ -367,7 +362,6 @@ fn oversized_tool_output_is_bounded_and_recoverable_via_read_tool_output() {
         }),
     ]);
 
-    // Step 1 alone to capture the bounded observation + ref_id cleanly.
     let single = ScriptedModel::new(vec![
         Ok(Response {
             text: None,
@@ -417,7 +411,6 @@ fn oversized_tool_output_is_bounded_and_recoverable_via_read_tool_output() {
         .unwrap()
         .to_owned();
 
-    // Verify full output is preserved in full_messages and via read_tool_output tool.
     let full_msg = res
         .full_messages
         .as_ref()
@@ -442,7 +435,6 @@ fn oversized_tool_output_is_bounded_and_recoverable_via_read_tool_output() {
         .expect("read_tool_output");
     assert!(page.contains("entry 0800:"), "{page}");
 
-    // Path traversal or bad ref_id must fail safely.
     assert!(tools
         .execute(&ToolCall {
             id: "r2".into(),

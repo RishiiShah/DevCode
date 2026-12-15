@@ -1,9 +1,6 @@
 //! Where DevCode keeps per-project state: rollback snapshots, manifests, recovery copies,
 //! managed-process logs, the audit log, traces and saved conversations.
-//!
-//! The state lives outside the project, as gemini-cli keeps checkpoints in
-//! `~/.gemini/history/<project>` and Codex keeps sessions in `~/.codex/sessions`. Inside the
-//! workspace, a command such as `rm -rf` could delete the snapshots that rollback depends on.
+//! Inside the workspace, `rm -rf` could delete the snapshots rollback depends on.
 
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};

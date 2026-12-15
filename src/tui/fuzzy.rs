@@ -58,7 +58,6 @@ pub fn filter_ranked_indices(items: &[String], needle: &str) -> Vec<usize> {
     hits.into_iter().map(|(i, _)| i).collect()
 }
 
-/// Items with a positive fuzzy score for `needle`, highest score first (stable tie-break).
 pub fn filter_ranked<'a>(items: &'a [String], needle: &str) -> Vec<&'a str> {
     filter_ranked_indices(items, needle)
         .into_iter()

@@ -90,7 +90,6 @@ fn test_ask_and_plan_tool_list_contains_no_mutating_tools() {
         assert_eq!(reqs.len(), 1);
         let sent_tools = &reqs[0].tools;
 
-        // Tool schemas sent to model in ask/plan must contain read_file and NOT write_file
         let tool_names: Vec<String> = sent_tools.iter().map(|t| t.name.clone()).collect();
         assert!(tool_names.contains(&"read_file".to_string()));
         assert!(
@@ -111,7 +110,6 @@ fn test_forced_call_to_write_file_in_ask_returns_error_and_does_not_mutate() {
         was_called: Arc::clone(&write_called),
     });
 
-    // Model attempts a forced write_file call in ask profile
     let responses = vec![
         Ok(Response {
             text: None,
@@ -136,13 +134,11 @@ fn test_forced_call_to_write_file_in_ask_returns_error_and_does_not_mutate() {
     let res = run_agent_loop(Profile::Ask, &model, &tools, "Force write", &limits).unwrap();
     assert_eq!(res.exit_reason, ExitReason::Completed);
 
-    // Verify write tool was NOT executed
     assert!(
         !write_called.load(Ordering::SeqCst),
         "write_file execute must not be called in ask profile"
     );
 
-    // Verify error observation was returned to model
     let obs = res
         .messages
         .iter()
@@ -159,22 +155,18 @@ fn test_forced_call_to_write_file_in_ask_returns_error_and_does_not_mutate() {
 fn test_slash_commands_switch_profiles() {
     let mut profile = Profile::Build;
 
-    // Switch to ask
     let handled = handle_slash_command("/ask", &mut profile);
     assert!(handled);
     assert_eq!(profile, Profile::Ask);
 
-    // Switch to plan
     let handled = handle_slash_command("  /plan  ", &mut profile);
     assert!(handled);
     assert_eq!(profile, Profile::Plan);
 
-    // Switch to build
     let handled = handle_slash_command("/build", &mut profile);
     assert!(handled);
     assert_eq!(profile, Profile::Build);
 
-    // Unknown command
     let handled = handle_slash_command("/unknown", &mut profile);
     assert!(!handled);
     assert_eq!(profile, Profile::Build);

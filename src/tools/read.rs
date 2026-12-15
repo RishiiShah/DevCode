@@ -6,7 +6,6 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Reads file contents with exact 1-based inclusive line slicing.
 /// Paths are canonicalized against root to prevent directory traversal.
 /// Binary files are reported, not dumped. Per-call output cap is enforced.
 pub fn read_file(

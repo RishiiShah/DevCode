@@ -25,7 +25,6 @@ pub enum Cmd {
     Connections,
     SwitchProvider,
     Rollback(Option<usize>),
-    /// Re-read `.devcode.json` (after `/init` wrote it).
     Reload,
     ListModels,
     ListEfforts,
@@ -33,40 +32,28 @@ pub enum Cmd {
     SetProvider(String),
     /// `None` clears the effort setting.
     SetEffort(Option<String>),
-    /// Forget the conversation (`/clear`).
     ClearHistory,
-    /// Manually compact the conversation (`/compact`).
     Compact,
-    /// Save the status line items (`/statusline`).
     SaveStatusline(Vec<String>),
-    /// Persist optional Vim composer mode (`/vim`).
     SetVim(bool),
     /// Saved conversations for `/resume`.
     ListConversations,
     /// Continue a saved conversation; empty means the latest.
     Resume(String),
-    /// Inspect or modify structured tasks (`/tasks ...`).
     Tasks(Option<String>),
-    /// Show detailed token, cache, and cost usage (`/usage`).
     Usage,
-    /// Show the workspace diff in a scrollable modal (`/diff`).
     Diff,
     /// Export the saved conversation to a create-new path (`/export PATH`).
     Export(String),
-    /// Fork the active or a selected saved conversation (`/fork [ID]`).
     Fork(String),
-    /// Show conversation branching tree (`/tree`).
     Tree,
-    /// List prompt rewind points in the active conversation (`/rewind` / double-Esc).
     RewindList,
     /// Rewind (or branch) the active conversation to before 1-based `turn`.
     Rewind {
         turn: usize,
         mode: crate::RewindMode,
     },
-    /// Search user prompts saved in recent conversations (`Ctrl-R`).
     PromptHistory,
-    /// Scan bounded workspace paths for composer mentions (`@`).
     FileMentions,
 }
 
@@ -80,44 +67,30 @@ pub enum Ev {
     Shell(Result<String, String>),
     Failed(String),
     Info(Vec<String>),
-    /// Provider label and context window after a connect, reload or switch.
     Provider(String, Option<u64>, Option<&'static str>),
-    /// Updated context window after background catalog refresh.
     ContextWindow(Option<u64>, Option<&'static str>),
     Models(Result<Vec<String>, String>),
-    /// Credentialed providers for the quick switcher.
     Connections(Vec<String>),
     /// Effort values the current model accepts (empty: none).
     Efforts(Vec<String>),
-    /// Managed background processes still running.
     Processes(usize),
     /// Saved conversations as (picker label, id), newest first.
     Conversations(Vec<(String, String)>),
-    /// Corrupt or unreadable saved conversation files, with diagnostics.
     ConversationDiagnostics(Vec<(std::path::PathBuf, String)>),
-    /// A saved conversation was loaded; its messages rebuild the transcript.
     Resumed(
         Vec<crate::agent::Message>,
         Vec<crate::conversation::SavedToolResult>,
     ),
-    /// Manual compaction finished.
     Compacted {
         summary: String,
         estimated_tokens: u64,
     },
-    /// Result of `/diff`.
     Diff(Result<String, String>),
-    /// Bounded, newest-first prompt history for fuzzy search.
     PromptHistory(Vec<String>),
-    /// Current conversation forked to a new id.
     Forked(String),
-    /// Conversation tree rows `(display_label, conversation_id)` for `/tree`.
     Tree(Vec<(String, String)>),
-    /// Rewind points in the active conversation for `/rewind` / double-Esc.
     RewindPoints(Vec<crate::RewindPoint>),
-    /// Active conversation rewound (or forked) to an earlier prompt.
     Rewound(Box<crate::RewindOutcome>),
-    /// Workspace-relative file candidates for the `@` picker.
     FileMentions(Vec<String>),
 }
 
@@ -262,8 +235,7 @@ fn switched(
     });
 }
 
-/// After connect / provider switch / reload, fetch the catalog so `/model` is ready
-/// (same pattern as peer TUIs that populate a model picker on auth).
+/// Fetches the catalog after connect, switch or reload so `/model` is ready.
 fn prefetch_models(session: &Session, events: &Sender<Ev>) {
     let result = session.list_models().map_err(|e| e.to_string());
     let ok = result.is_ok();

@@ -98,7 +98,6 @@ fn sink_and_stream_emits_prefixes_without_complete() {
     assert_final_hello(&result);
     assert_eq!(*completes.lock().unwrap(), 0);
     assert_eq!(*streams.lock().unwrap(), 1);
-    // The loop also emits the finished assistant text; the TUI drops that repeat.
     assert_eq!(
         assistant_texts(&events.lock().unwrap()),
         vec!["hel", "hello", "hello"]

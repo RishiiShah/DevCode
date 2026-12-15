@@ -1,4 +1,3 @@
-//! Codex / Claude Code style bottom sheets and overlays: native canvas, top hairline rule, crisp choices.
 use super::super::app::{App, ApprovalChoice, Modal, PickKind, CONFIRM_CHOICES, EDIT_CHOICES};
 use super::super::{syntax::Syntax, theme};
 use super::{centered_column, split_row};

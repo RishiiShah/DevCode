@@ -70,7 +70,6 @@ fn find_osc11_span(bytes: &[u8]) -> Option<(usize, usize, Option<TerminalBackgro
     Some((start, start + 5 + end_rel + term_len, bg))
 }
 
-/// Extracts an OSC 11 response if complete, returning any unrelated bytes before/after it.
 pub fn strip_osc11_reply(bytes: &[u8]) -> (Option<TerminalBackground>, Vec<u8>) {
     let Some((start, end, bg)) = find_osc11_span(bytes) else {
         return (None, bytes.to_vec());
@@ -81,7 +80,6 @@ pub fn strip_osc11_reply(bytes: &[u8]) -> (Option<TerminalBackground>, Vec<u8>) 
     (bg, rest)
 }
 
-/// Decodes raw early terminal input bytes captured during startup probing into crossterm Events.
 pub fn decode_early_events(bytes: &[u8]) -> Vec<Event> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -239,8 +237,7 @@ pub fn detect_terminal_background_with(
     probe_osc11().or_else(|| colorfgbg.and_then(parse_colorfgbg))
 }
 
-/// Probes the terminal background (requires raw mode to already be enabled), returning
-/// the detected background plus any unrelated early input events read during probing.
+/// Requires raw mode. Returns the background plus early input events read while probing.
 pub fn detect_terminal_background() -> (Option<TerminalBackground>, Vec<Event>) {
     let colorfgbg = std::env::var("COLORFGBG").ok();
     let (osc_bg, raw_rest) = probe_osc11_tty();
@@ -369,7 +366,6 @@ pub fn resolve_link_url(target: &str, workspace_root: Option<&Path>) -> Option<S
 struct RowText {
     y: u16,
     text: String,
-    /// `(byte_start, byte_end, x_start, x_end, underlined_accent)` per visible glyph.
     glyphs: Vec<(usize, usize, u16, u16, bool)>,
 }
 
@@ -437,7 +433,6 @@ fn target_after_label(rest: &str) -> Option<(usize, usize, &str)> {
     Some((2, 2 + close, target))
 }
 
-/// Scans rendered transcript rows inside `area` for `[label](target)` and bare URLs.
 pub fn collect_transcript_links(
     buffer: &Buffer,
     area: Rect,
@@ -668,7 +663,6 @@ fn to_ct_color(color: Color) -> CtColor {
     }
 }
 
-/// Synchronizes OSC 8 hyperlinks against the previous frame's state, skipping unchanged redraws.
 pub fn sync_osc8_links(
     out: &mut impl Write,
     buffer: &Buffer,
@@ -689,7 +683,6 @@ pub fn sync_osc8_links(
     Ok(true)
 }
 
-/// Emits OSC 8 hyperlinks over existing rendered cells inside `buffer`.
 pub fn write_osc8_links(
     out: &mut impl Write,
     buffer: &Buffer,

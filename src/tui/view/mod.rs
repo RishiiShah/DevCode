@@ -1,4 +1,3 @@
-//! Claude Code / Codex style TUI renderer: native canvas, minimal intro card, hairline composer.
 mod composer;
 mod header;
 mod modals;
@@ -162,7 +161,6 @@ pub(super) fn label_parts(label: &str) -> (&str, &str, Option<&str>) {
     (provider, model, effort)
 }
 
-/// Abbreviate a raw model identifier into a compact user-facing model name.
 pub(super) fn short_model_name(provider: &str, model: &str) -> String {
     let raw = if model.is_empty() { provider } else { model };
     let base = raw.rsplit('/').next().unwrap_or(raw);
@@ -190,7 +188,6 @@ pub(super) fn short_model_name(provider: &str, model: &str) -> String {
 }
 
 fn strip_date_suffix(s: &str) -> Option<&str> {
-    // Match `-YYYY-MM-DD` (11 bytes) or `-YYYYMMDD` (9 bytes).
     if s.len() > 11 {
         let (head, tail) = s.split_at(s.len() - 11);
         let b = tail.as_bytes();
@@ -473,12 +470,10 @@ mod tests {
         app.items.push(Item::User("hello".into()));
         let buf = render_buffer(&mut app, 90, 24);
         assert_eq!(buf[(1, 0)].bg, theme::surface_canvas());
-        // Shaded user prompt card inside transcript.
         let user_y = (0..20)
             .find(|&y| buf[(1, y)].bg == theme::surface_user())
             .expect("user prompt has shaded surface");
         assert!(user_y > 0);
-        // Composer keeps native canvas with hairline borders.
         assert_eq!(buf[(10, 21)].bg, theme::surface_canvas());
     }
 
@@ -1550,7 +1545,6 @@ mod tests {
         );
         app.items.push(Item::User("hello".into()));
         let buf = render_buffer(&mut app, 160, 24);
-        // On a 160-col screen, shaded user row spans 2..158 (proper width, not clamped to 100).
         let user_y = (0..20)
             .find(|&y| buf[(4, y)].bg == theme::surface_user())
             .expect("user prompt shaded");
@@ -1559,14 +1553,12 @@ mod tests {
         assert_eq!(buf[(157, user_y)].bg, theme::surface_user());
         assert_eq!(buf[(158, user_y)].bg, theme::surface_canvas());
 
-        // Hiding "model" removes the model name while keeping mode visible.
         app.statusline.retain(|s| s != "model");
         let hidden_model = render(&mut app, 160, 24);
         let row = footer_row(&hidden_model);
         assert!(row.contains("▸ build mode"), "{row}");
         assert!(!row.contains("nemotron"), "{row}");
 
-        // Statusline interactive modal renders checkmarks.
         app.modal = Some(Modal::Picker {
             kind: PickKind::Statusline,
             items: super::super::app::STATUSLINE_ITEMS

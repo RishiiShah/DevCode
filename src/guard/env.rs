@@ -1,4 +1,3 @@
-/// Returns true if the environment variable name is considered sensitive and must be stripped.
 pub fn is_sensitive_env_var(key: &str) -> bool {
     key.starts_with("AWS_")
         || key == "GITHUB_TOKEN"

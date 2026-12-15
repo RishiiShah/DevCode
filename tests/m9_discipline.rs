@@ -57,7 +57,6 @@ fn test_scope_contract_in_scope_and_out_of_scope() {
     let scope = ScopeContract::new();
     let tool = DeclareScopeTool::new(scope.clone());
 
-    // Execute declare_scope tool
     let args = serde_json::json!({
         "files": ["src/in_scope.rs"],
         "reason": "implement feature X"
@@ -74,7 +73,6 @@ fn test_scope_contract_in_scope_and_out_of_scope() {
     let mut tool_log = ToolLog::new();
     let mut summary = TaskSummary::default();
 
-    // 1. In-scope edit with auto-approve does NOT prompt
     {
         let input = Cursor::new(b"");
         let mut output = Vec::new();
@@ -99,9 +97,7 @@ fn test_scope_contract_in_scope_and_out_of_scope() {
         assert_eq!(summary.files_edited, 1);
     }
 
-    // 2. Out-of-scope edit prompts with "outside declared scope" even with auto-approve
     {
-        // User rejects out-of-scope edit
         let input = Cursor::new(b"n\n");
         let mut output = Vec::new();
         let mut prompt = ApprovalPrompt::new(input, &mut output, true, true);
@@ -134,7 +130,6 @@ fn test_scope_contract_in_scope_and_out_of_scope() {
         );
     }
 
-    // 3. Out-of-scope edit approved by user
     {
         let input = Cursor::new(b"yes\n");
         let mut output = Vec::new();
@@ -184,7 +179,6 @@ fn test_dependency_addition_prompts_and_logs_justification() {
         new_cargo
     ));
 
-    // Non-dependency edit does not flag
     let version_bump_cargo = "[package]\nname = \"my-pkg\"\nversion = \"0.2.0\"\n";
     assert!(!has_dependency_addition(
         Path::new("Cargo.toml"),
@@ -192,7 +186,6 @@ fn test_dependency_addition_prompts_and_logs_justification() {
         version_bump_cargo
     ));
 
-    // Verify other dependency manifests
     assert!(is_dependency_manifest(Path::new("package.json")));
     assert!(is_dependency_manifest(Path::new("pyproject.toml")));
     assert!(is_dependency_manifest(Path::new("go.mod")));
@@ -202,7 +195,6 @@ fn test_dependency_addition_prompts_and_logs_justification() {
     let mut tool_log = ToolLog::new();
     let mut summary = TaskSummary::default();
 
-    // User provides justification for adding dependency
     let input = Cursor::new(b"serde needed for json config\n");
     let mut output = Vec::new();
     let mut prompt = ApprovalPrompt::new(input, &mut output, true, true);
@@ -223,7 +215,6 @@ fn test_dependency_addition_prompts_and_logs_justification() {
     assert!(ok, "dependency edit should be approved with justification");
     assert_eq!(summary.dependencies_added, 1);
 
-    // Verify justification was recorded in ToolLog
     let just_entry = tool_log
         .entries
         .iter()
@@ -238,7 +229,6 @@ fn test_dependency_addition_prompts_and_logs_justification() {
 fn test_compaction_triggers_at_threshold_and_preserves_pinned_and_test_result() {
     let context_window = 1000;
 
-    // Threshold check (> 75%)
     assert!(!should_compact(700, context_window));
     assert!(!should_compact(750, context_window));
     assert!(should_compact(751, context_window));
@@ -312,17 +302,13 @@ fn test_compaction_triggers_at_threshold_and_preserves_pinned_and_test_result() 
         .content
         .contains("--- HARNESS DETERMINISTIC COMPACTION SUMMARY ---"));
 
-    // 1. Pinned config preserved
     assert!(summary_msg.content.contains("cargo test --quiet"));
 
-    // 2. Pinned active manifest preserved
     assert!(summary_msg.content.contains("compact_sess_1"));
     assert!(summary_msg.content.contains("Step: 4"));
 
-    // 3. Pinned current diff preserved
     assert!(summary_msg.content.contains(current_diff));
 
-    // 4. Last test result preserved verbatim
     let expected_test_record = format!(
         "Command: '{}', Exit Code: Some(0), Timestamp: 200",
         test_cmd_verbatim
@@ -332,7 +318,6 @@ fn test_compaction_triggers_at_threshold_and_preserves_pinned_and_test_result() 
         "Compacted summary must preserve last test result verbatim"
     );
 
-    // 5. Long tool output in retained messages truncated
     let last_msg = compacted.last().unwrap();
     assert!(last_msg
         .content

@@ -1,8 +1,5 @@
-//! Lightweight structured task execution state (DC-004).
-//!
-//! Kept optional: trivial requests never create tasks and pay zero prompt or step overhead.
-//! Multi-step tasks can track pending/in-progress/completed/failed/blocked items with optional
-//! verification commands, persisted across compaction and session resume.
+//! Structured task state (DC-004). Optional: trivial requests create no tasks and pay no step overhead.
+//! Status set: pending, in-progress, completed, failed, blocked. Tasks persist across compaction and resume.
 
 use crate::agent::tool::Tool;
 use serde::{Deserialize, Serialize};

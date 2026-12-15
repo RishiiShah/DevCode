@@ -43,7 +43,6 @@ pub fn is_generated_artifact(path: &Path) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "pyc" | "pyo"))
 }
 
-/// Classifies a set of file diffs.
 /// Class C only when the change is whitespace-only (equal after stripping whitespace).
 /// Everything else is Class A. Class B is empty.
 pub fn classify_diff(modified_files: &[(PathBuf, String, String)]) -> ChangeClass {

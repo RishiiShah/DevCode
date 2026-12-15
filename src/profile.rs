@@ -23,7 +23,6 @@ impl Profile {
         }
     }
 
-    /// Returns true if the named tool is allowed in this profile.
     /// In `ask` and `plan`, only read-only exploration tools are allowed.
     /// In `build`, all tools are allowed.
     pub fn is_tool_allowed(&self, tool_name: &str) -> bool {

@@ -25,7 +25,7 @@ fn sha256_digest(input: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Appends a new JSON audit log entry with an unbroken hash chain to `audit.log` in the project's state dir.
+/// Appends a hash-chained JSON entry to `audit.log` in the project state dir.
 pub fn append_skip_tests_audit(
     root: &Path,
     actor: &str,
@@ -81,7 +81,6 @@ pub fn append_skip_tests_audit(
     Ok(())
 }
 
-/// Verifies that `audit.log` in the project's state dir contains an unbroken hash chain.
 /// Returns an error if any entry was tampered with, deleted, or corrupted.
 pub fn verify_audit_chain(root: &Path) -> Result<(), GateError> {
     let audit_path = crate::state::dir(root).join("audit.log");

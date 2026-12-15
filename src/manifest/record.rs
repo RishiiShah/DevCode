@@ -80,7 +80,6 @@ pub fn record_path(root: &Path, rel_path: &Path) -> Result<PathRecord, ManifestE
             blob_ref: None,
         })
     } else {
-        // Regular file
         let content = fs::read(&full_path).map_err(ManifestError::Io)?;
         let blob_hash = store_blob(root, &content)?;
         Ok(PathRecord {

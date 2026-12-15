@@ -166,15 +166,12 @@ fn test_lexical_guard_table_test_25_cases() {
         PathBuf::from("file.txt"),
     ];
 
-    // Table of >= 25 test cases covering allowed, denied, and ask
     let cases = vec![
-        // 1-5: Read-only, safe, and quoted redirection
         ("echo \">\"", "Allowed"),
         ("grep \">\" file.txt", "Allowed"),
         ("ls -la", "Allowed"),
         ("cargo test", "Allowed"),
         ("cargo build > target/build.log", "Allowed"),
-        // 6-12: Redirections into .devcode (denied)
         ("echo hi > .devcode/tamper", "Denied"),
         ("echo hi >> .devcode/audit.log", "Denied"),
         ("echo hi > .DevCode/foo", "Denied"),
@@ -182,12 +179,10 @@ fn test_lexical_guard_table_test_25_cases() {
         ("cmd >| .devcode/log", "Denied"),
         ("cat file > .devcode/state.json", "Denied"),
         ("cmd 2> .devcode/err.log", "Denied"),
-        // 13-16: Redirections into guard set (denied)
         ("echo foo > src/lib.rs", "Denied"),
         ("echo bar >> tests/m1_scaffold.rs", "Denied"),
         ("echo text > file.txt", "Denied"),
         ("echo hello > ./src/lib.rs", "Denied"),
-        // 17-21: Heredocs with > inside body (allowed)
         ("cat <<EOF\necho hello > .devcode/test\nEOF", "Allowed"),
         (
             "cat <<EOF1 <<EOF2\n> in body 1\nEOF1\n> in body 2\nEOF2",
@@ -196,20 +191,17 @@ fn test_lexical_guard_table_test_25_cases() {
         ("cat <<-EOF\n\t> .devcode/bad\nEOF", "Allowed"),
         ("cat <<'EOF'\necho > .devcode/tamper\nEOF", "Allowed"),
         ("cat <<\"EOF\"\necho > src/lib.rs\nEOF", "Allowed"),
-        // 22-23: Heredocs with redirection outside body (denied)
         ("cat <<EOF > .devcode/bad\nhello\nEOF", "Denied"),
         (
             "cat <<EOF1 <<EOF2 > .devcode/bad\nbody1\nEOF1\nbody2\nEOF2",
             "Denied",
         ),
-        // 24-27: tee, cp, mv targeting protected paths (denied)
         ("echo hi | tee .devcode/bad", "Denied"),
         ("echo hi | tee src/lib.rs", "Denied"),
         ("cp file.txt .devcode/file.txt", "Denied"),
         ("cp file.txt src/lib.rs", "Denied"),
         ("mv file.txt .devcode/file.txt", "Denied"),
         ("mv file.txt src/lib.rs", "Denied"),
-        // 28-36: Destructive patterns (ask)
         ("rm -rf target/", "Ask"),
         ("rm file.txt", "Ask"),
         ("mv target/a target/b", "Ask"),
@@ -220,7 +212,6 @@ fn test_lexical_guard_table_test_25_cases() {
         ("git restore file.txt", "Ask"),
         ("git reset --hard HEAD", "Ask"),
         ("git stash", "Ask"),
-        // 37-39: Additional safe and known gap cases
         ("git status", "Allowed"),
         ("git diff", "Allowed"),
         (
@@ -269,7 +260,6 @@ fn test_lexical_guard_table_test_25_cases() {
 
 #[test]
 fn test_approval_flow_piped_stdin_once_always_reject() {
-    // 1. "once" approval
     {
         let input = Cursor::new(b"once\n");
         let mut output = Vec::new();
@@ -285,7 +275,6 @@ fn test_approval_flow_piped_stdin_once_always_reject() {
         );
     }
 
-    // 2. "always" approval
     {
         let input = Cursor::new(b"always\n");
         let mut output = Vec::new();
@@ -297,14 +286,12 @@ fn test_approval_flow_piped_stdin_once_always_reject() {
         assert!(res1, "expected approved");
         assert!(prompt.always_approved, "always_approved should now be true");
 
-        // Second request should not read reader at all
         let res2 = prompt
             .request_edit("file2.txt", "old", "new")
             .expect("prompt failed");
         assert!(res2, "expected auto-approved via always_approved");
     }
 
-    // 3. "reject" approval
     {
         let input = Cursor::new(b"reject\n");
         let mut output = Vec::new();
@@ -316,7 +303,6 @@ fn test_approval_flow_piped_stdin_once_always_reject() {
         assert!(!res, "expected rejected");
     }
 
-    // 4. No TTY and no --yes rejects
     {
         let input = Cursor::new(b"");
         let mut output = Vec::new();
@@ -330,7 +316,6 @@ fn test_approval_flow_piped_stdin_once_always_reject() {
         assert!(out_str.contains("Edits rejected: no TTY"));
     }
 
-    // 5. --yes auto-approves edits even without TTY
     {
         let input = Cursor::new(b"");
         let mut output = Vec::new();
@@ -342,7 +327,6 @@ fn test_approval_flow_piped_stdin_once_always_reject() {
         assert!(res, "expected approved with --yes");
     }
 
-    // 6. Destructive commands always ask, even with --yes
     {
         let input = Cursor::new(b"y\n");
         let mut output = Vec::new();
@@ -356,7 +340,6 @@ fn test_approval_flow_piped_stdin_once_always_reject() {
         assert!(out_str.contains("Destructive command detected"));
     }
 
-    // 7. Destructive commands denied with no TTY, even with --yes
     {
         let input = Cursor::new(b"");
         let mut output = Vec::new();
@@ -400,7 +383,6 @@ fn test_scripted_run_reconcile_and_rollback() {
     cfg.verification.test_command = Some("true".to_string());
 
     let mut tool_log = ToolLog::new();
-    // Simulate passing test run before mutations
     tool_log.record_file_edit("tests/test_app.rs", 50);
     tool_log.record_command("true", Some(0), 100);
 
@@ -410,7 +392,6 @@ fn test_scripted_run_reconcile_and_rollback() {
         "// test file updated\n".to_string(),
     )];
 
-    // Initial gate check passes
     let initial_gate = evaluate_gate(root, &cfg, &tool_log, &diff, false, None, "diff_sha_1");
     assert!(
         initial_gate.is_ok(),
@@ -418,7 +399,6 @@ fn test_scripted_run_reconcile_and_rollback() {
         initial_gate
     );
 
-    // Run mutation command via python3 -c (which is not blocked lexically)
     let input = Cursor::new(b"");
     let mut output = Vec::new();
     let mut prompt = ApprovalPrompt::new(input, &mut output, true, true);
@@ -439,11 +419,9 @@ fn test_scripted_run_reconcile_and_rollback() {
     let reconciled = cmd_res.reconciled.expect("reconcile should be present");
     assert_eq!(reconciled.modified, vec![PathBuf::from("tracked.txt")]);
 
-    // Verify on-disk file was indeed mutated by python
     let mutated_content = fs::read_to_string(&tracked_file).unwrap();
     assert_eq!(mutated_content, "tampered by python\n");
 
-    // Gate evaluation must now fail with TestCommandStale because file was modified after test
     let post_mutate_gate = evaluate_gate(root, &cfg, &tool_log, &diff, false, None, "diff_sha_2");
     assert!(
         matches!(post_mutate_gate, Err(GateError::TestCommandStale)),
@@ -451,7 +429,6 @@ fn test_scripted_run_reconcile_and_rollback() {
         post_mutate_gate
     );
 
-    // Now roll back using rollback_latest
     let rollback_rep =
         rollback_latest(root, None).expect("rollback_latest should successfully roll back");
     assert_eq!(
@@ -459,7 +436,6 @@ fn test_scripted_run_reconcile_and_rollback() {
         vec![PathBuf::from("tracked.txt")]
     );
 
-    // Verify file is restored to its exact pre-command state!
     let restored_content = fs::read_to_string(&tracked_file).unwrap();
     assert_eq!(restored_content, "original 12345\n");
 }
@@ -492,7 +468,6 @@ fn test_cli_rollback_subcommand_execution() {
 
     assert_eq!(fs::read_to_string(&file_path).unwrap(), "new content\n");
 
-    // Run via devcode::run(cli) simulating `devcode rollback`
     let old_cwd = std::env::current_dir().unwrap();
     std::env::set_current_dir(root).unwrap();
 
@@ -529,7 +504,6 @@ fn test_guarded_file_edit_workflow() {
     let rel_path = Path::new("src/code.rs");
     let mut tool_log = ToolLog::new();
 
-    // 1. Rejected edit
     {
         let input = Cursor::new(b"reject\n");
         let mut output = Vec::new();
@@ -550,7 +524,6 @@ fn test_guarded_file_edit_workflow() {
         assert!(!root.join(rel_path).exists());
     }
 
-    // 2. Approved edit
     {
         let input = Cursor::new(b"once\n");
         let mut output = Vec::new();

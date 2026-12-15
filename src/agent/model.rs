@@ -39,7 +39,6 @@ impl ToolCall {
         })
     }
 
-    /// DeepSeek / OpenAI-compatible `reasoning_content` captured for multi-turn tool calls.
     pub fn openai_reasoning(&self) -> Option<&str> {
         self.thought_signature
             .as_deref()
@@ -377,14 +376,12 @@ impl ModelError {
     }
 }
 
-/// Validates raw JSON tool arguments against a JSON Schema when the schema expects an object.
 pub fn validate_tool_arguments(schema: &serde_json::Value, raw_args: &str) -> Result<(), String> {
     let parsed: serde_json::Value =
         serde_json::from_str(raw_args).map_err(|_| "invalid tool arguments JSON".to_owned())?;
     validate_tool_arguments_value(schema, &parsed)
 }
 
-/// Validates a parsed JSON value against a tool parameter schema when `"type": "object"` is set.
 pub fn validate_tool_arguments_value(
     schema: &serde_json::Value,
     parsed: &serde_json::Value,
@@ -509,7 +506,6 @@ fn validate_schema_node(
     Ok(())
 }
 
-/// Normalizes and validates one provider tool call against the declared request tool schemas.
 pub fn validate_adapter_tool_call(
     req: &Request,
     id: Option<&str>,
@@ -561,7 +557,6 @@ struct CancelInner {
     hooks: Mutex<Vec<Weak<CancelHook>>>,
 }
 
-/// Thread-safe cancellation token shared between UI and worker loops.
 #[derive(Clone, Default)]
 pub struct CancelToken {
     inner: Arc<CancelInner>,
@@ -634,7 +629,6 @@ impl CancelToken {
                 .is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
 
-    /// Sleeps up to `duration`, returning `true` immediately if cancelled.
     pub fn sleep(&self, duration: Duration) -> bool {
         if self.is_cancelled() {
             return true;
@@ -700,7 +694,6 @@ pub(crate) struct GateSender<T> {
 }
 
 impl<T> GateSender<T> {
-    /// Returns `false` if the receiver has closed or cancelled.
     pub fn send(&self, item: T) -> bool {
         let mut guard = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.closed || guard.cancelled {
@@ -832,7 +825,6 @@ pub trait Model: Send + Sync {
         let _ = on_delta;
         self.complete(req)
     }
-    /// Cancellable incremental completion emitting both text and reasoning chunks.
     fn complete_stream_cancellable(
         &self,
         req: &Request,
@@ -844,7 +836,6 @@ pub trait Model: Send + Sync {
         }
         self.complete_stream(req, &mut |delta| on_chunk(StreamChunk::Text(delta)))
     }
-    /// Model ids the backend offers, for the UI's model picker.
     fn list_models(&self) -> Result<Vec<String>, ModelError> {
         Err(ModelError::Other(
             "this backend cannot list models; type an id instead".into(),

@@ -2,7 +2,6 @@ use crate::agent::model::{Model, ModelError, Request, Response};
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-/// ScriptedModel replays an in-memory queue of responses or errors for tests.
 pub struct ScriptedModel {
     responses: Mutex<VecDeque<Result<Response, ModelError>>>,
 }

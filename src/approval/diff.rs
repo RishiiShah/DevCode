@@ -1,6 +1,5 @@
 use similar::TextDiff;
 
-/// Formats a unified diff between old and new text with standard diff headers.
 pub fn format_diff(old: &str, new: &str, path: &str) -> String {
     let diff = TextDiff::from_lines(old, new);
     diff.unified_diff()

@@ -139,7 +139,6 @@ fn rollback_locked(
         }
     }
 
-    // Sort descending (reverse order)
     step_ids.sort_unstable_by(|a, b| b.cmp(a));
 
     let steps_to_rollback: Vec<usize> = match target_step {
@@ -157,7 +156,6 @@ fn rollback_locked(
         manifests.push(m);
     }
 
-    // --- PHASE 1: PREFLIGHT CHECK ---
     // Preflight every touched path against recorded post-state.
     // If any mismatch or incomplete record is detected, abort without changes!
     let mut expected = std::collections::HashMap::new();
@@ -245,7 +243,6 @@ fn rollback_locked(
         }
     }
 
-    // --- PHASE 2: RESTORATION IN REVERSE ORDER ---
     let mut restored_paths = Vec::new();
     let mut removed_paths = Vec::new();
 
@@ -254,7 +251,6 @@ fn rollback_locked(
             let full_path = root.join(&pre.path);
 
             if !pre.exists {
-                // Agent-created file: remove it
                 if full_path.exists() || fs::symlink_metadata(&full_path).is_ok() {
                     let res = if full_path.is_dir()
                         && !fs::symlink_metadata(&full_path)
@@ -275,7 +271,6 @@ fn rollback_locked(
                     removed_paths.push(pre.path.clone());
                 }
             } else {
-                // File existed before the step: restore bytes/symlink/mode
                 if let Some(parent) = full_path.parent() {
                     let _ = fs::create_dir_all(parent);
                 }

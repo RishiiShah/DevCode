@@ -34,7 +34,6 @@ fn test_symlink_pointing_outside_root_denied() {
     let symlink_path = temp_root.path().join("link_to_outside");
     symlink(temp_outside.path(), &symlink_path).unwrap();
 
-    // Accessing through symlink should be denied
     let result = canonicalize(temp_root.path(), Path::new("link_to_outside/secret.txt"));
     assert!(
         matches!(result, Err(GuardError::OutsideRoot { .. })),
@@ -76,21 +75,18 @@ fn test_parent_dir_escape_denied() {
 fn test_devcode_write_denied_case_insensitively() {
     let temp_root = tempfile::tempdir().unwrap();
 
-    // Exact lowercase
     let result_lower = check_write_path(temp_root.path(), Path::new(".devcode/x"));
     assert!(
         matches!(result_lower, Err(GuardError::DevcodeAccessDenied { .. })),
         "write to .devcode/x must be denied"
     );
 
-    // Mixed case .DevCode/x
     let result_mixed = check_write_path(temp_root.path(), Path::new(".DevCode/x"));
     assert!(
         matches!(result_mixed, Err(GuardError::DevcodeAccessDenied { .. })),
         "write to .DevCode/x must be denied"
     );
 
-    // Upper case .DEVCODE/manifests/1.json
     let result_upper = check_write_path(temp_root.path(), Path::new(".DEVCODE/manifests/1.json"));
     assert!(
         matches!(result_upper, Err(GuardError::DevcodeAccessDenied { .. })),
@@ -155,7 +151,6 @@ fn test_output_cap_truncation() {
     let cap = 1_000;
     let mut collector = BoundedCollector::new(cap);
 
-    // 1 MB of input data
     let head_chunk = b"HEAD_DATA_START";
     collector.push(head_chunk);
 
@@ -191,7 +186,6 @@ fn test_output_cap_truncation() {
 #[test]
 fn test_run_bounded_1mb_output_enforces_cap() {
     let temp_dir = tempfile::tempdir().unwrap();
-    // Generate 1 MB output via python3 or sh
     let res = run_bounded(
         &[
             "python3",
@@ -255,7 +249,6 @@ fn test_run_bounded_timeout_kills_process_group() {
         time_from_timeout_to_dead
     );
 
-    // Check with ps if permissible in the running environment
     if let Ok(output) = Command::new("ps").arg("aux").output() {
         if output.status.success() {
             let ps_out = String::from_utf8_lossy(&output.stdout);

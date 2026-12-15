@@ -1,4 +1,3 @@
-//! Quiet single-line session header over active transcripts.
 use super::super::app::App;
 use super::super::theme;
 use super::{label_parts, short_model_name, short_path, split_row};
