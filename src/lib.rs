@@ -175,6 +175,7 @@ fn saved_turns_for(
             .filter(|s| s.msg_index < target_messages.len())
             .map(|s| conversation::SavedTurn {
                 msg_index: s.msg_index,
+                checkpoint: s.checkpoint.clone(),
                 tasks: s.tasks.clone(),
             })
             .collect();
@@ -195,6 +196,7 @@ fn saved_turns_for(
             cursor = mapped + 1;
             out.push(conversation::SavedTurn {
                 msg_index: mapped,
+                checkpoint: s.checkpoint.clone(),
                 tasks: s.tasks.clone(),
             });
         }
@@ -912,7 +914,7 @@ impl Session {
                 .filter(|t| t.msg_index < full_history.len())
                 .map(|t| TurnSnapshot {
                     msg_index: t.msg_index,
-                    checkpoint: None,
+                    checkpoint: t.checkpoint,
                     tasks: t.tasks,
                 })
                 .collect()

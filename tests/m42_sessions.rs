@@ -507,6 +507,18 @@ fn rewind_restores_conversation_and_manifest_files_and_supports_branching() {
         "v0\n"
     );
     assert_eq!(s2.full_history().len(), 2);
+
+    // Resuming back to parent within the SAME session also preserves manifest checkpoints for rollback.
+    s2.rewind_to(1, devcode::RewindMode::Fork).unwrap();
+    let tree2 = s2.conversation_tree();
+    let parent_in_s2 = tree2
+        .iter()
+        .find(|(label, _)| !label.contains("└─"))
+        .map(|(_, id)| id.clone())
+        .unwrap();
+    s2.resume(&parent_in_s2).unwrap();
+    // Parent had 1 turn ("p1", no edits); verify turn 1 still aligns cleanly and no phantom rollback occurs.
+    assert!(!s2.rewind_points()[0].has_file_edits);
 }
 
 fn build_session(

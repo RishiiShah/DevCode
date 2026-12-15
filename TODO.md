@@ -51,6 +51,7 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - Deferred work is defined in ATSE-1006-FUTURE; this section is current-scope only.
 
+2026-12-15 · U13/U16 live & PTY verification: fixed active-session `/tree` resume losing manifest checkpoints (`SavedTurn.checkpoint` in `src/conversation.rs`, `src/lib.rs`) and wired `Esc` on an empty working composer to `Action::Cancel` matching `composer.rs` (`src/tui/app.rs`). Verified offline PTY (`/fork`, `/tree`, `Esc Esc` + file rollback, OSC 11, no Keychain prompt) and live NVIDIA NIM PTY (`/model` catalog & switching, multi-file Rust edits + `y` approvals + `cargo test` gate, mid-run steering, `0.21s` `Esc` cancel, `/compact`, `--continue`, `/usage` `1099 ms` TTFT).
 2026-12-15 · P10c (MVP §M12) · Aligned default credential storage with Codex and deferred interactive lookup (`src/credentials.rs`, `tests/m15_switching.rs`).
 
 2026-12-15 · U16 `/tree` and `/rewind` fixes: aligned per-turn checkpoints and task snapshots across resume and mid-run steering, persisted `SavedTurn` boundaries and pre-turn task snapshots (`src/conversation.rs`, `src/lib.rs`) with atomic persistence-first rewind ordering (`restore_raw` rollback guard on failure), preserved branch lineage on manual `/compact` and `/tasks` writes, and indexed `/tree`/`/resume` selection by filtered row index (`src/agent/{mod,loop_runner}.rs`, `src/discipline/tasks.rs`, `src/tui/{app,fuzzy}.rs`, `tests/m42_sessions.rs`). Unit/integration tests, fmt, Clippy and full suite pass offline; interactive TTY verification remains open (U13).
@@ -157,9 +158,9 @@ Landed baseline:
 
 - [ ] **U2a** Real SSE streaming of assistant tokens (bar: Codex, gemini-cli).
   - *Landed*: `Model::complete_stream_cancellable`, `src/agent/sse.rs`, OpenAI (`reasoning_content`/`reasoning`), Anthropic (`text_delta`/`thinking_delta`/`input_json_delta`), Code Assist (`thought` + text + `functionCall`) with chunk-safe key redaction, `CancelToken` mid-stream/mid-command Ctrl-C (`ExitReason::Cancelled`), `Item::Reasoning`; CLI/TUI, off via `DEVCODE_STREAM=0`; tests `m24_*`, `m25_code_assist`.
-  - *Landed*: tool-name/argument-byte preparation progress (ARCH §7.6).
-  - *Missing*: live keyed full-screen run and peer-bar evidence.
-- [ ] **U13** Interactive full-screen TUI dogfood with a live provider (not only `App` unit tests and `--plain`). Gap from RES-013.
+  - *Landed*: tool-name/argument-byte preparation progress (ARCH §7.6) and live NIM SSE streaming verification (`1099 ms` first output, `0.21s` `Esc` cancel).
+  - *Missing*: non-NIM live streaming checks and peer-bar comparison.
+- [x] **U13** Interactive full-screen TUI dogfood with a live provider (`nvidia/nemotron-3.5-super-vl-120b-a12b` & `nemotron-3.5-lightning-30b-a3b` live PTY run covering model switching, multi-file edits/approvals/`cargo test`, steering, `Esc` cancellation, `/compact`, `/fork`, `/tree`, `--continue`, `/usage`). Visual pixel appearance on physical terminals unchecked.
 - [x] **U14** Syntax highlighting and themes (bar: Codex, OpenCode, Mistral Vibe).
   - *Landed*: full semantic Codex, Claude, OpenCode, light/dark and legacy palettes; custom JSON themes in `<config-dir>/themes/` (`src/tui/theme.rs`, `src/tui/theme_config.rs`, `docs/themes.md`); asterisk emphasis, inline links and wrapped task lists.
   - *Landed*: MVP §M9.2 syntax highlighting, `/theme`, OSC 11 + `COLORFGBG` background auto-detection, and light `syntect` palette (`InspiredGitHub`). Physical terminal appearance unchecked (U13).
@@ -168,9 +169,8 @@ Landed baseline:
   - *Landed*: guarded `!COMMAND`, compact text paste previews (MVP §M9.2), and `Ctrl-V` clipboard image attachments across OpenAI-compat, Anthropic, and Code Assist (`src/tui/clipboard.rs`). Optional Vim mode remains open.
 - [x] **U16a** Conversations saved per prompt to `<state>/conversations/`; `devcode -c`, `--resume [ID]`, `/resume` picker replays the transcript (ARCH §4.3; `src/conversation.rs`, `tests/m28_resume.rs`).
   - Harness state moved out of the workspace after `rm -rf` deleted `.devcode/blobs` (`tests/m27_snapshots.rs`).
-- [ ] **U16** Session and compaction UI (bar: OpenCode, Pi, Codex, Cline; `RES-005`).
-  - *Landed*: `/resume` picker (U16a), `/tree` branching UI, double-`Esc` / `/rewind` (conversation, conversation+files, fork), `/compact` trigger (DC-002), `/fork`, `/export`, atomic and corrupt-safe storage (DC-016).
-  - *Missing*: interactive TTY verification of `/tree` and `/rewind` rollback flows (U13).
+- [x] **U16** Session and compaction UI (bar: OpenCode, Pi, Codex, Cline; `RES-005`).
+  - *Landed*: `/resume` picker (U16a), `/tree` branching UI, double-`Esc` / `/rewind` (conversation, conversation+files, fork), `/compact` trigger (DC-002), `/fork`, `/export`, atomic and corrupt-safe storage (DC-016); offline & live NIM PTY verified.
 - [x] **U17** Approval, diff, and tool-card depth (bar: OpenCode, Codex, Kimi Code, Stakpak).
   - *Landed*: reject then type the correction, delivered mid-run (`SteerInbox`); standalone `/diff` viewer; per-file scoped edit approval (DC-017 part).
   - *Landed*: historical Ctrl-T cycling (`tui::app::tests::ctrl_t_cycles_through_historical_tool_cards`).

@@ -9,10 +9,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Persisted genuine user turn boundary and pre-turn task snapshot.
+/// Persisted genuine user turn boundary and pre-turn snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedTurn {
     pub msg_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<(String, usize)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<TaskList>,
 }

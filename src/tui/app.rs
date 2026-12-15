@@ -1665,6 +1665,10 @@ impl App {
                     return vec![Action::Unsteer(last)];
                 }
             }
+            KeyCode::Esc if self.input.is_empty() && self.is_working() => {
+                self.items.push(Item::Info("cancelling run…".into()));
+                return vec![Action::Cancel];
+            }
             KeyCode::Esc if self.input.is_empty() && !self.is_working() => {
                 if self
                     .esc_armed
@@ -5117,6 +5121,19 @@ mod tests {
             &pick_act[..],
             [Action::Send(Cmd::Resume(id))] if id == "c2"
         ));
+    }
+
+    #[test]
+    fn esc_while_working_with_empty_composer_cancels_run() {
+        let mut a = App::new(Profile::Ask, "nim · m".into(), None);
+        a.status = Status::Working { step: 1 };
+        let acts = a.on_key(key(KeyCode::Esc));
+        assert!(matches!(&acts[..], [Action::Cancel]));
+        assert!(!a.quit_armed);
+        assert!(a
+            .items
+            .iter()
+            .any(|it| matches!(it, Item::Info(s) if s.contains("cancelling run"))));
     }
 
     #[test]
