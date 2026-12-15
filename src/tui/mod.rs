@@ -190,15 +190,13 @@ fn event_loop(
         app.on_tick();
         std::io::stdout().sync_update(|out| {
             let completed = terminal.draw(|f| view::draw(f, app))?;
-            if app.modal.is_some() || app.visible_links.is_empty() {
-                prev_link_state = None;
-            } else {
-                let next_state = osc::capture_link_state(completed.buffer, &app.visible_links);
-                if prev_link_state.as_ref() != Some(&next_state) {
-                    osc::write_osc8_links(out, completed.buffer, &app.visible_links)?;
-                    prev_link_state = Some(next_state);
-                }
-            }
+            osc::sync_osc8_links(
+                out,
+                completed.buffer,
+                &app.visible_links,
+                app.modal.is_some(),
+                &mut prev_link_state,
+            )?;
             Ok::<(), std::io::Error>(())
         })??;
         if let Some(text) = app.copied.take() {
@@ -247,13 +245,18 @@ fn event_loop(
         };
         for action in actions {
             match action {
-                Action::EditDraft => match edit_draft(terminal, &app.input, shared.inline) {
-                    Ok(input) => app.set_input(input),
-                    Err(EditDraftError::Editor(error)) => {
-                        app.items.push(app::Item::Error(format!("editor: {error}")));
+                Action::EditDraft => {
+                    let edited = edit_draft(terminal, &app.input, shared.inline);
+                    // Editor restore clears the screen/switches alt-screen, wiping OSC 8 cells.
+                    prev_link_state = None;
+                    match edited {
+                        Ok(input) => app.set_input(input),
+                        Err(EditDraftError::Editor(error)) => {
+                            app.items.push(app::Item::Error(format!("editor: {error}")));
+                        }
+                        Err(EditDraftError::Terminal(error)) => return Err(error),
                     }
-                    Err(EditDraftError::Terminal(error)) => return Err(error),
-                },
+                }
                 Action::Send(cmd) => {
                     if matches!(cmd, Cmd::Prompt(_) | Cmd::Shell(_)) {
                         cancel.reset();

@@ -224,6 +224,8 @@ pub struct App {
     pub copied: Option<String>,
     /// Visible OSC 8 hyperlinks collected during the most recent draw.
     pub(super) visible_links: Vec<super::osc::Hyperlink>,
+    /// Per-visible-row flag indicating a mid-token soft wrap from the preceding row.
+    pub(super) transcript_token_wraps: Vec<bool>,
     /// Short footer notice and when it was set.
     pub flash: Option<(String, Instant)>,
     /// Messages typed while a run was working; sent together when it ends.
@@ -380,6 +382,7 @@ impl App {
             copy_requested: false,
             copied: None,
             visible_links: Vec::new(),
+            transcript_token_wraps: Vec::new(),
             flash: None,
             queued: Vec::new(),
             tool_since: None,

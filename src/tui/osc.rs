@@ -179,19 +179,30 @@ pub fn decode_early_events(bytes: &[u8]) -> Vec<Event> {
                 i += 1;
             }
             _ => {
-                if let Ok(s) = std::str::from_utf8(&bytes[i..]) {
-                    if let Some(ch) = s.chars().next() {
-                        if !ch.is_control() {
-                            out.push(Event::Key(KeyEvent::new(
-                                KeyCode::Char(ch),
-                                KeyModifiers::NONE,
-                            )));
-                        }
-                        i += ch.len_utf8();
+                let end = (i + 4).min(bytes.len());
+                let slice = &bytes[i..end];
+                let valid = match std::str::from_utf8(slice) {
+                    Ok(s) => s,
+                    Err(err) if err.valid_up_to() > 0 => {
+                        // SAFETY-free: valid_up_to() is guaranteed valid UTF-8 by std.
+                        std::str::from_utf8(&slice[..err.valid_up_to()]).unwrap_or("")
+                    }
+                    Err(err) => {
+                        i += err.error_len().unwrap_or(1);
                         continue;
                     }
+                };
+                if let Some(ch) = valid.chars().next() {
+                    if !ch.is_control() {
+                        out.push(Event::Key(KeyEvent::new(
+                            KeyCode::Char(ch),
+                            KeyModifiers::NONE,
+                        )));
+                    }
+                    i += ch.len_utf8();
+                } else {
+                    i += 1;
                 }
-                i += 1;
             }
         }
     }
@@ -432,6 +443,7 @@ pub fn collect_transcript_links(
     area: Rect,
     accent: Color,
     workspace_root: Option<&Path>,
+    token_wraps: &[bool],
 ) -> Vec<Hyperlink> {
     if area.is_empty() {
         return Vec::new();
@@ -528,12 +540,12 @@ pub fn collect_transcript_links(
 
             // Follow hard-wrapped URL segments onto subsequent rows.
             loop {
-                let &(cur_r, cur_s, cur_e) = segments.last().unwrap();
+                let &(cur_r, _cur_s, cur_e) = segments.last().unwrap();
                 let cur_row = &rows[cur_r];
-                let reached_margin = cur_e == cur_row.text.trim_end().len()
-                    && cols_for_bytes(cur_row, cur_s, cur_e)
-                        .is_some_and(|(_, xe)| xe >= area.right().saturating_sub(2));
-                if !reached_margin || cur_r + 1 >= rows.len() {
+                if cur_r + 1 >= rows.len()
+                    || !token_wraps.get(cur_r + 1).copied().unwrap_or(false)
+                    || cur_e != cur_row.text.trim_end().len()
+                {
                     break;
                 }
                 let next_row = &rows[cur_r + 1];
@@ -547,12 +559,6 @@ pub fn collect_transcript_links(
                     || cont.starts_with("https://")
                     || cont.starts_with("http://")
                     || cont.starts_with("file://")
-                    || cont.starts_with('•')
-                    || cont.starts_with('›')
-                    || cont.starts_with('└')
-                    || cont.starts_with('✗')
-                    || cont.starts_with('☐')
-                    || cont.starts_with('☑')
                 {
                     break;
                 }
@@ -660,6 +666,27 @@ fn to_ct_color(color: Color) -> CtColor {
         Color::Indexed(i) => CtColor::AnsiValue(i),
         Color::Rgb(r, g, b) => CtColor::Rgb { r, g, b },
     }
+}
+
+/// Synchronizes OSC 8 hyperlinks against the previous frame's state, skipping unchanged redraws.
+pub fn sync_osc8_links(
+    out: &mut impl Write,
+    buffer: &Buffer,
+    links: &[Hyperlink],
+    modal_open: bool,
+    prev: &mut Option<LinkPaintState>,
+) -> io::Result<bool> {
+    if modal_open || links.is_empty() {
+        *prev = None;
+        return Ok(false);
+    }
+    let next = capture_link_state(buffer, links);
+    if prev.as_ref() == Some(&next) {
+        return Ok(false);
+    }
+    write_osc8_links(out, buffer, links)?;
+    *prev = Some(next);
+    Ok(true)
 }
 
 /// Emits OSC 8 hyperlinks over existing rendered cells inside `buffer`.
@@ -1078,5 +1105,61 @@ mod tests {
         buf[(5, 1)].set_style(Style::new().add_modifier(Modifier::REVERSED));
         let s3 = capture_link_state(&buf, &links);
         assert_ne!(s1, s3);
+    }
+
+    #[test]
+    fn decode_early_events_preserves_valid_prefix_before_incomplete_utf8() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        assert_eq!(
+            decode_early_events(b"hi\xE2\x82"),
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE)),
+            ]
+        );
+        assert_eq!(
+            decode_early_events(
+                "a😀b"
+                    .as_bytes()
+                    .iter()
+                    .copied()
+                    .chain([0xE2])
+                    .collect::<Vec<_>>()
+                    .as_slice()
+            ),
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('😀'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE)),
+            ]
+        );
+    }
+
+    #[test]
+    fn sync_osc8_links_skips_unchanged_and_redraws_after_invalidation() {
+        use ratatui::style::Style;
+        let area = Rect::new(0, 0, 30, 3);
+        let mut buf = Buffer::empty(area);
+        buf.set_string(2, 1, "https://example.org", Style::default());
+        let links = vec![Hyperlink {
+            id: 1,
+            y: 1,
+            x_start: 2,
+            x_end: 21,
+            url: "https://example.org".into(),
+        }];
+        let mut prev = None;
+        let mut out = Vec::new();
+        assert!(sync_osc8_links(&mut out, &buf, &links, false, &mut prev).unwrap());
+        assert!(!out.is_empty());
+
+        out.clear();
+        assert!(!sync_osc8_links(&mut out, &buf, &links, false, &mut prev).unwrap());
+        assert!(out.is_empty());
+
+        // Simulating external editor restore clearing the terminal.
+        prev = None;
+        assert!(sync_osc8_links(&mut out, &buf, &links, false, &mut prev).unwrap());
+        assert!(!out.is_empty());
     }
 }

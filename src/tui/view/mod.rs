@@ -106,6 +106,7 @@ fn draw_with_theme(frame: &mut Frame, app: &mut App, theme_name: &str) {
             app.transcript_area,
             theme::accent(),
             root.as_deref(),
+            &app.transcript_token_wraps,
         );
     } else {
         app.visible_links.clear();
@@ -1639,6 +1640,33 @@ mod tests {
         assert!(
             !app.visible_links.iter().any(|l| l.url != url),
             "should not emit truncated URL fragment: {:?}",
+            app.visible_links
+        );
+    }
+
+    #[test]
+    fn url_ending_near_margin_or_with_punctuation_does_not_absorb_next_line() {
+        let mut app = App::new(Profile::Ask, "nim · m".into(), None);
+        // At width 44 (`body_width` 38 at area.width 42): "  • Visit " (10) + 32-char URL = col 42 (exact wrap margin).
+        let url_exact_nl = "https://example.com/1234567890ab";
+        let url_exact_sp = "https://example.com/1234567890cd";
+        let url_punct = "https://example.com/12345678901";
+        app.items.push(Item::Assistant(format!(
+            "Visit {url_exact_nl}\nnextword\nVisit {url_exact_sp} spaceword\nVisit {url_punct}.\nNext"
+        )));
+        let _ = render_buffer(&mut app, 44, 24);
+        for expected in [url_exact_nl, url_exact_sp, url_punct] {
+            assert!(
+                app.visible_links.iter().any(|l| l.url == expected),
+                "expected {expected}, got {:?}",
+                app.visible_links
+            );
+        }
+        assert!(
+            !app.visible_links.iter().any(|l| l.url.contains("nextword")
+                || l.url.contains("spaceword")
+                || l.url.contains("Next")),
+            "unrelated next-line word absorbed into URL: {:?}",
             app.visible_links
         );
     }
