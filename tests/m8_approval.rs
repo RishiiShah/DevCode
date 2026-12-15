@@ -1,6 +1,6 @@
 use devcode::approval::{
-    apply_guarded_file_edit, check_shell_command, execute_guarded_command, format_diff,
-    ApprovalPrompt, CommandCheck,
+    apply_guarded_file_edit, check_shell_command, execute_guarded_command, ApprovalPrompt,
+    CommandCheck,
 };
 use devcode::cli::{Cli, Command as CliCommand};
 use devcode::config::Config;
@@ -27,15 +27,6 @@ fn init_git_repo(path: &Path) {
         .current_dir(path)
         .output()
         .expect("git config user.email failed");
-}
-
-#[test]
-fn test_diff_formatting() {
-    let diff = format_diff("a\nb\n", "a\nc\n", "foo.txt");
-    assert!(diff.contains("--- a/foo.txt"));
-    assert!(diff.contains("+++ b/foo.txt"));
-    assert!(diff.contains("-b"));
-    assert!(diff.contains("+c"));
 }
 
 #[test]

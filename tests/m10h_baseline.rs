@@ -73,31 +73,16 @@ fn run(
 }
 #[test]
 fn edit_before_test_refused() {
+    let out = Output::default();
     let (dir, res) = run(
         Some("true"),
         vec![response(vec![scope(), write()]), response(vec![])],
-        Output::default(),
-        true,
+        out.clone(),
+        false,
     );
     assert!(!dir.path().join("a").exists());
     assert!(res.messages.iter().any(|m|m.content=="Run the configured test command first: true. This records whether the problem reproduces."));
-}
-#[test]
-fn baseline_then_edit_succeeds() {
-    let (dir, res) = run(
-        Some("test -f a"),
-        vec![
-            response(vec![scope(), cmd("test -f a"), write(), cmd("test -f a")]),
-            response(vec![]),
-        ],
-        Output::default(),
-        true,
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("a")).unwrap(),
-        "fixed"
-    );
-    assert_eq!(res.exit_reason, ExitReason::Completed);
+    assert!(out.0.lock().unwrap().is_empty());
 }
 #[test]
 fn unconfigured_test_allows_edit() {
@@ -115,18 +100,6 @@ fn unconfigured_test_allows_edit() {
     );
     assert!(dir.path().join("a").exists());
     assert_eq!(res.exit_reason, ExitReason::Completed);
-}
-#[test]
-fn refused_edit_never_prompts() {
-    let out = Output::default();
-    let (dir, _) = run(
-        Some("true"),
-        vec![response(vec![scope(), write()]), response(vec![])],
-        out.clone(),
-        false,
-    );
-    assert!(!dir.path().join("a").exists());
-    assert!(out.0.lock().unwrap().is_empty());
 }
 #[test]
 fn failing_baseline_one_edit_green() {

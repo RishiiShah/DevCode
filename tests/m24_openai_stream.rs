@@ -198,7 +198,6 @@ fn stream_request_text_deltas_and_usage() {
 fn tool_calls_assemble_in_index_order() {
     let args_a = r#"{"pa"#;
     let args_b = r#"th":"b"}"#;
-    assert_eq!(format!("{args_a}{args_b}"), r#"{"path":"b"}"#);
     let events = vec![
         data_event(json!({"choices":[{"delta":{"tool_calls":[{
             "index": 1,

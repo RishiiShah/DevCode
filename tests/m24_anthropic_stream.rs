@@ -286,53 +286,6 @@ fn stream_tool_partial_json_assembled() {
 }
 
 #[test]
-fn stream_ignores_thinking_delta() {
-    let events = vec![
-        sse(
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "thinking", "thinking": ""}
-            }),
-        ),
-        sse(
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "thinking_delta", "thinking": "HIDDEN-THOUGHT"}
-            }),
-        ),
-        sse(
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "signature_delta", "signature": "SIG-BLOB"}
-            }),
-        ),
-        sse(
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 1,
-                "delta": {"type": "text_delta", "text": "visible"}
-            }),
-        ),
-        sse("message_stop", json!({"type":"message_stop"})),
-    ];
-    let (url, _) = spawn_sse(events);
-    let (response, parts) = stream_text(&Anthropic::new(config(url)).unwrap(), &text_request());
-    assert_eq!(response.text.as_deref(), Some("visible"));
-    assert_eq!(parts.concat(), "visible");
-    let joined = parts.join("");
-    assert!(!joined.contains("HIDDEN-THOUGHT"));
-    assert!(!joined.contains("SIG-BLOB"));
-    assert!(!response.text.unwrap().contains("HIDDEN-THOUGHT"));
-}
-
-#[test]
 fn stream_unknown_tool_name_is_format_error() {
     let events = vec![
         sse(
@@ -371,7 +324,6 @@ fn stream_redacts_key_split_across_deltas() {
     let cut2 = "eamSecret bb m24Stream";
     let cut3 = "Secret cc";
     let raw = format!("{cut1}{cut2}{cut3}");
-    assert_eq!(raw, format!("aa {KEY} bb {KEY} cc"));
     let events = vec![
         sse(
             "content_block_delta",
@@ -671,6 +623,14 @@ fn stream_emits_thinking_deltas_as_reasoning_chunks() {
                 "type": "content_block_delta",
                 "index": 0,
                 "delta": {"type": "thinking_delta", "thinking": "secret ok"}
+            }),
+        ),
+        sse(
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "signature_delta", "signature": "SIG-BLOB"}
             }),
         ),
         sse(

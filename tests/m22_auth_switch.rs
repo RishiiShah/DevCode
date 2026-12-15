@@ -62,13 +62,87 @@ fn file_bytes(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-#[test]
-fn auth_switch_selects_a_stored_slot_without_touching_the_provider() {
-    let _guard = env_lock();
+fn provider(url: &str) -> ProviderConfig {
+    ProviderConfig {
+        kind: ProviderKind::OpenaiCompat,
+        base_url: url.into(),
+        api_key_env: ENV_NAME.into(),
+        connector: Some("nim".into()),
+        model: "model".into(),
+        context_window: 1000,
+        max_rpm: None,
+        extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
+    }
+}
+
+fn bearer(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw).to_ascii_lowercase()
+}
+
+fn oauth_provider(kind: ProviderKind, connector: &str, url: &str) -> ProviderConfig {
+    ProviderConfig {
+        kind,
+        connector: Some(connector.into()),
+        api_key_env: String::new(),
+        ..provider(url)
+    }
+}
+
+fn seed_oauth(dir: &Path, connector: &str, token: &str, token_url: &str) {
+    devcode::auth::save_oauth_for(
+        dir,
+        connector,
+        &devcode::auth::StoredOAuth {
+            access_token: token.into(),
+            refresh_token: Some(format!("{token}-ref")),
+            expires_at: Some(u64::MAX / 2),
+            client_id: Some("client".into()),
+            token_url: Some(token_url.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn file_store() -> (tempfile::TempDir, std::path::PathBuf) {
     std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let root = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();
     let dir = storage.path().join("config");
+    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
+    (storage, dir)
+}
+
+fn select_slot(dir: &Path, slot: &str) {
+    devcode::save_user_settings(
+        dir,
+        &UserSettings {
+            active_slot: Some(slot.into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn session(root: &Path, provider: ProviderConfig) -> Session {
+    Session::new(
+        root.to_path_buf(),
+        Config {
+            provider: Some(provider),
+            ..Default::default()
+        },
+        Profile::Ask,
+        Box::new(devcode::agent::ScriptedModel::new(vec![])),
+        devcode::agent::ToolRegistry::new(),
+    )
+}
+
+#[test]
+fn slot_selection_switch_and_env_precedence() {
+    let _guard = env_lock();
+    let (_storage, dir) = file_store();
+    let root = tempfile::tempdir().unwrap();
     let settings = dir.join("settings.json");
     let creds = dir.join("credentials.json");
 
@@ -183,100 +257,11 @@ fn auth_switch_selects_a_stored_slot_without_touching_the_provider() {
     assert!(!load(&dir).unwrap().contains_key("nim:work"));
     assert!(load_user_settings(&dir).unwrap().active_slot.is_none());
     assert!(load_user_settings(&dir).unwrap().provider.is_none());
-}
-
-fn provider(url: &str) -> ProviderConfig {
-    ProviderConfig {
-        kind: ProviderKind::OpenaiCompat,
-        base_url: url.into(),
-        api_key_env: ENV_NAME.into(),
-        connector: Some("nim".into()),
-        model: "model".into(),
-        context_window: 1000,
-        max_rpm: None,
-        extra_body: Default::default(),
-        pricing: None,
-        capabilities: None,
-    }
-}
-
-fn bearer(raw: &[u8]) -> String {
-    String::from_utf8_lossy(raw).to_ascii_lowercase()
-}
-
-fn oauth_provider(kind: ProviderKind, connector: &str, url: &str) -> ProviderConfig {
-    ProviderConfig {
-        kind,
-        connector: Some(connector.into()),
-        api_key_env: String::new(),
-        ..provider(url)
-    }
-}
-
-fn seed_oauth(dir: &Path, connector: &str, token: &str, token_url: &str) {
-    devcode::auth::save_oauth_for(
-        dir,
-        connector,
-        &devcode::auth::StoredOAuth {
-            access_token: token.into(),
-            refresh_token: Some(format!("{token}-ref")),
-            expires_at: Some(u64::MAX / 2),
-            client_id: Some("client".into()),
-            token_url: Some(token_url.into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-}
-
-fn file_store() -> (tempfile::TempDir, std::path::PathBuf) {
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
-    (storage, dir)
-}
-
-#[test]
-fn openai_compat_bearer_uses_the_active_slot_even_when_env_is_set() {
-    let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    std::env::remove_var(ENV_NAME);
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
 
     let mut entries = BTreeMap::new();
     entries.insert("nim".into(), PLAIN.into());
-    credentials::save(&dir, &entries).unwrap();
-    devcode::save_user_settings(
-        &dir,
-        &UserSettings {
-            active_slot: Some("nim:work".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let missing = match OpenAiCompat::new(provider("http://127.0.0.1:9")) {
-        Err(err) => err.to_string(),
-        Ok(_) => panic!("missing slot key should fail"),
-    };
-    assert!(missing.contains("nim:work"), "{missing}");
-    assert!(!missing.contains(PLAIN));
-    assert!(!missing.contains(WORK));
-    let mut anthropic = provider("http://127.0.0.1:9");
-    anthropic.kind = ProviderKind::Anthropic;
-    let anthropic_missing = match Anthropic::new(anthropic) {
-        Err(err) => err.to_string(),
-        Ok(_) => panic!("missing slot key should fail"),
-    };
-    assert!(
-        anthropic_missing.contains("nim:work"),
-        "{anthropic_missing}"
-    );
-    assert!(!anthropic_missing.contains(PLAIN));
-
     entries.insert("nim:work".into(), WORK.into());
+    entries.insert("gemini".into(), "fake-gemini-m22".into());
     credentials::save(&dir, &entries).unwrap();
     let (url, requests) = scripted_server(vec![
         (200, r#"{"choices":[{"message":{"content":"ok"}}]}"#.into()),
@@ -287,202 +272,28 @@ fn openai_compat_bearer_uses_the_active_slot_even_when_env_is_set() {
         messages: vec![],
         tools: vec![],
     };
-    OpenAiCompat::new(provider(&url))
-        .unwrap()
-        .complete(&request)
-        .unwrap();
     std::env::set_var(ENV_NAME, ENV_KEY);
     OpenAiCompat::new(provider(&url))
         .unwrap()
         .complete(&request)
         .unwrap();
-    std::env::remove_var(ENV_NAME);
-
-    let recorded = requests.lock().unwrap();
-    assert_eq!(recorded.len(), 2);
-    let work_headers = bearer(&recorded[0]);
-    let env_headers = bearer(&recorded[1]);
-    assert!(work_headers.contains(&format!("authorization: bearer {WORK}")));
-    assert!(!work_headers.contains(PLAIN));
-    assert!(!work_headers.contains(ENV_KEY));
+    select_slot(&dir, "nim:work");
     // P10e: an explicit switch beats the environment.
-    assert!(env_headers.contains(&format!("authorization: bearer {WORK}")));
-    assert!(!env_headers.contains(ENV_KEY));
-    assert!(!env_headers.contains(PLAIN));
-}
-
-#[test]
-fn connect_named_slot_stores_the_key_and_selects_the_base_connector() {
-    let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let root = tempfile::tempdir().unwrap();
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
-    let mut session = Session::new(
-        root.path().to_path_buf(),
-        Config {
-            provider: Some(ProviderConfig {
-                kind: ProviderKind::OpenaiCompat,
-                base_url: "http://127.0.0.1:9".into(),
-                api_key_env: String::new(),
-                connector: Some("gemini".into()),
-                model: "fake".into(),
-                context_window: 1000,
-                max_rpm: None,
-                extra_body: Default::default(),
-                pricing: None,
-                capabilities: None,
-            }),
-            ..Default::default()
-        },
-        Profile::Ask,
-        Box::new(devcode::agent::ScriptedModel::new(vec![])),
-        devcode::agent::ToolRegistry::new(),
-    );
-    session
-        .connect_with(Some("nim:work"), true, || Ok(CONNECT.into()))
-        .unwrap();
-    let stored = load(&dir).unwrap();
-    assert_eq!(stored.get("nim:work").map(String::as_str), Some(CONNECT));
-    assert!(!stored.contains_key("nim"));
-    let settings = load_user_settings(&dir).unwrap();
-    assert_eq!(settings.active_slot.as_deref(), Some("nim:work"));
-    assert_eq!(
-        settings
-            .provider
-            .as_ref()
-            .and_then(|provider| provider.connector.as_deref()),
-        Some("nim")
-    );
-}
-
-#[test]
-fn plain_connect_clears_a_shadowing_slot_and_bare_connect_follows_the_slot() {
-    let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let root = tempfile::tempdir().unwrap();
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
-    let mut session = Session::new(
-        root.path().to_path_buf(),
-        Config {
-            provider: Some(ProviderConfig {
-                kind: ProviderKind::OpenaiCompat,
-                base_url: "http://127.0.0.1:9".into(),
-                api_key_env: String::new(),
-                connector: Some("nim".into()),
-                model: "fake".into(),
-                context_window: 1000,
-                max_rpm: None,
-                extra_body: Default::default(),
-                pricing: None,
-                capabilities: None,
-            }),
-            ..Default::default()
-        },
-        Profile::Ask,
-        Box::new(devcode::agent::ScriptedModel::new(vec![])),
-        devcode::agent::ToolRegistry::new(),
-    );
-    session
-        .connect_with(Some("nim:work"), true, || Ok("work-key".into()))
-        .unwrap();
-    // Bare /connect refreshes the selected slot, not the plain key.
-    session
-        .connect_with(None, true, || Ok("work-key-2".into()))
-        .unwrap();
-    let stored = load(&dir).unwrap();
-    assert_eq!(
-        stored.get("nim:work").map(String::as_str),
-        Some("work-key-2")
-    );
-    assert!(!stored.contains_key("nim"));
-    // Plain /connect nim saves the default key and drops the shadowing slot selection.
-    session
-        .connect_with(Some("nim"), true, || Ok("plain-key".into()))
-        .unwrap();
-    assert_eq!(
-        load_user_settings(&dir).unwrap().active_slot.as_deref(),
-        None
-    );
-    assert_eq!(
-        devcode::credentials::stored_key(&dir, "nim")
-            .unwrap()
-            .as_deref(),
-        Some("plain-key")
-    );
-    assert!(session.has_stored_key("nim"));
-}
-
-#[test]
-fn env_still_beats_stored_when_nothing_was_switched() {
-    let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
-    let mut entries = BTreeMap::new();
-    entries.insert("nim".into(), PLAIN.into());
-    entries.insert("nim:work".into(), WORK.into());
-    credentials::save(&dir, &entries).unwrap();
-    std::env::set_var(ENV_NAME, ENV_KEY);
-    let (url, requests) = scripted_server(vec![(
-        200,
-        r#"{"choices":[{"message":{"content":"ok"}}]}"#.into(),
-    )]);
-    let request = Request {
-        system_prompt: String::new(),
-        messages: vec![],
-        tools: vec![],
-    };
     OpenAiCompat::new(provider(&url))
         .unwrap()
         .complete(&request)
         .unwrap();
     std::env::remove_var(ENV_NAME);
     let recorded = requests.lock().unwrap();
-    let headers = bearer(&recorded[0]);
-    assert!(headers.contains(&format!("authorization: bearer {ENV_KEY}")));
-    assert!(!headers.contains(WORK));
-    assert!(!headers.contains(PLAIN));
-}
+    for (raw, key) in recorded.iter().zip([ENV_KEY, WORK]) {
+        let headers = bearer(raw);
+        assert!(headers.contains(&format!("authorization: bearer {key}")));
+        for other in [PLAIN, WORK, ENV_KEY].into_iter().filter(|s| *s != key) {
+            assert!(!headers.contains(other));
+        }
+    }
 
-#[test]
-fn connections_marks_current_provider_not_stale_other_provider_slot() {
-    let _guard = env_lock();
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
-    let root = tempfile::tempdir().unwrap();
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
-
-    let mut entries = BTreeMap::new();
-    entries.insert("nim".into(), PLAIN.into());
-    entries.insert("nim:work".into(), WORK.into());
-    entries.insert("gemini".into(), "fake-gemini-m22".into());
-    credentials::save(&dir, &entries).unwrap();
-
-    devcode::save_user_settings(
-        &dir,
-        &UserSettings {
-            active_slot: Some("nim:work".into()),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
-    let mut session = Session::new(
-        root.path().to_path_buf(),
-        Config {
-            provider: Some(provider("http://127.0.0.1:9")),
-            ..Default::default()
-        },
-        Profile::Ask,
-        Box::new(devcode::agent::ScriptedModel::new(vec![])),
-        devcode::agent::ToolRegistry::new(),
-    );
+    let mut session = session(root.path(), provider("http://127.0.0.1:9"));
     let nim_lines = session.connections().unwrap();
     assert!(
         nim_lines
@@ -490,7 +301,6 @@ fn connections_marks_current_provider_not_stale_other_provider_slot() {
             .any(|l| l.starts_with("nim:work ") && l.contains('*')),
         "{nim_lines:?}"
     );
-
     session.set_provider("gemini").unwrap();
     let gemini_lines = session.connections().unwrap();
     assert!(
@@ -505,35 +315,74 @@ fn connections_marks_current_provider_not_stale_other_provider_slot() {
             .any(|l| l.starts_with("nim:work ") && l.contains('*')),
         "{gemini_lines:?}"
     );
+
+    select_slot(&dir, "nim:missing");
+    let missing = match OpenAiCompat::new(provider("http://127.0.0.1:9")) {
+        Err(err) => err.to_string(),
+        Ok(_) => panic!("missing slot key should fail"),
+    };
+    let mut anthropic = provider("http://127.0.0.1:9");
+    anthropic.kind = ProviderKind::Anthropic;
+    let anthropic_missing = match Anthropic::new(anthropic) {
+        Err(err) => err.to_string(),
+        Ok(_) => panic!("missing slot key should fail"),
+    };
+    for err in [missing, anthropic_missing] {
+        assert!(err.contains("nim:missing"), "{err}");
+        assert!(!err.contains(PLAIN) && !err.contains(WORK), "{err}");
+    }
 }
 
 #[test]
-fn reserved_oauth_slot_cannot_be_written_as_api_key_and_rejects_missing_oauth() {
+fn connect_slot_clears_shadowing_and_reserves_oauth() {
     let _guard = env_lock();
     let (_storage, dir) = file_store();
     let root = tempfile::tempdir().unwrap();
-
-    let login = auth(
+    let mut session = session(
         root.path(),
-        &dir,
-        &["auth", "login", "nim:oauth", "--with-stdin"],
-        Some("should-be-rejected\n"),
-    );
-    assert!(!login.status.success());
-    let stderr = String::from_utf8_lossy(&login.stderr);
-    assert!(stderr.contains(":oauth"), "{stderr}");
-    assert!(!dir.join("credentials.json").exists());
-
-    let mut session = Session::new(
-        root.path().to_path_buf(),
-        Config {
-            provider: Some(provider("http://127.0.0.1:9")),
-            ..Default::default()
+        ProviderConfig {
+            connector: Some("gemini".into()),
+            api_key_env: String::new(),
+            ..provider("http://127.0.0.1:9")
         },
-        Profile::Ask,
-        Box::new(devcode::agent::ScriptedModel::new(vec![])),
-        devcode::agent::ToolRegistry::new(),
     );
+    session
+        .connect_with(Some("nim:work"), true, || Ok(CONNECT.into()))
+        .unwrap();
+    let settings = load_user_settings(&dir).unwrap();
+    assert_eq!(settings.active_slot.as_deref(), Some("nim:work"));
+    assert_eq!(
+        settings
+            .provider
+            .as_ref()
+            .and_then(|provider| provider.connector.as_deref()),
+        Some("nim")
+    );
+    assert_eq!(
+        load(&dir).unwrap().get("nim:work").map(String::as_str),
+        Some(CONNECT)
+    );
+    // Bare /connect refreshes the selected slot, not the plain key.
+    session
+        .connect_with(None, true, || Ok("work-key-2".into()))
+        .unwrap();
+    let stored = load(&dir).unwrap();
+    assert_eq!(
+        stored.get("nim:work").map(String::as_str),
+        Some("work-key-2")
+    );
+    assert!(!stored.contains_key("nim"));
+    // Plain /connect nim saves the default key and drops the shadowing slot selection.
+    session
+        .connect_with(Some("nim"), true, || Ok("plain-key".into()))
+        .unwrap();
+    assert!(load_user_settings(&dir).unwrap().active_slot.is_none());
+    assert_eq!(
+        credentials::stored_key(&dir, "nim").unwrap().as_deref(),
+        Some("plain-key")
+    );
+    assert!(session.has_stored_key("nim"));
+
     let mut read_called = false;
     let err = session
         .connect_with(Some("nim:oauth"), true, || {
@@ -543,19 +392,25 @@ fn reserved_oauth_slot_cannot_be_written_as_api_key_and_rejects_missing_oauth() 
         .unwrap_err();
     assert!(!read_called);
     assert!(err.to_string().contains(":oauth"), "{err}");
+    let login = auth(
+        root.path(),
+        &dir,
+        &["auth", "login", "nim:oauth", "--with-stdin"],
+        Some("should-be-rejected\n"),
+    );
+    assert!(!login.status.success());
+    let stderr = String::from_utf8_lossy(&login.stderr);
+    assert!(stderr.contains(":oauth"), "{stderr}");
+    assert!(!load(&dir).unwrap().contains_key("nim:oauth"));
 
     // A legacy api-key entry under :oauth must not count as an OAuth grant.
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("credentials.json"), r#"{"nim:oauth":"bogus"}"#).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            dir.join("credentials.json"),
-            std::fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-    }
+    let mut legacy = BTreeMap::new();
+    legacy.insert("nim:oauth".to_string(), "bogus".to_string());
+    std::fs::write(
+        dir.join("credentials.json"),
+        serde_json::to_string(&legacy).unwrap(),
+    )
+    .unwrap();
     let switch = auth(root.path(), &dir, &["auth", "switch", "nim:oauth"], None);
     assert!(!switch.status.success());
 }

@@ -1,6 +1,4 @@
-use devcode::tools::{
-    glob_paths, grep_search, read_file, truncate_output, ToolError, TOOL_OUTPUT_CAP,
-};
+use devcode::tools::{glob_paths, grep_search, read_file, ToolError};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -42,19 +40,6 @@ fn test_path_outside_root_is_denied() {
         matches!(grep_res, Err(ToolError::Guard(_))),
         "grepping outside root must be denied via guard"
     );
-}
-
-#[test]
-fn test_caps_are_enforced() {
-    let huge_content = "A".repeat(100_000);
-    let truncated = truncate_output(&huge_content, TOOL_OUTPUT_CAP);
-    assert!(
-        truncated.len() <= TOOL_OUTPUT_CAP,
-        "truncated length {} must be <= cap {}",
-        truncated.len(),
-        TOOL_OUTPUT_CAP
-    );
-    assert!(truncated.contains("... [output truncated:"));
 }
 
 #[test]

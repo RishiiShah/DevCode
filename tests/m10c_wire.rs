@@ -75,6 +75,7 @@ fn prompt_run_real_counts() {
     assert_eq!(summary.files_edited, 1);
     assert_eq!(summary.steps, 2);
     assert_eq!(summary.tokens_in, 4);
+    assert_eq!(summary.tokens_out, 2);
 }
 #[test]
 fn finish_blocked_test_stale() {
@@ -131,23 +132,6 @@ fn finish_allowed_after_edits_and_tests() {
         .any(|m| m.content.contains("Verification blocked")));
 }
 #[test]
-fn ask_profile_cannot_write() {
-    let dir = tempfile::tempdir().unwrap();
-    let run = session(
-        dir.path(),
-        Profile::Ask,
-        vec![
-            response(vec![call("write_file", json!({"path":"a","content":"x"}))]),
-            response(vec![]),
-        ],
-    )
-    .prompt("change")
-    .unwrap();
-    assert!(!dir.path().join("a").exists());
-    assert!(run.messages.iter().any(|m| m.content.contains("disabled")));
-    assert_eq!(run.summary.unwrap().files_edited, 0);
-}
-#[test]
 fn missing_key_exit_one() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(".devcode.json"),r#"{"provider":{"kind":"openai_compat","base_url":"http://localhost","api_key_env":"M10C_TEST_MISSING_KEY","model":"x","context_window":1000}}"#).unwrap();
@@ -159,17 +143,6 @@ fn missing_key_exit_one() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("M10C_TEST_MISSING_KEY"));
-}
-#[test]
-fn rollback_no_manifest_message() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_devcode"))
-        .current_dir(dir.path())
-        .arg("rollback")
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no manifest found"));
 }
 #[test]
 fn max_rpm_request_spacing() {

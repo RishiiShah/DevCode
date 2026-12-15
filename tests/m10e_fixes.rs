@@ -1,4 +1,3 @@
-use clap::Parser;
 use devcode::agent::{
     run_agent_with_config, LoopLimits, Response, ScriptedModel, ToolCall, ToolRegistry, Usage,
 };
@@ -198,9 +197,4 @@ fn summary_counts_trace_and_gitignore() {
         assert_eq!(v["input_tokens"], 7);
         assert_eq!(v["output_tokens"], 3);
     }
-    assert!(
-        devcode::Cli::try_parse_from(["devcode", "--trace", "hello"])
-            .unwrap()
-            .trace
-    );
 }

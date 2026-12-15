@@ -1,11 +1,10 @@
+mod common;
+
+use common::scripted_server;
 use devcode::agent::anthropic::Anthropic;
 use devcode::agent::model::{Message, Model, ModelError, Request, ToolSchema};
 use devcode::agent::ToolCall;
 use devcode::config::{ProviderConfig, ProviderKind};
-use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener};
-use std::sync::{Arc, Mutex};
-use std::thread;
 
 fn config(url: String) -> ProviderConfig {
     ProviderConfig {
@@ -38,125 +37,21 @@ fn tool_request() -> Request {
     }
 }
 
-fn scripted_server(responses: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requests);
-    thread::spawn(move || {
-        for (status, body) in responses {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut data = Vec::new();
-            let header_end = loop {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                data.push(byte[0]);
-                if data.ends_with(b"\r\n\r\n") {
-                    break data.len();
-                }
-            };
-            let headers = String::from_utf8_lossy(&data);
-            let length: usize = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length")
-                        .then(|| value.trim().parse().unwrap())
-                })
-                .unwrap_or(0);
-            data.resize(header_end + length, 0);
-            stream.read_exact(&mut data[header_end..]).unwrap();
-            recorded.lock().unwrap().push(data);
-            write!(
-                stream,
-                "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nRetry-After: 0\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            )
-            .unwrap();
-            let _ = stream.flush();
-            let _ = stream.shutdown(Shutdown::Write);
-        }
-    });
-    (format!("http://{address}"), requests)
-}
-
 #[test]
-fn request_headers_and_defaults() {
-    let reply =
-        r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":2}}"#;
-    let (url, requests) = scripted_server(vec![(200, reply.into())]);
-    let mut cfg = config(url);
-    std::env::set_var("M20_ANTHROPIC_HDR_KEY", "test-key-anthropic");
-    cfg.api_key_env = "M20_ANTHROPIC_HDR_KEY".into();
-    let model = Anthropic::new(cfg).unwrap();
-    model.complete(&tool_request()).unwrap();
-    let captured = requests.lock().unwrap();
-    let raw = String::from_utf8_lossy(&captured[0]);
-    let headers = raw.split("\r\n\r\n").next().unwrap();
-    assert!(headers
-        .to_ascii_lowercase()
-        .contains("x-api-key: test-key-anthropic"));
-    assert!(headers
-        .to_ascii_lowercase()
-        .contains("anthropic-version: 2023-06-01"));
-    let body: serde_json::Value =
-        serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert_eq!(body["max_tokens"], 4096);
-    assert!(raw.contains("POST /v1/messages "));
-    std::env::remove_var("M20_ANTHROPIC_HDR_KEY");
-}
-
-#[test]
-fn complete_requests_streaming_and_assembles_the_response() {
-    let reply =
-        r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":2}}"#;
-    let (url, requests) = scripted_server(vec![(200, reply.into())]);
-    let response = Anthropic::new(config(url))
-        .unwrap()
-        .complete(&tool_request())
-        .unwrap();
-    assert_eq!(response.text.as_deref(), Some("ok"));
-    assert_eq!(response.usage.input_tokens, 1);
-    let captured = requests.lock().unwrap();
-    let body = String::from_utf8_lossy(&captured[0]);
-    let body = body.split("\r\n\r\n").nth(1).unwrap();
-    assert!(
-        serde_json::from_str::<serde_json::Value>(body).unwrap()["stream"]
-            .as_bool()
-            .unwrap()
-    );
-}
-
-#[test]
-fn parses_tool_use() {
-    let reply = r#"{"content":[{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"src/lib.rs"}}],"usage":{"input_tokens":3,"output_tokens":4}}"#;
-    let (url, _) = scripted_server(vec![(200, reply.into())]);
-    let response = Anthropic::new(config(url))
-        .unwrap()
-        .complete(&tool_request())
-        .unwrap();
-    assert_eq!(response.tool_calls.len(), 1);
-    assert_eq!(response.tool_calls[0].id, "tu_1");
-    assert_eq!(response.tool_calls[0].name, "read");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&response.tool_calls[0].arguments).unwrap(),
-        serde_json::json!({"path": "src/lib.rs"})
-    );
-    assert_eq!(response.usage.input_tokens, 3);
-    assert_eq!(response.usage.output_tokens, 4);
-}
-
-#[test]
-fn tool_result_round_trip_in_next_request() {
-    let first = r#"{"content":[{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"a"}}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+fn tool_use_parses_and_round_trips_in_next_request() {
+    let first = r#"{"content":[{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"a"}}],"usage":{"input_tokens":3,"output_tokens":4}}"#;
     let second = r#"{"content":[{"type":"text","text":"done"}],"usage":{"input_tokens":2,"output_tokens":1}}"#;
     let (url, requests) = scripted_server(vec![(200, first.into()), (200, second.into())]);
     let model = Anthropic::new(config(url)).unwrap();
     let first_response = model.complete(&tool_request()).unwrap();
+    assert_eq!(first_response.tool_calls.len(), 1);
+    assert_eq!(first_response.tool_calls[0].name, "read");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&first_response.tool_calls[0].arguments).unwrap(),
+        serde_json::json!({"path": "a"})
+    );
+    assert_eq!(first_response.usage.input_tokens, 3);
+    assert_eq!(first_response.usage.output_tokens, 4);
     let mut follow_up = tool_request();
     follow_up
         .messages

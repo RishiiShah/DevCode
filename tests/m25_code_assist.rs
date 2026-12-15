@@ -301,7 +301,7 @@ fn code_assist_refreshes_on_401_and_supports_cancel() {
 }
 
 #[test]
-fn auth_switch_and_list_support_gemini_oauth_slot() {
+fn auth_switch_list_and_logout_support_gemini_oauth_slot() {
     let root = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();
     let dir = storage.path().join("config");
@@ -341,6 +341,20 @@ fn auth_switch_and_list_support_gemini_oauth_slot() {
     let out = String::from_utf8_lossy(&listed.stdout);
     assert!(out.contains("gemini:oauth  stored (oauth) *"), "{out}");
     assert!(!out.contains("ya29.secret-abc"));
+
+    let logout = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", &dir)
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .args(["auth", "logout", OAUTH_SLOT])
+        .output()
+        .unwrap();
+    assert!(
+        logout.status.success(),
+        "{}",
+        String::from_utf8_lossy(&logout.stderr)
+    );
+    assert!(!dir.join(OAUTH_FILE).exists());
 }
 
 fn function_response_names(value: &Value, out: &mut Vec<String>) {
@@ -398,36 +412,4 @@ fn repeated_fallback_tool_ids_resolve_to_the_latest_call() {
     let mut names = Vec::new();
     function_response_names(&body, &mut names);
     assert_eq!(names, vec!["read_file", "write_file"]);
-}
-
-#[test]
-fn logout_gemini_oauth_removes_stored_tokens() {
-    let root = tempfile::tempdir().unwrap();
-    let storage = tempfile::tempdir().unwrap();
-    let dir = storage.path().join("config");
-    save_oauth(
-        &dir,
-        &StoredOAuth {
-            access_token: "ya29.secret-abc".into(),
-            refresh_token: Some("rt-x".into()),
-            expires_at: None,
-            project_id: None,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert!(dir.join(OAUTH_FILE).exists());
-    let out = Command::new(env!("CARGO_BIN_EXE_devcode"))
-        .current_dir(root.path())
-        .env("DEVCODE_CONFIG_DIR", &dir)
-        .env("DEVCODE_CREDENTIALS_STORE", "file")
-        .args(["auth", "logout", OAUTH_SLOT])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(!dir.join(OAUTH_FILE).exists());
 }

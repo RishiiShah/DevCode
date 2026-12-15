@@ -1,6 +1,5 @@
 use devcode::guard::{
-    canonicalize, check_write_path, run_bounded, strip_env, BoundedCollector, GuardError,
-    DEFAULT_OUT_CAP,
+    canonicalize, check_write_path, run_bounded, strip_env, GuardError, DEFAULT_OUT_CAP,
 };
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -147,43 +146,6 @@ fn test_strip_env_removes_patterns_and_keeps_path_home() {
 }
 
 #[test]
-fn test_output_cap_truncation() {
-    let cap = 1_000;
-    let mut collector = BoundedCollector::new(cap);
-
-    let head_chunk = b"HEAD_DATA_START";
-    collector.push(head_chunk);
-
-    let body = vec![b'X'; 1_000_000];
-    collector.push(&body);
-
-    let tail_chunk = b"TAIL_DATA_END";
-    collector.push(tail_chunk);
-
-    let output = collector.finish();
-    assert!(
-        output.len() <= cap,
-        "output length {} must be <= cap {}",
-        output.len(),
-        cap
-    );
-
-    let output_str = String::from_utf8_lossy(&output);
-    assert!(
-        output_str.starts_with("HEAD_DATA_START"),
-        "truncated output must retain head"
-    );
-    assert!(
-        output_str.ends_with("TAIL_DATA_END"),
-        "truncated output must retain tail"
-    );
-    assert!(
-        output_str.contains("... [output truncated:"),
-        "truncated output must include truncation marker"
-    );
-}
-
-#[test]
 fn test_run_bounded_1mb_output_enforces_cap() {
     let temp_dir = tempfile::tempdir().unwrap();
     let res = run_bounded(
@@ -195,25 +157,8 @@ fn test_run_bounded_1mb_output_enforces_cap() {
         temp_dir.path(),
         Duration::from_secs(10),
         DEFAULT_OUT_CAP,
-    );
-
-    let res = match res {
-        Ok(r) => r,
-        Err(_) => {
-            // Fallback for environments where python3 is sh
-            run_bounded(
-                &[
-                    "sh",
-                    "-c",
-                    "printf 'HEAD_MARKER'; awk 'BEGIN { while(i++<50000) print \"AAAAAAAAAAAAAAAAAAAA\" }'; printf 'TAIL_MARKER'",
-                ],
-                temp_dir.path(),
-                Duration::from_secs(10),
-                DEFAULT_OUT_CAP,
-            )
-            .expect("run_bounded with awk/sh should succeed")
-        }
-    };
+    )
+    .unwrap();
 
     assert!(res.stdout_stderr.len() <= DEFAULT_OUT_CAP);
     let text = res.output_text();

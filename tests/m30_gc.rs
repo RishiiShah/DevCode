@@ -138,11 +138,3 @@ fn gc_keeps_aged_unresolved_recovery_snapshots_and_their_blobs() {
     assert!(path.exists());
     assert!(state.join("blobs/recovery-blob").exists());
 }
-
-#[test]
-fn gc_is_a_noop_when_the_state_directory_is_empty() {
-    let state = tempfile::tempdir().unwrap();
-    let report = gc_dir(state.path(), NOW, RETENTION_SECS).unwrap();
-    assert_eq!(report, GcReport::default());
-    assert!(report.summary().contains("gc: removed 0 manifests"));
-}

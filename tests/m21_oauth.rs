@@ -373,3 +373,27 @@ fn openai_device_flow_uses_deviceauth_json_and_exchanges_code() {
         "{exchange}"
     );
 }
+
+#[test]
+fn gemini_device_flow_accepts_verification_url_and_string_interval() {
+    let (device_url, _) = scripted_server(vec![(
+        200,
+        r#"{"device_code":"d","user_code":"U","verification_url":"https://www.google.com/device","expires_in":"300","interval":"1"}"#.into(),
+    )]);
+    let (token_url, _) = scripted_server(vec![(
+        200,
+        r#"{"access_token":"ya29.goog-str","refresh_token":"r","expires_in":3600}"#.into(),
+    )]);
+    let dir = tempfile::tempdir().unwrap();
+    let prompt = devcode::auth::login_gemini_device(
+        dir.path(),
+        &device_url,
+        &token_url,
+        |_| {},
+        Some(Duration::ZERO),
+    )
+    .unwrap();
+    assert_eq!(prompt.verification_uri, "https://www.google.com/device");
+    assert_eq!(prompt.interval, 1);
+    assert_eq!(prompt.expires_in, 300);
+}

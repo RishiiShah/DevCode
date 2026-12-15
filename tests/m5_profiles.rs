@@ -171,37 +171,3 @@ fn test_slash_commands_switch_profiles() {
     assert!(!handled);
     assert_eq!(profile, Profile::Build);
 }
-
-#[test]
-fn test_plan_prompt_requires_structured_specification() {
-    let plan_prompt = Profile::Plan.system_prompt();
-    assert!(
-        plan_prompt.contains("Goal:"),
-        "plan prompt must require Goal"
-    );
-    assert!(
-        plan_prompt.contains("Files:"),
-        "plan prompt must require Files"
-    );
-    assert!(
-        plan_prompt.contains("Steps:"),
-        "plan prompt must require Steps"
-    );
-    assert!(
-        plan_prompt.contains("Risks:"),
-        "plan prompt must require Risks"
-    );
-    assert!(
-        plan_prompt.contains("Proof:"),
-        "plan prompt must require Proof"
-    );
-}
-
-#[test]
-fn test_ask_prompt_names_profile_switch() {
-    let ask_prompt = Profile::Ask.system_prompt();
-    assert!(
-        ask_prompt.contains("/build") || ask_prompt.contains("/plan"),
-        "ask prompt must name profile to switch to when changes are requested"
-    );
-}

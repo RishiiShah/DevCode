@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -157,94 +159,16 @@ fn help_warns_not_to_paste_with_command() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("Do not paste the key with the command"));
 }
 #[test]
-fn connections_lists_names_only() {
-    force_file_store();
-    let root = tempfile::tempdir().unwrap();
-    let storage = tempfile::tempdir().unwrap();
-    let config = storage.path().join("config");
-    let mut entries = std::collections::BTreeMap::new();
-    entries.insert("nim".into(), "synthetic-secret-never-print".into());
-    devcode::credentials::save(&config, &entries).unwrap();
-    fs::write(
-        root.path().join(".devcode.json"),
-        r#"{"provider":{"kind":"openai_compat","model":"fake","context_window":100}}"#,
-    )
-    .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_devcode"))
-        .current_dir(root.path())
-        .env("DEVCODE_CONFIG_DIR", &config)
-        .env("DEVCODE_CREDENTIALS_STORE", "file")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"/connections\n/exit\n")
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        combined.contains("nim  stored"),
-        "expected account status row, got: {combined}"
-    );
-    assert!(
-        combined.contains("gemini  missing") || combined.contains("gemini  env"),
-        "presets without keys must still list"
-    );
-    assert!(!combined.contains("synthetic-secret-never-print"));
-}
-
-#[test]
 fn tty_connect_rebuilds_provider_for_next_request() {
-    use std::net::TcpListener;
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let (send, recv) = std::sync::mpsc::channel();
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut data = Vec::new();
-        loop {
-            let mut b = [0];
-            stream.read_exact(&mut b).unwrap();
-            data.push(b[0]);
-            if data.ends_with(b"\r\n\r\n") {
-                break;
-            }
-        }
-        let headers = String::from_utf8(data).unwrap();
-        let length: usize = headers
-            .lines()
-            .find_map(|l| {
-                l.split_once(':')
-                    .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-                    .map(|(_, v)| v.trim().parse().unwrap())
-            })
-            .unwrap();
-        let mut body = vec![0; length];
-        stream.read_exact(&mut body).unwrap();
-        send.send(headers).unwrap();
-        let response = r#"{"choices":[{"message":{"content":"safe response"}}]}"#;
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            response.len(),
-            response
-        )
-        .unwrap();
-    });
+    let (url, requests) = common::scripted_server(vec![(
+        200,
+        r#"{"choices":[{"message":{"content":"safe response"}}]}"#.into(),
+    )]);
     force_file_store();
     let root = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();
     let config = storage.path().join("config");
-    fs::write(root.path().join(".devcode.json"),serde_json::json!({"provider":{"kind":"openai_compat","connector":"nim","api_key_env":"M13_MISSING_TEST_KEY","base_url":format!("http://{}",address),"model":"fake","context_window":10000}}).to_string()).unwrap();
+    fs::write(root.path().join(".devcode.json"),serde_json::json!({"provider":{"kind":"openai_compat","connector":"nim","api_key_env":"M13_MISSING_TEST_KEY","base_url":url,"model":"fake","context_window":10000}}).to_string()).unwrap();
     let (mut master, slave) = pty();
     let mut child = PtyChild(
         Command::new(env!("CARGO_BIN_EXE_devcode"))
@@ -266,14 +190,13 @@ fn tty_connect_rebuilds_provider_for_next_request() {
     // A newline ends hidden input; the acknowledgment proves persistence and provider rebuild.
     visible.push_str(&read_until(&mut master, "connected nim"));
     master.write_all(b"hello\n").unwrap();
-    let headers = recv.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(headers.contains("Bearer synthetic-secret-M13"));
     visible.push_str(&read_until(&mut master, "safe response"));
+    assert!(String::from_utf8_lossy(&requests.lock().unwrap()[0])
+        .contains("Bearer synthetic-secret-M13"));
     master.write_all(b"/connections\n").unwrap();
     visible.push_str(&read_until(&mut master, "nim  stored"));
     master.write_all(b"/exit\n").unwrap();
     assert!(child.0.wait().unwrap().success());
-    server.join().unwrap();
     assert_eq!(
         devcode::credentials::load(&config)
             .unwrap()

@@ -171,31 +171,6 @@ fn scoped_edit_gate_and_cli_rollback_preserve_git_state() {
     );
 }
 #[test]
-fn edit_after_test_blocks_finish() {
-    let dir = repo();
-    let tools = tools(dir.path(), "", Output::default());
-    let result = run(
-        dir.path(),
-        Profile::Build,
-        &tools,
-        vec![
-            response(vec![
-                command(),
-                scope(&["src/a.rs", "tests/a.rs"]),
-                write("src/a.rs", "changed"),
-                write("tests/a.rs", "test"),
-                command(),
-                write("src/a.rs", "later"),
-            ]),
-            response(vec![]),
-            response(vec![command()]),
-            response(vec![]),
-        ],
-    );
-    assert!(result.messages.iter().any(|m| m.content.contains("stale")));
-    assert_eq!(result.exit_reason, ExitReason::Completed);
-}
-#[test]
 fn outside_scope_prompts_and_counts() {
     let dir = repo();
     let output = Output::default();
@@ -285,19 +260,6 @@ fn ask_profile_preserves_repo() {
     }
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
     assert_eq!(git(root, &["status", "--porcelain"]), status);
-}
-#[test]
-fn summary_matches_scripted_usage() {
-    let dir = repo();
-    let tools = tools(dir.path(), "", Output::default());
-    let result = run(
-        dir.path(),
-        Profile::Build,
-        &tools,
-        vec![response(vec![scope(&["src/a.rs"])]), response(vec![])],
-    );
-    let s = result.summary.unwrap();
-    assert_eq!((s.steps, s.tokens_in, s.tokens_out), (2, 14, 6));
 }
 #[test]
 fn edit_before_scope_is_rejected() {

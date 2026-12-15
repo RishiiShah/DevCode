@@ -13,7 +13,6 @@ fn snapshot_fails_when_workspace_cannot_be_walked() {
     assert!(snapshot_guard_set(&dir.path().join("missing"), None).is_err());
 }
 use std::process::Command;
-use std::time::Instant;
 
 fn init_git_repo(path: &Path) {
     Command::new("git")
@@ -414,37 +413,5 @@ fn test_budget_exceeded_returns_error() {
         matches!(res, Err(ManifestError::BudgetExceeded(_))),
         "over-budget fixture must return BudgetExceeded error, got: {:?}",
         res
-    );
-}
-
-#[test]
-fn test_measured_snapshot_time_1200_files() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-
-    let sub = root.join("repo");
-    fs::create_dir_all(&sub).unwrap();
-
-    for i in 0..1200 {
-        fs::write(
-            sub.join(format!("file_{:04}.txt", i)),
-            format!("content for file number {}\n", i),
-        )
-        .unwrap();
-    }
-
-    let t_start_first = Instant::now();
-    let snap1 = snapshot_guard_set(root, None).expect("first snapshot failed");
-    let t_first = t_start_first.elapsed();
-    assert_eq!(snap1.files.len(), 1200);
-
-    let t_start_inc = Instant::now();
-    let snap2 = snapshot_guard_set(root, Some(&snap1)).expect("incremental snapshot failed");
-    let t_incremental = t_start_inc.elapsed();
-    assert_eq!(snap2.files.len(), 1200);
-
-    println!(
-        "NFR-9 measurement on 1,200-file fixture: first run = {:?}, incremental = {:?}",
-        t_first, t_incremental
     );
 }

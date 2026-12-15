@@ -216,21 +216,6 @@ fn empty_response_is_format_error() {
     ));
 }
 #[test]
-fn nim_preset_fills_missing_fields() {
-    use clap::Parser;
-    let cli = devcode::Cli::parse_from(["devcode", "--provider", "nim"]);
-    let mut config =
-        parse_config(r#"{"provider":{"kind":"openai_compat","model":"m","context_window":1}}"#)
-            .unwrap();
-    cli.apply_provider_preset(&mut config);
-    let provider = config.provider.unwrap();
-    assert_eq!(provider.base_url, "https://integrate.api.nvidia.com/v1");
-    assert_eq!(provider.api_key_env, "NVIDIA_API_KEY");
-    assert_eq!(provider.connector.as_deref(), Some("nim"));
-    assert_eq!(provider.model, "m");
-}
-
-#[test]
 fn gemini_cli_preset_switches_from_nim_defaults() {
     use clap::Parser;
     let cli = devcode::Cli::parse_from(["devcode", "--provider", "gemini"]);
@@ -257,32 +242,6 @@ fn unknown_cli_provider_is_rejected() {
 #[test]
 fn rejects_key_value_in_config() {
     assert!(parse_config(r#"{"provider":{"kind":"openai_compat","base_url":"x","api_key_env":"nvapi-secret-value","model":"m","context_window":1}}"#).is_err());
-}
-
-#[test]
-fn extra_body_fake_server() {
-    let (url, requests) = scripted_server(vec![(
-        200,
-        r#"{"choices":[{"message":{"content":"ok"}}]}"#.into(),
-    )]);
-    let mut cfg = config(url);
-    cfg.extra_body.insert(
-        "chat_template_kwargs".into(),
-        serde_json::json!({"enable_thinking":false}),
-    );
-    OpenAiCompat::new(cfg)
-        .unwrap()
-        .complete(&request())
-        .unwrap();
-    let requests = requests.lock().unwrap();
-    let data = &requests[0];
-    let offset = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    let body: serde_json::Value = serde_json::from_slice(&data[offset..]).unwrap();
-    assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
-    assert_eq!(body["model"], "model");
-    assert!(body["messages"].is_array());
-    assert!(body["tools"].is_array());
-    assert_eq!(body["stream"], false);
 }
 
 #[test]

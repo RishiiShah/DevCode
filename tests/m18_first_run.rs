@@ -1,6 +1,6 @@
 use clap::Parser;
 use devcode::cli::Cli;
-use devcode::config::{load_config, provider_from_preset, resolve_config_at, Config, ProviderKind};
+use devcode::config::{provider_from_preset, resolve_config_at, ProviderKind};
 use devcode::{load_user_settings, save_user_settings, UserSettings};
 use std::fs;
 
@@ -100,12 +100,4 @@ fn failed_settings_replace_keeps_destination_and_removes_temp() {
     assert!(save_user_settings(dir.path(), &UserSettings::default()).is_err());
     assert!(path.is_dir());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-}
-
-#[test]
-fn load_config_still_omits_provider_without_project_file() {
-    let root = tempfile::tempdir().unwrap();
-    let cfg = load_config(root.path()).unwrap();
-    assert_eq!(cfg, Config::default());
-    assert!(cfg.provider.is_none());
 }

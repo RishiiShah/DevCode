@@ -33,50 +33,6 @@ fn account_lines_mark_active_and_sources() {
     assert!(!lines.iter().any(|l| l.contains('x') || l.contains('y')));
 }
 
-#[test]
-fn storage_modes_atomic_and_insecure_refusal() {
-    force_file_store();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config");
-    let mut values = BTreeMap::new();
-    values.insert("nim".into(), "test-value".into());
-    save(&path, &values).unwrap();
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        std::fs::metadata(path.join("credentials.json"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
-    assert_eq!(load(&path).unwrap(), values);
-    std::fs::set_permissions(
-        path.join("credentials.json"),
-        std::fs::Permissions::from_mode(0o640),
-    )
-    .unwrap();
-    assert!(load(&path).unwrap_err().to_string().contains("chmod 600"));
-}
-
-#[test]
-fn lexical_guard_denies_credentials() {
-    use devcode::approval::{check_shell_command, CommandCheck};
-    let root = tempfile::tempdir().unwrap();
-    for cmd in [
-        "cat $DEVCODE_CONFIG_DIR/credentials.json",
-        "cat ~/.config/devcode/credentials.json",
-    ] {
-        assert!(matches!(
-            check_shell_command(cmd, root.path(), &[]),
-            CommandCheck::Denied(_)
-        ));
-    }
-}
-
 use std::io::Write;
 use std::process::{Command, Stdio};
 fn auth(
@@ -217,16 +173,20 @@ fn run_command_denies_credentials_path() {
         "test".into(),
         ApprovalPrompt::new(Cursor::new(Vec::<u8>::new()), Vec::<u8>::new(), false, true),
     ));
-    let err = tools
-        .execute(&ToolCall {
-            id: "1".into(),
-            thought_signature: None,
-            name: "run_command".into(),
-            arguments: serde_json::json!({"command":"cat $DEVCODE_CONFIG_DIR/credentials.json"})
-                .to_string(),
-        })
-        .unwrap_err();
-    assert!(err.contains("credentials"));
+    for command in [
+        "cat $DEVCODE_CONFIG_DIR/credentials.json",
+        "cat ~/.config/devcode/credentials.json",
+    ] {
+        let err = tools
+            .execute(&ToolCall {
+                id: "1".into(),
+                thought_signature: None,
+                name: "run_command".into(),
+                arguments: serde_json::json!({ "command": command }).to_string(),
+            })
+            .unwrap_err();
+        assert!(err.contains("credentials"), "{command}: {err}");
+    }
 }
 
 #[test]
