@@ -166,7 +166,6 @@ fn oauth_rejects_non_gemini() {
 
 #[test]
 fn expired_oauth_refreshes_automatically_and_preserves_refresh_token() {
-    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
     let dir = tempfile::tempdir().unwrap();
     save_oauth(
         dir.path(),

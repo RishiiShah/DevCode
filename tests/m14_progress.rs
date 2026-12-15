@@ -64,7 +64,9 @@ fn no_test_command_finishes_unverified_and_progress_is_reported() {
     // The gate cannot be satisfied without a test command; it must not loop to the step limit.
     assert_eq!(result.exit_reason, ExitReason::Completed);
     assert_eq!(result.steps, 2);
-    assert!(result.verification.unwrap().contains("UNVERIFIED"));
+    let summary = result.verification.unwrap();
+    assert!(summary.contains("UNVERIFIED"));
+    assert!(!summary.contains("were not tested"));
     let events = events.lock().unwrap();
     assert!(events.contains(&ProgressEvent::Thinking { step: 1 }));
     assert!(events.contains(&ProgressEvent::Assistant {

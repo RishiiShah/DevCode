@@ -4,7 +4,7 @@
 //! Older completed manifests can expire. Blobs are content
 //! addressed and shared, so a blob is removed only when no remaining manifest or recovery
 //! snapshot references it and the blob itself is older than the retention window.
-// shortcut: blob mtime protects freshly written content, not concurrent reuse of an already-aged blob.
+//! Writers and GC coordinate through `<state>/gc.lock`; dry-run is advisory.
 
 use crate::manifest::{GuardSetSnapshot, ManifestError, StepManifest};
 use std::collections::HashSet;
@@ -73,6 +73,21 @@ fn gc_dir_with_mode(
     retention_secs: u64,
     dry_run: bool,
 ) -> Result<GcReport, ManifestError> {
+    if !dry_run && !state_dir.exists() {
+        return Ok(GcReport::default());
+    }
+    let _lock = if dry_run {
+        None
+    } else {
+        Some(
+            crate::manifest::StateLock::try_exclusive(state_dir)?.ok_or_else(|| {
+                ManifestError::Conflict {
+                    path: state_dir.join("gc.lock"),
+                    reason: "garbage collection skipped because state is in use".into(),
+                }
+            })?,
+        )
+    };
     let mut report = GcReport {
         dry_run,
         ..GcReport::default()
@@ -119,6 +134,7 @@ fn gc_dir_with_mode(
             recovery_snapshots.push(snapshot);
         }
     }
+    recovery_snapshots.extend(read_managed_snapshots(&state_dir.join("managed"))?);
 
     // Keep the newest 20 completed checkpoints in every session, plus all unresolved steps.
     let mut completed_by_session: std::collections::HashMap<String, Vec<usize>> =
@@ -187,8 +203,20 @@ fn gc_dir_with_mode(
     report.recovery_removed = 0;
 
     if !dry_run {
+        let mut changed_dirs = HashSet::new();
         for path in remove_manifests {
-            fs::remove_file(path).map_err(ManifestError::Io)?;
+            fs::remove_file(&path).map_err(ManifestError::Io)?;
+            changed_dirs.insert(path.with_file_name(""));
+        }
+        // Persist reference removal before reclaiming the corresponding blobs.
+        for dir in changed_dirs {
+            fs::File::open(dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(ManifestError::Io)?;
+        }
+        #[cfg(test)]
+        if std::env::var_os("DEVCODE_TEST_GC_CRASH_DIR").as_deref() == Some(state_dir.as_os_str()) {
+            std::process::exit(77);
         }
         for blob in remove_blobs {
             if fs::remove_file(blob).is_err() {
@@ -279,6 +307,29 @@ fn read_blob_files(dir: &Path) -> Result<Vec<PathBuf>, ManifestError> {
     Ok(files)
 }
 
+fn read_managed_snapshots(dir: &Path) -> Result<Vec<GuardSetSnapshot>, ManifestError> {
+    let mut snapshots = Vec::new();
+    for entry in read_entries(dir)? {
+        let path = entry.path();
+        if !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".before.json"))
+        {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| metadata_error(dir, e))?;
+        if !kind.is_file() {
+            return Err(metadata_error(&path, "expected regular managed snapshot"));
+        }
+        let bytes = fs::read(&path).map_err(|e| metadata_error(&path, e))?;
+        let snapshot: GuardSetSnapshot =
+            serde_json::from_slice(&bytes).map_err(|e| metadata_error(&path, e))?;
+        snapshots.push(snapshot);
+    }
+    Ok(snapshots)
+}
+
 fn read_entries(dir: &Path) -> Result<Vec<fs::DirEntry>, ManifestError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -295,4 +346,41 @@ fn metadata_error(path: &Path, error: impl std::fmt::Display) -> ManifestError {
         path: path.to_path_buf(),
         reason: format!("cannot safely garbage collect: {error}"),
     }
+}
+
+#[test]
+fn restart_after_manifest_prune() {
+    const CHILD: &str = "DEVCODE_TEST_GC_CRASH_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        gc_dir(Path::new(&dir), now_secs(), 0).unwrap();
+        panic!("GC failed to stop before sweeping blobs");
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path();
+    let session = state.join("manifests/test");
+    fs::create_dir_all(&session).unwrap();
+    let blobs = state.join("blobs");
+    fs::create_dir(&blobs).unwrap();
+    fs::write(blobs.join("old"), "old").unwrap();
+    fs::write(blobs.join("shared"), "shared").unwrap();
+    for step in 0..21 {
+        let hash = if step == 0 { "old" } else { "shared" };
+        let manifest = serde_json::json!({
+            "session_id":"test", "step_id":step, "timestamp":0,
+            "pre_state":[{"path":"src","exists":true,"blob_ref":hash}], "post_state":[]
+        });
+        fs::write(session.join(format!("{step}.json")), manifest.to_string()).unwrap();
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "manifest::gc::restart_after_manifest_prune"])
+        .env(CHILD, state)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(77));
+    assert!(!session.join("0.json").exists());
+    assert!(blobs.join("old").exists());
+    let report = gc_dir(state, now_secs(), 0).unwrap();
+    assert_eq!((report.manifests_kept, report.blobs_removed), (20, 1));
+    assert_eq!(fs::read(blobs.join("shared")).unwrap(), b"shared");
+    assert!(!blobs.join("old").exists());
 }

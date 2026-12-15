@@ -89,12 +89,19 @@ fn group_line(run: &ToolRun) -> Line<'static> {
         .iter()
         .filter(|(.., r)| *r == Some(false))
         .count();
-    let dot_color = if running {
-        theme::WARNING
+    let masked = run.kind == ToolGroup::Run
+        && !running
+        && failed == 0
+        && run
+            .entries
+            .iter()
+            .any(|(_, cmd, _)| crate::approval::lexical::may_mask_exit(cmd));
+    let dot_color = if running || masked {
+        theme::warning()
     } else if failed > 0 {
-        theme::ERROR
+        theme::error()
     } else {
-        theme::SUCCESS
+        theme::success()
     };
     let count = |pred: &dyn Fn(&str) -> bool| run.entries.iter().filter(|(n, ..)| pred(n)).count();
     let (verb, counts, detail) = match run.kind {
@@ -148,7 +155,7 @@ fn group_line(run: &ToolRun) -> Line<'static> {
             let cmds: Vec<String> = run
                 .entries
                 .iter()
-                .map(|(_, s, _)| s.trim().chars().take(32).collect::<String>())
+                .map(|(_, s, _)| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
                 .collect();
             (
@@ -169,23 +176,29 @@ fn group_line(run: &ToolRun) -> Line<'static> {
         Span::styled(format!("{verb} "), Style::new().bold()),
         Span::raw(counts),
     ];
+    if masked {
+        spans.push(Span::styled(
+            " · exit may be masked",
+            Style::new().fg(theme::warning()),
+        ));
+    }
     if !detail.is_empty() {
         spans.push(Span::styled(format!(" ({detail})"), dim));
     }
     if run.added + run.removed > 0 {
         spans.push(Span::styled(
             format!("  +{}", run.added),
-            Style::new().fg(theme::DIFF_ADD_FG),
+            Style::new().fg(theme::diff_add_fg()),
         ));
         spans.push(Span::styled(
             format!(" −{}", run.removed),
-            Style::new().fg(theme::DIFF_DEL_FG),
+            Style::new().fg(theme::diff_del_fg()),
         ));
     }
     if failed > 0 {
         spans.push(Span::styled(
             format!("  {failed} failed"),
-            Style::new().fg(theme::ERROR),
+            Style::new().fg(theme::error()),
         ));
     }
     Line::from(spans)
@@ -204,9 +217,9 @@ fn push_tool_card(
         _ => None,
     };
     let dot = match result {
-        None => theme::WARNING,
-        Some((true, ..)) => theme::SUCCESS,
-        Some((false, ..)) => theme::ERROR,
+        None => theme::warning(),
+        Some((true, ..)) => theme::success(),
+        Some((false, ..)) => theme::error(),
     };
     lines.push(Line::from(vec![
         Span::styled("  • ", Style::new().fg(dot)),
@@ -258,7 +271,7 @@ fn push_tool_result_lines(lines: &mut Vec<Line<'static>>, ok: bool, preview: &st
     let style = if ok {
         dim
     } else {
-        Style::new().fg(theme::ERROR)
+        Style::new().fg(theme::error())
     };
     let Some(first) = preview_lines.first() else {
         lines.push(Line::from(vec![
@@ -291,12 +304,38 @@ fn push_tool_result_lines(lines: &mut Vec<Line<'static>>, ok: bool, preview: &st
     ]));
 }
 
+#[test]
+fn wrapped_tasks_align_under_text() {
+    for line in super::super::markdown::render("  - [x] one two\n  - [ ] one two") {
+        let rows = wrap_styled_spans(&line.spans, 8, markdown_hanging_indent(&line));
+        assert_eq!(Line::from(rows[1].clone()).to_string(), "    two");
+    }
+}
+
+#[test]
+fn exact_width_user_prompt_does_not_render_cursor_reservation_row() {
+    let mut app = App::new(crate::Profile::Build, "test".into(), None);
+    app.items.push(Item::User("abcdefghijkl".into()));
+    let rows = transcript_lines(&app, 18);
+    let highlighted = rows
+        .iter()
+        .filter(|line| line.style.bg == Some(theme::surface_user()))
+        .count();
+    assert_eq!(
+        highlighted, 3,
+        "top padding, prompt, and bottom padding only"
+    );
+}
+
 /// Hanging indent for wrapped bullet/quote lines inside `markdown::render` output.
 fn markdown_hanging_indent(line: &Line<'_>) -> usize {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     let lead_spaces = text.chars().take_while(|c| *c == ' ').count();
     let rest = text.trim_start_matches(' ');
-    if rest.starts_with("• ") || rest.starts_with("│ ") {
+    if ["• ", "│ ", "☐ ", "☑ "]
+        .iter()
+        .any(|prefix| rest.starts_with(prefix))
+    {
         lead_spaces + 2
     } else {
         0
@@ -431,53 +470,47 @@ fn wrap_styled_spans(
     rows
 }
 
-fn push_code_block_lines(out: &mut Vec<Line<'static>>, block: &[Line<'static>], body_width: usize) {
-    let code_bg = theme::surface_code();
-    let code_fg = theme::fg_bright();
-    let box_width = body_width.max(8);
-    let inner_width = box_width.saturating_sub(4).max(1);
-
-    // Strip the single-span empty closing fence row when preceding rows already show code/header.
-    let kept_len = if block.len() > 1
-        && block
-            .last()
-            .is_some_and(|l| l.spans.len() == 1 && l.spans[0].content.trim().is_empty())
-    {
-        block.len() - 1
-    } else {
-        block.len()
-    };
-
-    for (line_idx, line) in block.iter().take(kept_len).enumerate() {
-        let raw_text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-        let trimmed_code = raw_text.strip_prefix("  ").unwrap_or(&raw_text);
-        let is_header = line_idx == 0 && line.spans.len() == 2 && line.spans[1].style.fg.is_none();
-        // Preserve lang header style (dim) vs code body style (`code_fg`).
-        let text_style = if is_header
-            || line
-                .spans
-                .last()
-                .is_some_and(|s| s.style.add_modifier.contains(Modifier::DIM))
-        {
-            theme::dim_style().bg(code_bg)
-        } else {
-            Style::new().fg(code_fg).bg(code_bg)
+fn push_code_block_lines(
+    out: &mut Vec<Line<'static>>,
+    block: &[Line<'static>],
+    body_width: usize,
+    mut bullet: bool,
+) {
+    // Markdown already includes two columns of left padding.
+    let box_width = (block.iter().map(Line::width).max().unwrap_or(0) + 2)
+        .min(body_width)
+        .max(6);
+    let inner_width = box_width - 4;
+    for line in block {
+        let pad = line.style;
+        let mut start = || {
+            let lead = if std::mem::take(&mut bullet) {
+                Span::styled("  • ", Style::new().fg(theme::accent()))
+            } else {
+                Span::raw("    ")
+            };
+            vec![lead, Span::styled("  ", pad)]
         };
-        let chunks = if trimmed_code.is_empty() {
-            vec![String::new()]
-        } else {
-            layout_input(trimmed_code, 0, inner_width).0
-        };
-        for chunk in chunks {
-            let chunk_w = chunk.width();
-            let trail = box_width.saturating_sub(2 + chunk_w);
-            out.push(Line::from(vec![
-                Span::raw("    "),
-                Span::styled("  ", Style::new().bg(code_bg)),
-                Span::styled(chunk, text_style),
-                Span::styled(" ".repeat(trail), Style::new().bg(code_bg)),
-            ]));
+        let mut row = start();
+        let mut width = 0;
+        for span in line.spans.iter().skip(1) {
+            let mut from = 0;
+            for (at, ch) in span.content.char_indices() {
+                let w = ch.width().unwrap_or(0);
+                if width > 0 && width + w > inner_width {
+                    row.push(Span::styled(span.content[from..at].to_string(), span.style));
+                    row.push(Span::styled(" ".repeat(box_width - 2 - width), pad));
+                    out.push(Line::from(row));
+                    row = start();
+                    width = 0;
+                    from = at;
+                }
+                width += w;
+            }
+            row.push(Span::styled(span.content[from..].to_string(), span.style));
         }
+        row.push(Span::styled(" ".repeat(box_width - 2 - width), pad));
+        out.push(Line::from(row));
     }
 }
 
@@ -486,7 +519,7 @@ pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
         (&app.items[..], app.expanded_tool, app.show_thinking);
     let dim = theme::dim_style();
     let body_width = (width as usize).saturating_sub(6).max(1);
-    let code_bg = theme::surface_code();
+    let prose = Style::new().fg(theme::prose());
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut i = 0;
     while i < items.len() {
@@ -500,7 +533,10 @@ pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                 let pad_to = width as usize;
                 let text_width = pad_to.saturating_sub(6).max(1);
                 let pad_line = |spans: Vec<Span<'static>>| {
-                    let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+                    let used: usize = spans
+                        .iter()
+                        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+                        .sum();
                     let extra = pad_to.saturating_sub(used);
                     let mut all = spans;
                     if extra > 0 {
@@ -509,11 +545,17 @@ pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                     Line::from(all).style(body_style)
                 };
                 lines.push(pad_line(Vec::new()));
-                let wrapped = if text.is_empty() {
+                let mut wrapped = if text.is_empty() {
                     vec![String::new()]
                 } else {
                     layout_input(text, 0, text_width).0
                 };
+                if !text.is_empty()
+                    && !text.ends_with('\n')
+                    && wrapped.last().is_some_and(String::is_empty)
+                {
+                    wrapped.pop();
+                }
                 for (row_idx, row_text) in wrapped.into_iter().enumerate() {
                     let lead = if row_idx == 0 { "  › " } else { "    " };
                     lines.push(pad_line(vec![
@@ -554,19 +596,17 @@ pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                     let mut idx = 0;
                     let mut need_bullet = true;
                     while idx < rendered.len() {
-                        if rendered[idx].style.bg == Some(code_bg) {
+                        if rendered[idx].style.bg.is_some() {
                             let start = idx;
-                            while idx < rendered.len() && rendered[idx].style.bg == Some(code_bg) {
+                            while idx < rendered.len() && rendered[idx].style.bg.is_some() {
                                 idx += 1;
                             }
-                            if need_bullet {
-                                lines.push(Line::from(vec![Span::styled(
-                                    "  • ",
-                                    Style::new().fg(theme::accent()),
-                                )]));
-                                need_bullet = false;
-                            }
-                            push_code_block_lines(&mut lines, &rendered[start..idx], body_width);
+                            push_code_block_lines(
+                                &mut lines,
+                                &rendered[start..idx],
+                                body_width,
+                                std::mem::take(&mut need_bullet),
+                            );
                             continue;
                         }
                         let hang = markdown_hanging_indent(&rendered[idx]);
@@ -579,7 +619,7 @@ pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                             };
                             let mut spans = vec![lead];
                             spans.extend(wrapped);
-                            lines.push(Line::from(spans).style(rendered[idx].style));
+                            lines.push(Line::from(spans).style(prose.patch(rendered[idx].style)));
                         }
                         idx += 1;
                     }
@@ -614,9 +654,9 @@ pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
                     _ => None,
                 };
                 let dot = match result {
-                    None => theme::WARNING,
-                    Some((true, ..)) => theme::SUCCESS,
-                    Some((false, ..)) => theme::ERROR,
+                    None => theme::warning(),
+                    Some((true, ..)) => theme::success(),
+                    Some((false, ..)) => theme::error(),
                 };
                 if i == 0 || !matches!(items[i - 1], Item::ToolResult { .. } | Item::Tool { .. }) {
                     lines.push(Line::raw(""));
@@ -686,7 +726,7 @@ pub(super) fn transcript_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             Item::Error(text) => {
                 let under_command = i > 0 && matches!(items[i - 1], Item::Command(_));
                 let lead = if under_command { "    └ " } else { "  ✗ " };
-                let err_style = Style::new().fg(theme::ERROR);
+                let err_style = Style::new().fg(theme::error());
                 for (j, chunk) in
                     wrap_styled_spans(&[Span::styled(text.clone(), err_style)], body_width, 0)
                         .into_iter()
@@ -728,10 +768,35 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let paragraph = Paragraph::new(transcript_lines(app, area.width)).wrap(Wrap { trim: false });
     let total = paragraph.line_count(area.width);
     let max_scroll = total.saturating_sub(area.height as usize);
-    app.scroll = app.scroll.min(max_scroll);
+    // Scroll deltas apply to the previous viewport. Keep its first row fixed
+    // while content arrives or the composer grows. Zero follows the latest row.
+    if app.scroll > 0 && app.transcript_area.width == area.width {
+        let first = app.scroll_limit.saturating_sub(app.scroll);
+        app.scroll = max_scroll.saturating_sub(first);
+    } else {
+        app.scroll = app.scroll.min(max_scroll);
+    }
+    app.scroll_limit = max_scroll;
     let top = (max_scroll - app.scroll).min(u16::MAX as usize) as u16;
     frame.render_widget(paragraph.clone().scroll((top, 0)), area);
     app.transcript_area = area;
     app.transcript_top = top as usize;
     draw_selection(frame, area, app, &paragraph, total);
+    if max_scroll > 0 && area.right() < frame.area().right() {
+        use ratatui::widgets::{Scrollbar, ScrollbarState};
+        let rail = Rect::new(area.right(), area.y, 1, area.height);
+        let mut state = ScrollbarState::new(max_scroll + 1)
+            .position(top as usize)
+            .viewport_content_length(area.height as usize);
+        frame.render_stateful_widget(
+            Scrollbar::default()
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(None)
+                .thumb_symbol("┃")
+                .thumb_style(Style::new().fg(theme::border_subtle())),
+            rail,
+            &mut state,
+        );
+    }
 }

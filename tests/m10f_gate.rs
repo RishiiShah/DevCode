@@ -101,10 +101,75 @@ fn build_request_contains_instructions() {
     assert!(req
         .system_prompt
         .contains("declare_scope before the first edit"));
-    assert!(req
-        .system_prompt
-        .contains("Do not add tests or assertions unless"));
+    assert!(req.system_prompt.contains("after the last edit"));
     assert!(req.system_prompt.contains("cargo test"));
+    assert!(req.system_prompt.contains("No shell"));
+}
+
+#[test]
+fn capability_guidance_tracks_allowed_tools_and_network_policy() {
+    let root = tempfile::tempdir().unwrap();
+    for (profile, isolated) in [
+        (Profile::Ask, false),
+        (Profile::Plan, false),
+        (Profile::Build, true),
+        (Profile::Build, false),
+    ] {
+        let mut config = Config::default();
+        config.sandbox.linux_unshare_network = isolated;
+        let tools = registry_with_context(MutationContext::new(
+            root.path().to_path_buf(),
+            "test".into(),
+            ApprovalPrompt::new(Cursor::new(Vec::<u8>::new()), Vec::<u8>::new(), true, false),
+        ));
+        for question in [
+            "/tools",
+            "now check what tools etc you have",
+            "What tools do you have?",
+        ] {
+            let result = run_agent_with_config(
+                profile,
+                &ScriptedModel::new(vec![]),
+                &tools,
+                question,
+                &LoopLimits::default(),
+                root.path(),
+                &config,
+            )
+            .unwrap();
+            assert_eq!(result.steps, 0);
+            let text = &result.messages.last().unwrap().content;
+            assert!(text.contains("read_file"));
+            assert_eq!(text.contains("run_command"), profile == Profile::Build);
+            assert_eq!(text.contains("Detected on PATH"), profile == Profile::Build);
+            assert_eq!(text.contains("Network isolation"), isolated);
+            assert_eq!(
+                text.contains("reachability untested"),
+                profile == Profile::Build && !isolated
+            );
+        }
+        let seen = Arc::new(Mutex::new(None));
+        run_agent_with_config(
+            profile,
+            &Inspect {
+                request: seen.clone(),
+            },
+            &tools,
+            "What tools do you have? Also check this repo for tests.",
+            &LoopLimits::default(),
+            root.path(),
+            &config,
+        )
+        .unwrap();
+        let req = seen.lock().unwrap().take().unwrap();
+        let shell = req.tools.iter().any(|t| t.name == "run_command");
+        assert_eq!(shell, profile == Profile::Build);
+        let prompt = req.system_prompt;
+        assert_eq!(prompt.contains("No shell"), !shell);
+        assert_eq!(prompt.contains("Detected on PATH"), shell);
+        assert_eq!(prompt.contains("Public URLs"), shell && !isolated);
+        assert_eq!(prompt.contains("Network isolation"), isolated);
+    }
 }
 struct SlowReader(Cursor<Vec<u8>>);
 impl Read for SlowReader {

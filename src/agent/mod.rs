@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub(crate) mod capabilities;
 pub mod code_assist;
 pub mod loop_runner;
 pub mod model;
@@ -10,7 +11,7 @@ pub mod tool;
 
 pub use loop_runner::{
     measure_prompt_overhead, run_agent_loop, run_agent_with_config, ExitReason, LoopLimits,
-    LoopResult, ProgressEvent, ProgressSink, SteerInbox,
+    LoopResult, ProgressEvent, ProgressSink, SteerInbox, VerificationOutcome,
 };
 pub use model::{
     CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Response,

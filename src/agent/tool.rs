@@ -12,6 +12,13 @@ pub trait Tool: Send + Sync {
         false
     }
     fn execute(&self, arguments: &str) -> Result<String, String>;
+
+    /// Typed execution path. Legacy tools retain source compatibility; guarded tools can
+    /// preserve policy denials separately from ordinary execution failures.
+    fn execute_classified(&self, arguments: &str) -> Result<String, crate::tools::ToolError> {
+        self.execute(arguments)
+            .map_err(crate::tools::ToolError::Execution)
+    }
 }
 
 #[derive(Default)]
@@ -107,16 +114,26 @@ impl ToolRegistry {
     }
 
     pub fn execute(&self, call: &ToolCall) -> Result<String, String> {
+        self.execute_classified(call)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn execute_classified(&self, call: &ToolCall) -> Result<String, crate::tools::ToolError> {
         match self.tools.get(&call.name) {
             Some(tool) => {
                 crate::agent::model::validate_tool_arguments(
                     &tool.parameters_schema(),
                     &call.arguments,
                 )
-                .map_err(|err| format!("invalid arguments: {err}"))?;
-                tool.execute(&call.arguments)
+                .map_err(|err| {
+                    crate::tools::ToolError::Execution(format!("invalid arguments: {err}"))
+                })?;
+                tool.execute_classified(&call.arguments)
             }
-            None => Err(format!("unknown tool '{}'", call.name)),
+            None => Err(crate::tools::ToolError::Execution(format!(
+                "unknown tool '{}'",
+                call.name
+            ))),
         }
     }
 }

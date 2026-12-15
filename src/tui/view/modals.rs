@@ -1,6 +1,6 @@
 //! Codex / Claude Code style bottom sheets and overlays: native canvas, top hairline rule, crisp choices.
 use super::super::app::{App, ApprovalChoice, Modal, PickKind, CONFIRM_CHOICES, EDIT_CHOICES};
-use super::super::theme;
+use super::super::{syntax::Syntax, theme};
 use super::{centered_column, split_row};
 use ratatui::{
     buffer::Buffer,
@@ -57,22 +57,35 @@ fn render_footer(frame: &mut Frame, area: Rect, left_text: &str, right_text: &st
 }
 
 pub(super) fn diff_lines(text: &str) -> Vec<Line<'static>> {
+    let mut syntax = Syntax::default();
     text.lines()
         .map(|l| {
+            if let Some(file) = l.strip_prefix("+++ ") {
+                syntax = Syntax::new(file.rsplit('.').next().unwrap_or(""));
+            }
             let style = if l.starts_with("+++") || l.starts_with("---") {
                 Style::new().bold()
             } else if l.starts_with('+') {
-                Style::new().fg(theme::DIFF_ADD_FG)
+                Style::new().fg(theme::diff_add_fg())
             } else if l.starts_with('-') {
-                Style::new().fg(theme::DIFF_DEL_FG)
+                Style::new().fg(theme::diff_del_fg())
             } else if l.starts_with("@@") {
-                Style::new().fg(theme::ACCENT)
+                Style::new().fg(theme::accent())
             } else if l.contains("[y]es") || l.contains("justification") {
-                Style::new().bold().fg(theme::WARNING)
+                Style::new().bold().fg(theme::warning())
             } else {
                 Style::new()
             };
-            Line::styled(l.to_string(), style)
+            if let Some(rest) = l
+                .strip_prefix(['+', '-', ' '])
+                .filter(|_| !l.starts_with("+++") && !l.starts_with("---"))
+            {
+                let mut spans = vec![Span::styled(l[..1].to_string(), style)];
+                spans.extend(syntax.line(rest, style));
+                Line::from(spans).style(style)
+            } else {
+                Line::styled(l.to_string(), style)
+            }
         })
         .collect()
 }
@@ -98,8 +111,11 @@ fn approval_view(modal: &Modal) -> Option<ApprovalView> {
             Some(ApprovalView {
                 title: vec![
                     Span::styled(format!("Edit {path}"), bright.bold()),
-                    Span::styled(format!("  +{added}"), Style::new().fg(theme::DIFF_ADD_FG)),
-                    Span::styled(format!(" −{removed}"), Style::new().fg(theme::DIFF_DEL_FG)),
+                    Span::styled(format!("  +{added}"), Style::new().fg(theme::diff_add_fg())),
+                    Span::styled(
+                        format!(" −{removed}"),
+                        Style::new().fg(theme::diff_del_fg()),
+                    ),
                 ],
                 body,
                 choices: EDIT_CHOICES,
@@ -123,7 +139,7 @@ fn approval_view(modal: &Modal) -> Option<ApprovalView> {
                         title.to_string(),
                         vec![
                             Line::from(vec![
-                                Span::styled("$ ", Style::new().fg(theme::ACCENT).bold()),
+                                Span::styled("$ ", Style::new().fg(theme::accent()).bold()),
                                 Span::styled(cmd, bright.bold()),
                             ]),
                             Line::styled(reason, muted),
@@ -151,8 +167,12 @@ fn approval_view(modal: &Modal) -> Option<ApprovalView> {
 pub(super) fn numbered_diff(text: &str) -> (Vec<Line<'static>>, usize, usize) {
     let dim = theme::dim_style();
     let (mut old, mut new, mut added, mut removed) = (0usize, 0usize, 0usize, 0usize);
+    let mut syntax = Syntax::default();
     let mut lines = Vec::new();
     for l in text.lines() {
+        if let Some(file) = l.strip_prefix("+++ ") {
+            syntax = Syntax::new(file.rsplit('.').next().unwrap_or(""));
+        }
         if l.starts_with("---")
             || l.starts_with("+++")
             || l.starts_with('\\')
@@ -184,7 +204,7 @@ pub(super) fn numbered_diff(text: &str) -> (Vec<Line<'static>>, usize, usize) {
                 new += 1;
                 (
                     new - 1,
-                    Style::new().fg(theme::DIFF_ADD_FG),
+                    Style::new().fg(theme::diff_add_fg()),
                     Style::new().bg(theme::diff_add_bg()),
                 )
             }
@@ -193,7 +213,7 @@ pub(super) fn numbered_diff(text: &str) -> (Vec<Line<'static>>, usize, usize) {
                 old += 1;
                 (
                     old - 1,
-                    Style::new().fg(theme::DIFF_DEL_FG),
+                    Style::new().fg(theme::diff_del_fg()),
                     Style::new().bg(theme::diff_del_bg()),
                 )
             }
@@ -203,16 +223,32 @@ pub(super) fn numbered_diff(text: &str) -> (Vec<Line<'static>>, usize, usize) {
                 (new - 1, Style::new(), Style::new())
             }
         };
-        lines.push(
-            Line::from(vec![
-                Span::styled(format!("{number:>5} "), dim),
-                Span::styled(format!("{sign} "), sign_style),
-                Span::raw(rest.to_string()),
-            ])
-            .style(row),
-        );
+        let mut spans = vec![
+            Span::styled(format!("{number:>5} "), dim),
+            Span::styled(format!("{sign} "), sign_style),
+        ];
+        spans.extend(syntax.line(rest, Style::new()));
+        lines.push(Line::from(spans).style(row));
     }
     (lines, added, removed)
+}
+
+fn draw_detail(frame: &mut Frame, area: Rect, app: &mut App, lines: Vec<Line<'_>>) -> (u16, u16) {
+    let detail = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max_scroll = detail
+        .line_count(area.width)
+        .saturating_sub(area.height as usize)
+        .min(u16::MAX as usize) as u16;
+    let scroll = app
+        .modal
+        .as_mut()
+        .and_then(Modal::scroll_mut)
+        .map_or(0, |offset| {
+            *offset = (*offset).min(max_scroll);
+            *offset
+        });
+    frame.render_widget(detail.scroll((scroll, 0)), area);
+    (scroll, max_scroll)
 }
 
 fn draw_approval(frame: &mut Frame, screen: Rect, app: &mut App) {
@@ -231,7 +267,7 @@ fn draw_approval(frame: &mut Frame, screen: Rect, app: &mut App) {
 
     let card = Block::default()
         .borders(Borders::TOP)
-        .border_style(Style::new().fg(theme::BORDER_WARN))
+        .border_style(Style::new().fg(theme::border_warn()))
         .padding(Padding::new(2, 2, 1, 0));
     let inner = card.inner(area);
     frame.render_widget(card, area);
@@ -251,19 +287,7 @@ fn draw_approval(frame: &mut Frame, screen: Rect, app: &mut App) {
 
     frame.render_widget(Paragraph::new(Line::from(view.title)), title);
 
-    let detail = Paragraph::new(view.body).wrap(Wrap { trim: false });
-    let max_scroll = detail
-        .line_count(body.width)
-        .saturating_sub(body.height as usize)
-        .min(u16::MAX as usize) as u16;
-    let scroll = match &mut app.modal {
-        Some(Modal::Approve { scroll, .. }) | Some(Modal::Confirm { scroll, .. }) => {
-            *scroll = (*scroll).min(max_scroll);
-            *scroll
-        }
-        _ => 0,
-    };
-    frame.render_widget(detail.scroll((scroll, 0)), body);
+    let (scroll, max_scroll) = draw_detail(frame, body, app, view.body);
 
     let selected = app.approval_choice.min(view.choices.len() - 1);
     let rows: Vec<Line> = view
@@ -273,7 +297,7 @@ fn draw_approval(frame: &mut Frame, screen: Rect, app: &mut App) {
         .map(|(i, choice)| {
             let chosen = i == selected;
             let style = if chosen {
-                Style::new().fg(theme::ACCENT).bold()
+                Style::new().fg(theme::accent()).bold()
             } else {
                 Style::new()
             };
@@ -349,6 +373,7 @@ fn picker_copy(kind: PickKind) -> (&'static str, &'static str, &'static str) {
             "levels",
             "Adjust how deeply the active model reasons.",
         ),
+        PickKind::Theme => ("Choose theme", "palettes", "Apply colors for this session."),
         PickKind::Command => ("Commands", "commands", "Run any DevCode slash command."),
         PickKind::Conversation => (
             "Resume conversation",
@@ -387,17 +412,17 @@ fn format_picker_row(
     let prefix = if chosen { "› " } else { "  " };
     let num = format!("{:>w$}. ", index + 1, w = total_digits);
     let prefix_style = if chosen {
-        Style::new().fg(theme::ACCENT).bold()
+        Style::new().fg(theme::accent()).bold()
     } else {
         dim
     };
     let num_style = if chosen {
-        Style::new().fg(theme::ACCENT).bold()
+        Style::new().fg(theme::accent()).bold()
     } else {
         muted
     };
     let main_style = if chosen {
-        Style::new().fg(theme::ACCENT).bold()
+        Style::new().fg(theme::accent()).bold()
     } else {
         Style::new()
     };
@@ -443,13 +468,16 @@ fn format_picker_row(
                 left.push(Span::styled(desc, muted));
             }
         }
-        PickKind::Conversation | PickKind::PromptHistory | PickKind::FileMention => {
+        PickKind::Theme
+        | PickKind::Conversation
+        | PickKind::PromptHistory
+        | PickKind::FileMention => {
             left.push(Span::styled(item.to_owned(), main_style));
         }
         PickKind::Statusline => {
             let mark = if active { "[✓] " } else { "[ ] " };
             let mark_style = if active {
-                Style::new().fg(theme::SUCCESS).bold()
+                Style::new().fg(theme::success()).bold()
             } else {
                 dim
             };
@@ -468,7 +496,7 @@ fn format_picker_row(
     }
 
     if active && kind != PickKind::Statusline {
-        let current_tag = Span::styled("  ✓ current", Style::new().fg(theme::SUCCESS));
+        let current_tag = Span::styled("  ✓ current", Style::new().fg(theme::success()));
         if matches!(kind, PickKind::Model | PickKind::Conversation) {
             left.push(current_tag);
         } else {
@@ -573,14 +601,14 @@ fn draw_picker(frame: &mut Frame, screen: Rect, app: &App) {
 
     let filter_spans = if filter.is_empty() {
         vec![
-            Span::styled("› ", Style::new().fg(theme::ACCENT).bold()),
+            Span::styled("› ", Style::new().fg(theme::accent()).bold()),
             Span::styled(format!("Type to filter {noun}"), dim),
         ]
     } else {
         vec![
-            Span::styled("› ", Style::new().fg(theme::ACCENT).bold()),
+            Span::styled("› ", Style::new().fg(theme::accent()).bold()),
             Span::raw(filter.clone()),
-            Span::styled("▏", Style::new().fg(theme::ACCENT)),
+            Span::styled("▏", Style::new().fg(theme::accent())),
         ]
     };
     frame.render_widget(Paragraph::new(Line::from(filter_spans)), filter_row);
@@ -601,7 +629,7 @@ fn draw_picker(frame: &mut Frame, screen: Rect, app: &App) {
                 }
                 _ => format!("  No {noun} match."),
             },
-            Style::new().fg(theme::WARNING),
+            Style::new().fg(theme::warning()),
         )]
     } else {
         let total_digits = shown.len().to_string().len();
@@ -646,7 +674,7 @@ fn draw_secret_prompt(frame: &mut Frame, screen: Rect, name: Option<&str>, input
 
     let card = Block::default()
         .borders(Borders::TOP)
-        .border_style(Style::new().fg(theme::BORDER_ACCENT))
+        .border_style(Style::new().fg(theme::border_accent()))
         .padding(Padding::new(2, 2, 1, 0));
     let inner = card.inner(area);
     frame.render_widget(card, area);
@@ -686,10 +714,10 @@ fn draw_secret_prompt(frame: &mut Frame, screen: Rect, name: Option<&str>, input
     );
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("› ", Style::new().fg(theme::ACCENT).bold()),
+            Span::styled("› ", Style::new().fg(theme::accent()).bold()),
             Span::styled("key  ", Style::new().bold()),
-            Span::styled(dots, Style::new().fg(theme::ACCENT)),
-            Span::styled("▏", Style::new().fg(theme::ACCENT)),
+            Span::styled(dots, Style::new().fg(theme::accent())),
+            Span::styled("▏", Style::new().fg(theme::accent())),
         ])),
         key,
     );
@@ -731,6 +759,9 @@ fn help_sheet_lines() -> Vec<Line<'static>> {
             cmd_style,
             "Compact context or start fresh",
         ),
+        row("/fork [ID]", cmd_style, "Branch a saved conversation"),
+        row("/export PATH", cmd_style, "Export a conversation"),
+        row("/diff", cmd_style, "Review workspace changes"),
         row("/resume [ID]", cmd_style, "Continue a saved conversation"),
         row(
             "/rollback [N]",
@@ -739,6 +770,12 @@ fn help_sheet_lines() -> Vec<Line<'static>> {
         ),
         Line::styled("", Style::new().bg(bg)),
         Line::styled("PROVIDERS & TOOLS", sec),
+        row(
+            "/tools",
+            cmd_style,
+            "Inspect local tools and network policy",
+        ),
+        row("!COMMAND", cmd_style, "Run a guarded command in Build mode"),
         row(
             "/connect [PROV[:ACCT]]",
             cmd_style,
@@ -794,7 +831,7 @@ fn help_sheet_lines() -> Vec<Line<'static>> {
     ]
 }
 
-fn draw_help(frame: &mut Frame, screen: Rect) {
+fn draw_help(frame: &mut Frame, screen: Rect, app: &mut App) {
     dim_backdrop(frame.buffer_mut(), screen);
     let area = centered(screen, 80, 82);
     frame.render_widget(Clear, area);
@@ -823,19 +860,16 @@ fn draw_help(frame: &mut Frame, screen: Rect) {
         Paragraph::new(Line::styled("DevCode Reference", bright.bold())),
         head,
     );
-    frame.render_widget(
-        Paragraph::new(help_sheet_lines()).wrap(Wrap { trim: false }),
-        body_area,
-    );
+    draw_detail(frame, body_area, app, help_sheet_lines());
     let bg = Style::new().bg(modal_bg);
     frame.render_widget(
         Paragraph::new(
             split_row(
                 vec![Span::styled(
-                    "Press any key to close",
+                    "↑↓ / PgUp PgDn scroll",
                     theme::muted_style().bg(modal_bg),
                 )],
-                vec![Span::styled("esc", theme::dim_style().bg(modal_bg))],
+                vec![Span::styled("esc close", theme::dim_style().bg(modal_bg))],
                 footer_area.width,
             )
             .style(bg),
@@ -858,16 +892,15 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
         draw_picker(frame, screen, app);
         return;
     }
-    if matches!(modal, Modal::Help) {
-        draw_help(frame, screen);
+    if matches!(modal, Modal::Help { .. }) {
+        draw_help(frame, screen, app);
         return;
     }
 
-    let (title, accent, body, height, body_scroll, left_foot, right_foot): (
+    let (title, accent, body, height, left_foot, right_foot): (
         &str,
         _,
         Vec<Line>,
-        u16,
         u16,
         &str,
         &str,
@@ -876,13 +909,12 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
         | Modal::Confirm { .. }
         | Modal::Picker { .. }
         | Modal::Secret { .. }
-        | Modal::Help => return,
-        Modal::Diff { text, scroll } => (
+        | Modal::Help { .. } => return,
+        Modal::Diff { text, .. } => (
             "Workspace Diff",
-            theme::BORDER_ACCENT,
+            theme::border_accent(),
             diff_lines(text),
             screen.height.saturating_sub(2).max(1),
-            *scroll,
             "↑↓ / PgUp PgDn scroll",
             "Esc close",
         ),
@@ -890,19 +922,18 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
             let mut lines = diff_lines(text);
             lines.push(Line::raw(""));
             lines.push(Line::from(vec![
-                Span::styled("› ", Style::new().bold().fg(theme::ACCENT)),
+                Span::styled("› ", Style::new().bold().fg(theme::accent())),
                 Span::raw(input.clone()),
-                Span::styled("▏", Style::new().fg(theme::ACCENT)),
+                Span::styled("▏", Style::new().fg(theme::accent())),
             ]));
             let h = (lines.len() as u16 + 7)
                 .clamp(9, 18)
                 .min(screen.height.saturating_sub(1).max(1));
             (
                 "Input Needed",
-                theme::BORDER_ACCENT,
+                theme::border_accent(),
                 lines,
                 h,
-                0,
                 "Enter submit",
                 "Esc reject",
             )
@@ -914,10 +945,9 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
             };
             (
                 "Rollback",
-                theme::BORDER_WARN,
+                theme::border_warn(),
                 vec![Line::raw(what)],
                 8.min(screen.height.saturating_sub(1).max(1)),
-                0,
                 "y restore",
                 "n / Esc cancel",
             )
@@ -947,11 +977,6 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
         Paragraph::new(Line::styled(title, Style::new().bold())),
         head,
     );
-    frame.render_widget(
-        Paragraph::new(body)
-            .scroll((body_scroll, 0))
-            .wrap(Wrap { trim: false }),
-        body_area,
-    );
+    draw_detail(frame, body_area, app, body);
     render_footer(frame, footer_area, left_foot, right_foot);
 }

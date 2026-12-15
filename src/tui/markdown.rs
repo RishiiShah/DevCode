@@ -5,11 +5,37 @@ use ratatui::{
     text::{Line, Span},
 };
 
-fn code_inline_style() -> Style {
-    Style::new().fg(theme::accent())
+fn code_inline_style(code: &str, base: Style) -> Style {
+    let path = !code.contains(char::is_whitespace)
+        && code.contains('/')
+        && std::path::Path::new(code).extension().is_some();
+    if path {
+        base.fg(theme::accent()).bold()
+    } else {
+        base.fg(theme::inline_code())
+    }
 }
 
-/// Inline spans: `code`, **bold**, and *italic*. Unclosed markers stay literal.
+fn link(chars: &[char]) -> Option<(String, String, usize)> {
+    let end = chars.iter().position(|c| matches!(c, '[' | ']'))?;
+    if end == 0 || chars.get(end + 1) != Some(&'(') {
+        return None;
+    }
+    let target = &chars[end + 2..];
+    let len = target
+        .iter()
+        .position(|c| c.is_whitespace() || matches!(c, '(' | ')'))?;
+    if len == 0 || target[len] != ')' {
+        return None;
+    }
+    Some((
+        chars[..end].iter().collect(),
+        target[..len].iter().collect(),
+        end + len + 4,
+    ))
+}
+
+/// Inline code, emphasis and links. Keep destinations visible in terminal output.
 fn inline(text: &str, base: Style) -> Vec<Span<'static>> {
     let chars: Vec<char> = text.chars().collect();
     let mut spans = Vec::new();
@@ -19,7 +45,7 @@ fn inline(text: &str, base: Style) -> Vec<Span<'static>> {
     let style = |b: bool, it: bool| {
         let mut st = base;
         if b {
-            st = st.add_modifier(Modifier::BOLD);
+            st = st.fg(theme::fg_bright()).bold();
         }
         if it {
             st = st.add_modifier(Modifier::ITALIC);
@@ -28,13 +54,31 @@ fn inline(text: &str, base: Style) -> Vec<Span<'static>> {
     };
     let mut i = 0;
     while i < chars.len() {
+        if chars[i] == '[' && !buf.ends_with('!') {
+            if let Some((label, target, consumed)) = link(&chars[i + 1..]) {
+                let current = style(bold, italic);
+                if !buf.is_empty() {
+                    spans.push(Span::styled(std::mem::take(&mut buf), current));
+                }
+                spans.push(Span::styled(
+                    label,
+                    current
+                        .fg(theme::accent())
+                        .add_modifier(Modifier::UNDERLINED),
+                ));
+                spans.push(Span::styled(format!(" ({target})"), current));
+                i += consumed;
+                continue;
+            }
+        }
         if chars[i] == '`' {
             if let Some(len) = chars[i + 1..].iter().position(|c| *c == '`') {
                 if !buf.is_empty() {
                     spans.push(Span::styled(std::mem::take(&mut buf), style(bold, italic)));
                 }
                 let code: String = chars[i + 1..i + 1 + len].iter().collect();
-                spans.push(Span::styled(code, code_inline_style()));
+                let code_style = code_inline_style(&code, style(bold, italic));
+                spans.push(Span::styled(code, code_style));
                 i += len + 2;
                 continue;
             }
@@ -51,10 +95,10 @@ fn inline(text: &str, base: Style) -> Vec<Span<'static>> {
             }
         }
         if chars[i] == '*' && chars.get(i + 1) != Some(&'*') {
+            // Paired stars belong to bold, including in a closing triple.
             let closes = chars[i + 1..]
-                .iter()
-                .enumerate()
-                .any(|(off, c)| *c == '*' && chars.get(i + 1 + off + 1) != Some(&'*'));
+                .chunk_by(|a, b| a == b)
+                .any(|run| run[0] == '*' && run.len() % 2 == 1);
             if italic || closes {
                 if !buf.is_empty() {
                     spans.push(Span::styled(std::mem::take(&mut buf), style(bold, italic)));
@@ -133,6 +177,7 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut in_code = false;
     let mut in_diff = false;
+    let mut syntax = super::syntax::Syntax::default();
     let all: Vec<&str> = text.lines().collect();
     let mut index = 0;
     let dim = theme::dim_style();
@@ -143,20 +188,22 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
         let trimmed = raw.trim_start();
         if let Some(rest) = trimmed.strip_prefix("```") {
             if in_code {
-                out.push(Line::styled("  ", code_bg));
+                if all.get(index).is_some_and(|line| !line.trim().is_empty()) {
+                    out.push(Line::default());
+                }
             } else {
-                let lang = rest.trim();
+                if out.last().is_some_and(|line| line.width() > 0) {
+                    out.push(Line::default());
+                }
+                let lang = rest.split_whitespace().next().unwrap_or_default();
+                syntax = super::syntax::Syntax::new(lang);
                 in_diff = lang.eq_ignore_ascii_case("diff") || lang.eq_ignore_ascii_case("patch");
-                if lang.is_empty() {
-                    out.push(Line::styled("  ", code_bg));
-                } else {
+                if !lang.is_empty() {
+                    let label = code_bg.fg(theme::code_label()).bold();
                     out.push(
                         Line::from(vec![
                             Span::styled("  ", code_bg),
-                            Span::styled(
-                                lang.to_string(),
-                                theme::dim_style().bg(theme::surface_code()),
-                            ),
+                            Span::styled(rest.trim().to_owned(), label),
                         ])
                         .style(code_bg),
                     );
@@ -167,29 +214,22 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
         }
         if in_code {
             let (bg, row_fg) = if in_diff && raw.starts_with('+') {
-                (theme::diff_add_bg(), theme::DIFF_ADD_FG)
+                (theme::diff_add_bg(), theme::diff_add_fg())
             } else if in_diff && raw.starts_with('-') {
-                (theme::diff_del_bg(), theme::DIFF_DEL_FG)
+                (theme::diff_del_bg(), theme::diff_del_fg())
             } else {
                 (theme::surface_code(), theme::fg_bright())
             };
             let row_bg = Style::new().bg(bg);
-            out.push(
-                Line::from(vec![
-                    Span::styled("  ", row_bg),
-                    Span::styled(raw.replace('\t', "    "), Style::new().fg(row_fg).bg(bg)),
-                ])
-                .style(row_bg),
-            );
+            let mut spans = vec![Span::styled("  ", row_bg)];
+            spans.extend(syntax.line(&raw.replace('\t', "    "), Style::new().fg(row_fg).bg(bg)));
+            out.push(Line::from(spans).style(row_bg));
             continue;
         }
         let hashes = trimmed.chars().take_while(|c| *c == '#').count();
         if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
             let title = trimmed[hashes..].trim();
-            let style = match hashes {
-                1 | 2 => Style::new().bold(),
-                _ => Style::new().bold().add_modifier(Modifier::DIM),
-            };
+            let style = Style::new().fg(theme::fg_bright()).bold();
             out.push(Line::from(inline(title, style)));
             continue;
         }
@@ -217,7 +257,12 @@ pub fn render(text: &str) -> Vec<Line<'static>> {
             .iter()
             .find_map(|marker| trimmed.strip_prefix(marker))
         {
-            let mut spans = vec![Span::raw(format!("{}• ", " ".repeat(indent)))];
+            let (marker, item) = match item.as_bytes() {
+                [b'[', b' ', b']', b' ', ..] => ("☐", &item[4..]),
+                [b'[', b'x' | b'X', b']', b' ', ..] => ("☑", &item[4..]),
+                _ => ("•", item),
+            };
+            let mut spans = vec![Span::raw(format!("{}{marker} ", " ".repeat(indent)))];
             spans.extend(inline(item, Style::new()));
             out.push(Line::from(spans));
             continue;
@@ -239,6 +284,45 @@ mod tests {
     }
 
     #[test]
+    fn tasks_keep_indentation_and_inline_styles() {
+        let lines = render("- [ ] *pending*\n  + [X] **done**\n* [x] ok\n- [a] ordinary");
+        assert_eq!(
+            plain(&lines),
+            ["☐ pending", "  ☑ done", "☑ ok", "• [a] ordinary"]
+        );
+        assert!(lines[0].spans[1]
+            .style
+            .add_modifier
+            .contains(Modifier::ITALIC));
+        assert!(lines[1].spans[1]
+            .style
+            .add_modifier
+            .contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn links_show_destinations_and_leave_code_and_incomplete_links_alone() {
+        let lines = render("See [résumé](https://example.org/a_b) and [src](src/lib.rs)\n`[a](b)` [unfinished](url");
+        assert_eq!(
+            plain(&lines),
+            [
+                "See résumé (https://example.org/a_b) and src (src/lib.rs)",
+                "[a](b) [unfinished](url"
+            ]
+        );
+        assert!(lines[0].spans[1]
+            .style
+            .add_modifier
+            .contains(Modifier::UNDERLINED));
+    }
+
+    #[test]
+    fn unmatched_italic_does_not_consume_bold() {
+        assert_eq!(plain(&render("*unfinished **bold**")), ["*unfinished bold"]);
+        assert_eq!(plain(&render("*outer **inner***")), ["outer inner"]);
+    }
+
+    #[test]
     fn headings_lose_hashes_and_bullets_get_dots() {
         let out = plain(&render("## `calc.py`\n- one\n* two\n  - nested"));
         assert_eq!(out, vec!["calc.py", "• one", "• two", "  • nested"]);
@@ -254,11 +338,11 @@ mod tests {
                 "  python",
                 "  def f(): # **x**",
                 "      return 1",
-                "  ",
+                "",
                 "after"
             ]
         );
-        assert_eq!(lines[1].style.bg, Some(theme::SURFACE_CODE));
+        assert_eq!(lines[1].style.bg, Some(theme::surface_code()));
     }
 
     #[test]
@@ -266,7 +350,7 @@ mod tests {
         let lines = render("```diff\n+added\n-removed\n context\n```");
         assert_eq!(lines[1].style.bg, Some(theme::diff_add_bg()));
         assert_eq!(lines[2].style.bg, Some(theme::diff_del_bg()));
-        assert_eq!(lines[3].style.bg, Some(theme::SURFACE_CODE));
+        assert_eq!(lines[3].style.bg, Some(theme::surface_code()));
     }
 
     #[test]
@@ -284,7 +368,7 @@ mod tests {
             .iter()
             .find(|s| s.content == "a - b")
             .unwrap();
-        assert_eq!(code.style.fg, Some(theme::ACCENT));
+        assert_eq!(code.style.fg, Some(theme::inline_code()));
     }
 
     #[test]

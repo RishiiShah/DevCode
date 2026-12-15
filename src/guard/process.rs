@@ -118,9 +118,19 @@ pub fn run_bounded_cancellable<S: AsRef<str>>(
         return Err(GuardError::EmptyCommand);
     }
 
-    let prog = argv[0].as_ref();
-    let args: Vec<&str> = argv[1..].iter().map(|s| s.as_ref()).collect();
+    let mut cmd = crate::SandboxConfig::default()
+        .command(cwd, argv[0].as_ref())
+        .map_err(GuardError::Io)?;
+    cmd.args(argv[1..].iter().map(AsRef::as_ref));
+    run_command(cmd, timeout, out_cap, cancel)
+}
 
+pub(crate) fn run_command(
+    mut cmd: Command,
+    timeout: Duration,
+    out_cap: usize,
+    cancel: Option<&crate::agent::CancelToken>,
+) -> Result<RunResult, GuardError> {
     // Create a pipe for merged stdout and stderr
     let (read_fd, write_fd, write_fd_err) = {
         let mut fds = [0i32; 2];
@@ -167,20 +177,10 @@ pub fn run_bounded_cancellable<S: AsRef<str>>(
         let stdout_stdio = unsafe { Stdio::from_raw_fd(write_fd) };
         let stderr_stdio = unsafe { Stdio::from_raw_fd(write_fd_err) };
 
-        let mut cmd = Command::new(prog);
-        cmd.args(args);
-        cmd.current_dir(cwd);
-        cmd.stdout(stdout_stdio);
-        cmd.stderr(stderr_stdio);
-        cmd.process_group(0);
-
-        // Apply stripped environment
-        cmd.env_clear();
-        for (k, v) in strip_env(std::env::vars()) {
-            cmd.env(k, v);
-        }
-
-        cmd.spawn().map_err(GuardError::Spawn)?
+        cmd.stdout(stdout_stdio).stderr(stderr_stdio);
+        let child = cmd.spawn().map_err(GuardError::Spawn)?;
+        drop(cmd);
+        child
     };
 
     let collector = Arc::new(Mutex::new(BoundedCollector::new(out_cap)));
@@ -301,4 +301,152 @@ pub fn run_bounded_cancellable<S: AsRef<str>>(
         stdout_stderr: collected_output,
         timed_out,
     })
+}
+
+impl crate::SandboxConfig {
+    pub(crate) fn command(&self, cwd: &Path, program: &str) -> std::io::Result<Command> {
+        let mut cmd = if self.workspace_write || self.linux_unshare_network {
+            let root = cwd.canonicalize()?;
+            if root.parent().is_none() {
+                return Err(std::io::Error::other(
+                    "sandbox requires a project below filesystem root",
+                ));
+            }
+            let mut wrapper = self.wrapper(&root)?;
+            wrapper.arg(program);
+            wrapper
+        } else {
+            Command::new(program)
+        };
+        cmd.current_dir(cwd)
+            .env_clear()
+            .envs(strip_env(std::env::vars()))
+            .env("PIP_REQUIRE_VIRTUALENV", "1")
+            .stdin(Stdio::null())
+            .process_group(0);
+        Ok(cmd)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn wrapper(&self, root: &Path) -> std::io::Result<Command> {
+        if self.linux_unshare_network {
+            return Err(std::io::Error::other(
+                "linux_unshare_network requires Linux",
+            ));
+        }
+        let mut cmd = Command::new("/usr/bin/sandbox-exec");
+        let mut binding = std::ffi::OsString::from("ROOT=");
+        binding.push(root);
+        cmd.arg("-D").arg(binding).args([
+            "-p",
+            r#"(version 1)
+            (allow default)
+            (deny file-write*)
+            (allow file-write* (subpath (param "ROOT")) (literal "/dev/null"))"#,
+        ]);
+        Ok(cmd)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wrapper(&self, root: &Path) -> std::io::Result<Command> {
+        let mut cmd = Command::new("/usr/bin/bwrap");
+        cmd.args([
+            "--die-with-parent",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--bind",
+        ])
+        .arg(root)
+        .arg(root);
+        if self.linux_unshare_network {
+            cmd.arg("--unshare-net");
+        }
+        cmd.arg("--chdir").arg(root).arg("--");
+        Ok(cmd)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn wrapper(&self, _: &Path) -> std::io::Result<Command> {
+        Err(std::io::Error::other(
+            "workspace sandbox unavailable on this platform",
+        ))
+    }
+}
+#[cfg(test)]
+mod isolation_tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires working bubblewrap namespaces"]
+    fn network_namespace_changes_only_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = std::fs::read_link("/proc/self/ns/net").unwrap();
+        for isolate in [false, true] {
+            let sandbox = crate::SandboxConfig {
+                workspace_write: true,
+                linux_unshare_network: isolate,
+                ..Default::default()
+            };
+            let output = sandbox
+                .command(dir.path(), "readlink")
+                .unwrap()
+                .arg("/proc/self/ns/net")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let child = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(child.trim() != parent.to_string_lossy(), isolate);
+        }
+    }
+
+    #[test]
+    fn network_isolation_never_silently_falls_back() {
+        let sandbox: crate::SandboxConfig =
+            serde_json::from_str(r#"{"linux_unshare_network":true}"#).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let command = sandbox.command(dir.path(), "sh");
+        #[cfg(target_os = "linux")]
+        {
+            let command = command.unwrap();
+            assert_eq!(command.get_program(), "/usr/bin/bwrap");
+            let args = command.get_args().collect::<Vec<_>>();
+            assert!(args.iter().any(|arg| *arg == "--unshare-net"));
+            assert!(args.iter().any(|arg| *arg == "--ro-bind"));
+            assert_eq!(args.last().unwrap().to_str(), Some("sh"));
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert!(command.is_err());
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        ignore = "requires working bubblewrap namespaces"
+    )]
+    fn workspace_writes_confine_nested_shell_and_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project (test)");
+        std::fs::create_dir(&root).unwrap();
+        let outside = temp.path().join("outside");
+        std::fs::write(&outside, "before").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        let sandbox: crate::SandboxConfig =
+            serde_json::from_str(r#"{"workspace_write":true}"#).unwrap();
+        let mut cmd = sandbox.command(&root, "sh").unwrap();
+        let output = cmd
+            .args([
+                "-c",
+                "echo ok > local && ! sh -c 'echo bad > link' && ! sh -c 'echo bad > ../outside'",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(std::fs::read_to_string(root.join("local")).unwrap(), "ok\n");
+        assert_eq!(std::fs::read_to_string(outside).unwrap(), "before");
+    }
 }

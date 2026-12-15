@@ -502,6 +502,8 @@ fn test_cli_rollback_subcommand_execution() {
         yes: false,
         trace: false,
         plain: false,
+        no_alt_screen: false,
+        output: None,
         continue_last: false,
         resume: None,
         command: Some(CliCommand::Rollback { step: None }),
@@ -571,4 +573,44 @@ fn test_guarded_file_edit_workflow() {
             "let x = 1;\n"
         );
     }
+}
+
+#[test]
+fn pip_installs_preserve_environment_and_failure_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "pip3 install pygame 2>&1 | tail -5 || true",
+        "pip3 install --break-system-packages pygame",
+        ".venv/bin/python -m pip install pygame || true",
+        "python3 -m venv .venv && .venv/bin/pip install pygame 2>&1 | tail",
+        "python3 -m pip install --user pygame",
+    ] {
+        assert!(matches!(check(cmd), CommandCheck::Denied(_)), "{cmd}");
+    }
+    for cmd in [
+        ".venv/bin/python -m pip install pygame",
+        "python3 -m venv .venv && .venv/bin/pip install pygame",
+        "echo 'pip install --break-system-packages'",
+        "pip3 list | head",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
+
+#[test]
+fn guarded_shell_requires_virtualenv_for_pip() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let result = execute_guarded_command(
+        temp.path(),
+        r#"test "$PIP_REQUIRE_VIRTUALENV" = 1"#,
+        "pip",
+        1,
+        5,
+        &mut prompt,
+        &mut ToolLog::new(),
+    )
+    .unwrap();
+    assert_eq!(result.exit_code, Some(0));
 }

@@ -4,9 +4,12 @@
 //! flow worker -> UI as text, answers flow UI -> worker as lines (see `worker`).
 pub mod app;
 mod clipboard;
+mod editor;
 mod fuzzy;
 pub mod markdown;
+mod syntax;
 pub mod theme;
+pub mod theme_config;
 pub mod view;
 pub mod worker;
 
@@ -15,11 +18,16 @@ use crate::{Cli, DevCodeError};
 use app::{Action, App};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind,
+    Event, KeyEventKind, KeyboardEnhancementFlags, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
-use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use crossterm::{cursor, execute, SynchronizedUpdate};
+use std::io::Write;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use worker::{ChannelReader, ChannelWriter, Cmd, Ev};
 
 /// True when the interactive TUI can run: both ends are terminals.
@@ -41,6 +49,7 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
     );
     let session = crate::open_session(&cli, prompt)?;
     let shared = Shared {
+        inline: cli.no_alt_screen,
         cancel: session.cancel.clone(),
         steer: session.steer.clone(),
         processes: session.process_control(),
@@ -48,7 +57,25 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
     };
     let startup_note = session.startup_note();
     let prefetch = session.has_provider() && startup_note.is_none();
+    let theme_load = theme_config::load_user_themes();
+    let custom_themes = theme_load
+        .themes
+        .into_iter()
+        .map(|theme| (theme.name, theme.colors.into()))
+        .collect::<Vec<_>>();
+    let theme_registration = theme::register_custom_themes(custom_themes);
     let mut app = App::new(session.profile, session.provider_label(), startup_note);
+    for diagnostic in theme_load.diagnostics {
+        app.items.push(crate::tui::app::Item::Info(format!(
+            "theme {}: {}",
+            diagnostic.path.display(),
+            diagnostic.message
+        )));
+    }
+    if let Err(error) = theme_registration {
+        app.items
+            .push(crate::tui::app::Item::Error(format!("theme: {error}")));
+    }
     if let Some(note) = session.legacy_state_note() {
         app.items.push(crate::tui::app::Item::Info(note));
     }
@@ -80,15 +107,37 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
         None => {}
     }
 
-    let mut terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
+    let mut terminal = if shared.inline {
+        ratatui::try_init_with_options(ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Inline(24),
+        })
+    } else {
+        ratatui::try_init()
+    }
+    .map_err(|err| {
+        let _ = disable_raw_mode();
+        DevCodeError::Config(err.to_string())
+    })?;
+    let _ = execute!(
+        std::io::stdout(),
+        EnableBracketedPaste,
+        EnableMouseCapture,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
     let result = event_loop(&mut terminal, &mut app, &cmd_tx, &ans_tx, &ev_rx, &shared);
     let _ = execute!(
         std::io::stdout(),
         DisableBracketedPaste,
-        DisableMouseCapture
+        DisableMouseCapture,
+        PopKeyboardEnhancementFlags
     );
-    ratatui::restore();
+    if shared.inline {
+        let _ = terminal.show_cursor();
+        let _ = disable_raw_mode();
+        let _ = execute!(std::io::stdout(), cursor::MoveToNextLine(1));
+    } else {
+        ratatui::restore();
+    }
     result.map_err(|e| DevCodeError::Config(e.to_string()))
 }
 
@@ -101,8 +150,13 @@ fn event_loop(
     shared: &Shared,
 ) -> std::io::Result<()> {
     let Shared { cancel, steer, .. } = shared;
+    let mut pending = None;
+    let bell = std::env::var("DEVCODE_NOTIFY").as_deref() == Ok("bell");
     loop {
         while let Ok(ev) = events.try_recv() {
+            if bell && matches!(ev, Ev::Done(_) | Ev::Shell(_) | Ev::Failed(_)) {
+                let _ = terminal.backend_mut().write_all(b"\x07");
+            }
             app.on_event(ev);
         }
         if let Some(cmd) = app.next_queued() {
@@ -115,7 +169,7 @@ fn event_loop(
         }
         app.tick = app.tick.wrapping_add(1);
         app.on_tick();
-        terminal.draw(|f| view::draw(f, app))?;
+        std::io::stdout().sync_update(|_| terminal.draw(|f| view::draw(f, app)).map(|_| ()))??;
         if let Some(text) = app.copied.take() {
             let chars = text.chars().count();
             let notice = if clipboard::copy(&text) {
@@ -125,10 +179,12 @@ fn event_loop(
             };
             app.flash = Some((notice, std::time::Instant::now()));
         }
-        if !event::poll(Duration::from_millis(100))? {
-            continue;
-        }
-        let actions = match event::read()? {
+        let input = match pending.take() {
+            Some(event) => event,
+            None if event::poll(Duration::from_millis(100))? => event::read()?,
+            None => continue,
+        };
+        let actions = match input {
             Event::Key(key) if key.kind == KeyEventKind::Press => app.on_key(key),
             Event::Paste(text) => {
                 app.on_paste(&text);
@@ -136,14 +192,39 @@ fn event_loop(
             }
             Event::Mouse(mouse) => {
                 app.on_mouse(mouse);
+                // Terminals can deliver many wheel reports for one trackpad motion.
+                // Render one row per frame and preserve reversals and other input.
+                if matches!(
+                    mouse.kind,
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                ) {
+                    let deadline = Instant::now() + Duration::from_millis(12);
+                    while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                        if !event::poll(wait)? {
+                            break;
+                        }
+                        let next = event::read()?;
+                        if !matches!(&next, Event::Mouse(m) if m.kind == mouse.kind) {
+                            pending = Some(next);
+                            break;
+                        }
+                    }
+                }
                 Vec::new()
             }
             _ => Vec::new(),
         };
         for action in actions {
             match action {
+                Action::EditDraft => match edit_draft(terminal, &app.input, shared.inline) {
+                    Ok(input) => app.set_input(input),
+                    Err(EditDraftError::Editor(error)) => {
+                        app.items.push(app::Item::Error(format!("editor: {error}")));
+                    }
+                    Err(EditDraftError::Terminal(error)) => return Err(error),
+                },
                 Action::Send(cmd) => {
-                    if matches!(cmd, Cmd::Prompt(_)) {
+                    if matches!(cmd, Cmd::Prompt(_) | Cmd::Shell(_)) {
                         cancel.reset();
                     }
                     let _ = cmds.send(cmd);
@@ -176,8 +257,94 @@ fn event_loop(
     }
 }
 
+enum EditDraftError {
+    Editor(std::io::Error),
+    Terminal(std::io::Error),
+}
+
+fn edit_draft(
+    terminal: &mut ratatui::DefaultTerminal,
+    draft: &str,
+    inline: bool,
+) -> Result<String, EditDraftError> {
+    let mut mode = EditorTerminal::suspend(terminal, inline).map_err(EditDraftError::Terminal)?;
+    let result = editor::edit(draft);
+    mode.restore().map_err(EditDraftError::Terminal)?;
+    result.map_err(EditDraftError::Editor)
+}
+
+struct EditorTerminal<'a> {
+    terminal: &'a mut ratatui::DefaultTerminal,
+    suspended: bool,
+    inline: bool,
+}
+
+impl<'a> EditorTerminal<'a> {
+    fn suspend(terminal: &'a mut ratatui::DefaultTerminal, inline: bool) -> std::io::Result<Self> {
+        let mode = Self {
+            terminal,
+            suspended: true,
+            inline,
+        };
+        execute!(
+            mode.terminal.backend_mut(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            PopKeyboardEnhancementFlags,
+            cursor::Show
+        )?;
+        if !inline {
+            execute!(mode.terminal.backend_mut(), LeaveAlternateScreen)?;
+        }
+        mode.terminal.backend_mut().flush()?;
+        disable_raw_mode()?;
+        Ok(mode)
+    }
+
+    fn restore(&mut self) -> std::io::Result<()> {
+        let mut first_error = enable_raw_mode().err();
+        if !self.inline {
+            if let Err(error) = execute!(self.terminal.backend_mut(), EnterAlternateScreen) {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Err(error) = execute!(
+            self.terminal.backend_mut(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        ) {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = execute!(self.terminal.backend_mut(), EnableBracketedPaste) {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = execute!(self.terminal.backend_mut(), EnableMouseCapture) {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = execute!(self.terminal.backend_mut(), cursor::Hide) {
+            first_error.get_or_insert(error);
+        }
+        if let Err(error) = self.terminal.clear() {
+            first_error.get_or_insert(error);
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        self.suspended = false;
+        Ok(())
+    }
+}
+
+impl Drop for EditorTerminal<'_> {
+    fn drop(&mut self) {
+        if self.suspended {
+            let _ = self.restore();
+        }
+    }
+}
+
 /// What the UI thread shares with the worker's session.
 struct Shared {
+    inline: bool,
     cancel: crate::agent::CancelToken,
     steer: crate::agent::SteerInbox,
     processes: Option<crate::tools::managed::ProcessControl>,

@@ -53,6 +53,8 @@ fn error_server(status: u16) -> (String, Arc<AtomicUsize>, std::thread::JoinHand
                 }
                 Err(e) => panic!("{e}"),
             };
+            // macOS inherits nonblocking mode from the listener.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();

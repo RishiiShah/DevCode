@@ -103,6 +103,7 @@ pub fn capture(
     step_id: usize,
     paths: &[&Path],
 ) -> Result<StepManifest, ManifestError> {
+    let _lock = super::StateLock::shared(root)?;
     let mut pre_state = Vec::new();
 
     for path in paths {
@@ -143,6 +144,7 @@ pub fn record_post(
     session_id: &str,
     step_id: usize,
 ) -> Result<StepManifest, ManifestError> {
+    let _lock = super::StateLock::shared(root)?;
     let mut manifest = load_manifest(root, session_id, step_id)?;
 
     let mut post_state = Vec::new();

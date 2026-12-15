@@ -22,24 +22,59 @@ pub(super) fn draw_selection(
         return;
     }
     let last_row = total - 1;
+    let top = app.transcript_top;
     let clamp = |(x, row): (u16, usize)| {
         (
             x.clamp(area.x, area.right() - 1) - area.x,
             row.min(last_row),
         )
     };
-    let (anchor, head) = (clamp(anchor), clamp(head));
-    let (start, end) = if (anchor.1, anchor.0) <= (head.1, head.0) {
+    let mut cell_start = |(x, row): (u16, usize)| {
+        let (mut x, row) = clamp((x, row));
+        if row >= top && row < top + area.height as usize {
+            let y = area.y + (row - top) as u16;
+            let buffer = frame.buffer_mut();
+            for left in (0..x).rev() {
+                if left as usize + UnicodeWidthStr::width(buffer[(area.x + left, y)].symbol())
+                    > x as usize
+                {
+                    x = left;
+                    break;
+                }
+            }
+        }
+        (x, row)
+    };
+    let (anchor, head) = (cell_start(anchor), cell_start(head));
+    let (mut start, mut end) = if (anchor.1, anchor.0) <= (head.1, head.0) {
         (anchor, head)
     } else {
         (head, anchor)
     };
+    if start == end && app.clicks > 1 && start.1 >= app.transcript_top {
+        let offset = start.1 - app.transcript_top;
+        if offset < area.height as usize {
+            let y = area.y + offset as u16;
+            let buffer = frame.buffer_mut();
+            let word = |x| !buffer[(area.x + x, y)].symbol().trim().is_empty();
+            if app.clicks == 3 {
+                start.0 = 0;
+                end.0 = area.width - 1;
+            } else if word(start.0) {
+                while start.0 > 0 && word(start.0 - 1) {
+                    start.0 -= 1;
+                }
+                while end.0 + 1 < area.width && word(end.0 + 1) {
+                    end.0 += 1;
+                }
+            }
+        }
+    }
     let span = |row: usize, width: u16| {
         let first = if row == start.1 { start.0 } else { 0 };
         let last = if row == end.1 { end.0 } else { width - 1 };
         first..=last
     };
-    let top = app.transcript_top;
     let buffer = frame.buffer_mut();
     for row in start.1.max(top)..=end.1.min(top + area.height as usize - 1) {
         let y = area.y + (row - top) as u16;
@@ -74,4 +109,28 @@ pub(super) fn draw_selection(
         text.push_str(line.trim_end());
     }
     app.copied = Some(text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{tui::app::App, Profile};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn selecting_trailing_cell_of_wide_glyph_copies_the_glyph() {
+        let mut app = App::new(Profile::Ask, "test".into(), None);
+        app.selection = Some(((1, 0), (1, 0)));
+        app.copy_requested = true;
+        let mut terminal = Terminal::new(TestBackend::new(4, 1)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let paragraph = Paragraph::new("界");
+                frame.render_widget(paragraph.clone(), area);
+                draw_selection(frame, area, &mut app, &paragraph, 1);
+            })
+            .unwrap();
+        assert_eq!(app.copied.as_deref(), Some("界"));
+    }
 }

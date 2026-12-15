@@ -1,5 +1,10 @@
 pub use crate::profile::Profile;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputFormat {
+    Jsonl,
+}
 
 fn parse_provider_preset(name: &str) -> Result<String, String> {
     if crate::config::preset(name).is_some() {
@@ -38,6 +43,14 @@ pub struct Cli {
     /// Use the plain line-based REPL instead of the full-screen interface
     #[arg(long, default_value_t = false)]
     pub plain: bool,
+
+    /// Draw the TUI inline, preserving terminal scrollback
+    #[arg(long, conflicts_with = "plain")]
+    pub no_alt_screen: bool,
+
+    /// Emit versioned JSON Lines progress and final status for a direct prompt
+    #[arg(long, value_enum, requires = "prompt")]
+    pub output: Option<OutputFormat>,
 
     /// Continue the most recent conversation in this folder
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]

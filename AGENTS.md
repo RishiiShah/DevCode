@@ -57,6 +57,7 @@ Research notes (informative, never normative), all under `docs/research/`:
 | RES-015 | `t3-adoption.md` | T3 Code adoption review |
 | RES-016 | `network-resilience.md` | Provider retries, deadlines, same-provider fallback |
 | RES-017 | `streaming-runtime.md` | CLI streaming, tool preparation, cancellation, timing |
+| RES-018 | `engineering-continuation.md` | External editor, headless JSONL, concurrent GC receipts |
 
 ## Editing rules
 

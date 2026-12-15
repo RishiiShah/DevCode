@@ -546,27 +546,36 @@ fn stream_socket_close_is_error_without_retry() {
 }
 
 #[test]
-fn complete_still_sends_stream_false() {
-    let reply =
-        r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":2}}"#;
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&requests);
-    let body = reply.to_owned();
-    thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let raw = read_http_request(&mut stream);
-        recorded.lock().unwrap().push(raw);
-        write_fixed(&mut stream, 200, "application/json", &body);
-        let _ = stream.shutdown(Shutdown::Write);
-    });
-    Anthropic::new(config(format!("http://{address}")))
+fn complete_uses_sse_and_assembles_the_response() {
+    let events = vec![
+        sse(
+            "message_start",
+            json!({"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":0}}}),
+        ),
+        sse(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+        ),
+        sse(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}),
+        ),
+        sse(
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}),
+        ),
+        sse("message_stop", json!({"type":"message_stop"})),
+    ];
+    let (url, requests) = spawn_sse(events);
+    let response = Anthropic::new(config(url))
         .unwrap()
         .complete(&text_request())
         .unwrap();
+    assert_eq!(response.text.as_deref(), Some("ok"));
+    assert_eq!(response.usage.input_tokens, 1);
+    assert_eq!(response.usage.output_tokens, 2);
     let captured = requests.lock().unwrap();
-    assert_eq!(request_json(&captured[0])["stream"], false);
+    assert_eq!(request_json(&captured[0])["stream"], true);
 }
 
 #[test]

@@ -19,6 +19,8 @@ pub struct UserSettings {
     /// Items on the TUI status line (`/statusline`). Absent means the default set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statusline: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub approved_processes: std::collections::BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl UserSettings {
@@ -119,6 +121,37 @@ pub fn set_active_slot(dir: &Path, slot: Option<&str>) -> Result<(), SettingsErr
     save_user_settings(dir, &settings)
 }
 
+pub(crate) fn approved_processes(dir: &Path, root: &Path) -> Option<Vec<String>> {
+    let root = root.canonicalize().ok()?;
+    if settings_path(dir).canonicalize().ok()?.starts_with(&root) {
+        return None;
+    }
+    load_user_settings(dir)
+        .ok()?
+        .approved_processes
+        .remove(&root)
+}
+
+#[test]
+fn process_rules_are_external_and_workspace_specific() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let settings = UserSettings {
+        approved_processes: [(project.canonicalize().unwrap(), vec!["npm run dev".into()])].into(),
+        ..Default::default()
+    };
+    save_user_settings(temp.path(), &settings).unwrap();
+    assert_eq!(
+        approved_processes(temp.path(), &project).unwrap(),
+        ["npm run dev"]
+    );
+    let other = tempfile::tempdir().unwrap();
+    assert_eq!(approved_processes(temp.path(), other.path()), None);
+    save_user_settings(&project, &settings).unwrap();
+    assert_eq!(approved_processes(&project, &project), None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,7 +173,7 @@ mod tests {
                 provider: Some(nim),
                 default_provider: Some("gemini".into()),
                 active_slot: Some("nim:work".into()),
-                statusline: None,
+                ..Default::default()
             },
         )
         .unwrap();

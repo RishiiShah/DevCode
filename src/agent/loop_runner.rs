@@ -25,6 +25,13 @@ pub enum ExitReason {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationOutcome {
+    NotApplicable,
+    Verified,
+    Unverified,
+}
+
 /// Live progress notifications for a UI. Never carries file contents beyond a short preview.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProgressEvent {
@@ -322,6 +329,8 @@ pub struct LoopResult {
     pub full_messages: Option<Vec<Message>>,
     pub summary: Option<TaskSummary>,
     pub verification: Option<String>,
+    pub verification_outcome: VerificationOutcome,
+    pub policy_rejected: bool,
     pub no_progress: Option<(String, usize)>,
     pub fallback_models: Vec<String>,
 }
@@ -380,6 +389,18 @@ pub fn system_prompt_for_config(
     system_prompt
 }
 
+pub(crate) fn request_prompt(
+    profile: Profile,
+    config: Option<&crate::config::Config>,
+    tasks_summary: Option<&str>,
+    access: &str,
+) -> String {
+    let mut prompt = system_prompt_for_config(profile, config, tasks_summary);
+    prompt.push_str("\nUse current access over prior claims. Check unlisted programs before declaring them missing. ");
+    prompt.push_str(access);
+    prompt
+}
+
 /// Executes the core agent loop with profile-based permissions and system prompts.
 /// Tools outside the active profile allowlist are excluded from the request schema
 /// and rejected at execution time if called anyway (defense in depth).
@@ -402,6 +423,12 @@ pub fn run_agent_with_config(
     root: &std::path::Path,
     config: &crate::config::Config,
 ) -> Result<LoopResult, ModelError> {
+    if let Some(context) = &tools.context {
+        context
+            .lock()
+            .map_err(|err| ModelError::Other(err.to_string()))?
+            .sandbox = config.sandbox.clone();
+    }
     run_loop(
         profile,
         model,
@@ -421,6 +448,12 @@ fn run_loop(
     context: Option<(&std::path::Path, &crate::config::Config)>,
 ) -> Result<LoopResult, ModelError> {
     let mut verification = None;
+    let mut verification_outcome = if matches!(profile, Profile::Ask | Profile::Plan) {
+        VerificationOutcome::NotApplicable
+    } else {
+        VerificationOutcome::Unverified
+    };
+    let mut policy_rejected = false;
     let mut no_progress = None;
     let mut seen = std::collections::HashMap::<(String, String), usize>::new();
     let mut tracker = ProgressTracker::default();
@@ -479,15 +512,39 @@ fn run_loop(
         let list = t.snapshot();
         (!list.is_empty()).then(|| list.format_summary())
     });
-    let system_prompt = system_prompt_for_config(
+    let access = super::capabilities::access(context.map(|(_, c)| c), &tool_schemas);
+    let system_prompt = request_prompt(
         profile,
         context.map(|(_, c)| c),
         initial_tasks_summary.as_deref(),
+        &access,
     );
 
     let exit_reason = 'agent: loop {
         if limits.is_cancelled() {
             break ExitReason::Cancelled;
+        }
+        if steps == 0 && super::capabilities::requested(initial_user_message) {
+            let names = tool_schemas
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let text = format!(
+                "DevCode {} · {} tools\n{}\n{}",
+                env!("CARGO_PKG_VERSION"),
+                profile.name(),
+                if names.is_empty() {
+                    "No tools supplied"
+                } else {
+                    &names
+                },
+                access
+            );
+            limits.emit(ProgressEvent::Assistant { text: text.clone() });
+            messages.push(Message::assistant(text, vec![]));
+            verification_outcome = VerificationOutcome::NotApplicable;
+            break ExitReason::Completed;
         }
         if budget_exceeded(&effective_budget, &limits.initial_usage, &run_usage) {
             break ExitReason::BudgetExceeded;
@@ -904,18 +961,33 @@ fn run_loop(
                         None,
                         "",
                     ) {
-                        Ok(summary) => verification = Some(summary.to_string()),
+                        Ok(summary) => {
+                            let has_meaningful_changes = has_meaningful_changes(&state.changes);
+                            verification_outcome = if !has_meaningful_changes {
+                                VerificationOutcome::NotApplicable
+                            } else {
+                                VerificationOutcome::Verified
+                            };
+                            verification = Some(summary.to_string());
+                        }
                         // No test command configured: the model cannot satisfy the gate, so
                         // finish honestly as unverified instead of looping until the step limit.
                         Err(crate::gate::GateError::TestCommandNotRun)
                             if config.verification.test_command.is_none() =>
                         {
                             verification = Some(
-                                "Verification Summary: UNVERIFIED. No test command is configured, so these changes were not tested. Set verification.test_command in .devcode.json."
+                                "Verification Summary: UNVERIFIED. No test command is configured. Set verification.test_command in .devcode.json."
                                     .to_string(),
                             );
                         }
                         Err(e) => {
+                            if matches!(
+                                &e,
+                                crate::gate::GateError::SuspiciousTestChange(_)
+                                    | crate::gate::GateError::PolicyTampering(_)
+                            ) {
+                                policy_rejected = true;
+                            }
                             verification = Some(format!("Verification Summary: {}", e));
                             let msg = Message::user(format!("Verification blocked: {}", e));
                             full_messages.push(msg.clone());
@@ -980,10 +1052,13 @@ fn run_loop(
                         };
                         let (tool_ok, observation) = match res {
                             Ok(output) => (true, output),
-                            Err(err) => (
-                                false,
-                                format!("Error executing tool '{}': {}", call.name, err),
-                            ),
+                            Err(err) => {
+                                policy_rejected |= err.is_policy_denied();
+                                (
+                                    false,
+                                    format!("Error executing tool '{}': {}", call.name, err),
+                                )
+                            }
                         };
                         let observation = model.redact_sensitive(&observation);
                         record_tool_observation(
@@ -1067,6 +1142,7 @@ fn run_loop(
             let mut tool_ok = true;
             let observation = if !profile.is_tool_allowed(&call.name) {
                 tool_ok = false;
+                policy_rejected = true;
                 format!(
                     "tool '{}' is disabled in '{}' profile",
                     call.name,
@@ -1083,7 +1159,7 @@ fn run_loop(
                     tools.take_diff();
                 }
                 let exec_start = Instant::now();
-                let res = tools.execute(call);
+                let res = tools.execute_classified(call);
                 let dur = exec_start.elapsed();
                 match limits.tool_timeout.filter(|t| dur > *t) {
                     Some(t) => {
@@ -1097,6 +1173,7 @@ fn run_loop(
                         Ok(output) => output,
                         Err(err) => {
                             tool_ok = false;
+                            policy_rejected |= err.is_policy_denied();
                             format!("Error executing tool '{}': {}", call.name, err)
                         }
                     },
@@ -1340,9 +1417,37 @@ fn run_loop(
         full_messages: (compacted_in_run || tool_output_bounded).then_some(full_messages),
         summary: Some(summary),
         verification,
+        verification_outcome,
+        policy_rejected,
         no_progress,
         fallback_models: used_fallback_models,
     })
+}
+
+#[cfg(test)]
+mod verification_outcome_tests {
+    use super::has_meaningful_changes;
+    use std::path::PathBuf;
+
+    #[test]
+    fn generated_artifacts_do_not_count_as_verified_changes() {
+        assert!(!has_meaningful_changes(&[(
+            PathBuf::from("__pycache__/module.pyc"),
+            String::new(),
+            "compiled".into(),
+        )]));
+        assert!(has_meaningful_changes(&[(
+            PathBuf::from("src/main.rs"),
+            String::new(),
+            "fn main() {}".into(),
+        )]));
+    }
+}
+
+fn has_meaningful_changes(changes: &[(std::path::PathBuf, String, String)]) -> bool {
+    changes
+        .iter()
+        .any(|(path, _, _)| !crate::gate::is_generated_artifact(path))
 }
 
 fn fallback_eligible(result: &Result<crate::agent::Response, ModelError>) -> bool {
@@ -1593,13 +1698,13 @@ fn execute_read_batch(
     batch: &[crate::agent::ToolCall],
     limits: &LoopLimits,
     run_start: Instant,
-) -> Vec<Option<Result<String, String>>> {
+) -> Vec<Option<Result<String, crate::tools::ToolError>>> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let workers = std::thread::available_parallelism()
         .map_or(2, |n| n.get().clamp(2, MAX_PARALLEL_READ_WORKERS))
         .min(batch.len());
     let next = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<String, String>>>> =
+    let slots: Vec<Mutex<Option<Result<String, crate::tools::ToolError>>>> =
         (0..batch.len()).map(|_| Mutex::new(None)).collect();
 
     std::thread::scope(|scope| {
@@ -1613,10 +1718,13 @@ fn execute_read_batch(
                     break;
                 }
                 let call_start = Instant::now();
-                let mut res = tools.execute(&batch[idx]);
+                let mut res = tools.execute_classified(&batch[idx]);
                 let dur = call_start.elapsed();
                 if let Some(t) = limits.tool_timeout.filter(|t| dur > *t) {
-                    res = Err(format!("timed out after {:?}", t));
+                    res = Err(crate::tools::ToolError::Execution(format!(
+                        "timed out after {:?}",
+                        t
+                    )));
                 }
                 if let Ok(mut guard) = slots[idx].lock() {
                     *guard = Some(res);

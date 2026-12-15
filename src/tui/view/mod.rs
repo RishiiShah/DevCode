@@ -26,10 +26,15 @@ pub(crate) fn wrapped_input_line_count(input: &str, area_width: u16) -> usize {
 
 pub(crate) fn input_area_height(input: &str, area_width: u16) -> u16 {
     let lines = wrapped_input_line_count(input, area_width);
-    (lines as u16 + 2).clamp(INPUT_MIN_HEIGHT, INPUT_MAX_HEIGHT)
+    (lines + 2).clamp(INPUT_MIN_HEIGHT as usize, INPUT_MAX_HEIGHT as usize) as u16
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    let theme_name = app.theme.clone();
+    theme::with_theme(&theme_name, || draw_with_theme(frame, app, &theme_name));
+}
+
+fn draw_with_theme(frame: &mut Frame, app: &mut App, theme_name: &str) {
     let area = frame.area();
     let status_rows = u16::from(app.is_working() || app.modal.is_some() || flash(app).is_some());
     let has_transcript =
@@ -41,16 +46,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         1
     };
+    let column = centered_column(area, u16::MAX);
+    let preview = app.paste_preview();
     let [hdr, body, status, input, info] = Layout::vertical([
         Constraint::Length(header_rows),
         Constraint::Min(1),
         Constraint::Length(status_rows),
-        Constraint::Length(input_area_height(&app.input, area.width)),
+        Constraint::Length(input_area_height(
+            preview.as_ref().map_or(&app.input, |(text, _)| text),
+            column.width,
+        )),
         Constraint::Length(1),
     ])
     .areas(area);
 
-    let column = centered_column(area, u16::MAX);
     if has_transcript {
         header::draw_header(
             frame,
@@ -72,6 +81,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         frame,
         Rect::new(column.x, input.y, column.width, input.height),
         app,
+        preview
+            .as_ref()
+            .map_or((&app.input, app.cursor), |(text, cursor)| (text, *cursor)),
     );
     composer::draw_info(
         frame,
@@ -86,6 +98,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.modal.is_some() {
         modals::draw_modal(frame, area, app);
     }
+    theme::apply(theme_name, frame.buffer_mut());
 }
 
 pub(super) fn centered_column(area: Rect, max_width: u16) -> Rect {
@@ -233,7 +246,7 @@ fn modal_blocked_label(modal: &Modal) -> &'static str {
         Modal::ConfirmRollback { .. } => "awaiting confirmation",
         Modal::Diff { .. } => "modal · diff",
         Modal::Picker { .. } => "modal · picker",
-        Modal::Help => "modal · help",
+        Modal::Help { .. } => "modal · help",
     }
 }
 
@@ -387,6 +400,11 @@ pub(super) fn layout_input(
         }
         col += w;
     }
+    // Reserve a cell after a full final row instead of covering its last glyph.
+    if col >= width {
+        rows.push(String::new());
+        col = 0;
+    }
     let (row, col) = pos.unwrap_or((rows.len() - 1, col));
     (rows, (row, col.min(width - 1)))
 }
@@ -442,14 +460,14 @@ mod tests {
         let mut app = App::new(Profile::Build, "nim · model-x".into(), None);
         app.items.push(Item::User("hello".into()));
         let buf = render_buffer(&mut app, 90, 24);
-        assert_eq!(buf[(1, 0)].bg, theme::SURFACE_CANVAS);
+        assert_eq!(buf[(1, 0)].bg, theme::surface_canvas());
         // Shaded user prompt card inside transcript.
         let user_y = (0..20)
-            .find(|&y| buf[(1, y)].bg == theme::SURFACE_USER)
+            .find(|&y| buf[(1, y)].bg == theme::surface_user())
             .expect("user prompt has shaded surface");
         assert!(user_y > 0);
         // Composer keeps native canvas with hairline borders.
-        assert_eq!(buf[(10, 21)].bg, theme::SURFACE_CANVAS);
+        assert_eq!(buf[(10, 21)].bg, theme::surface_canvas());
     }
 
     #[test]
@@ -615,14 +633,51 @@ mod tests {
     }
 
     #[test]
+    fn user_prompt_padding_counts_wide_characters_by_terminal_columns() {
+        let mut app = App::new(Profile::Build, "test".into(), None);
+        app.items.push(Item::User("界".into()));
+        let rows = transcript::transcript_lines(&app, 24);
+        let user_rows: Vec<_> = rows
+            .iter()
+            .filter(|line| line.style.bg == Some(theme::surface_user()))
+            .collect();
+        assert!(!user_rows.is_empty());
+        assert!(user_rows.iter().all(|line| line.width() == 24));
+    }
+
+    #[test]
+    fn rust_highlighting_survives_wrap_and_diff_gutters() {
+        let mut app = App::new(Profile::Build, "test".into(), None);
+        app.items = vec![Item::Assistant(
+            "```rust\nfn demo() { let value = 42; }\n```".into(),
+        )];
+        let lines = transcript::transcript_lines(&app, 24);
+        let colors = |lines: &[Line]| {
+            lines
+                .iter()
+                .flat_map(|line| &line.spans)
+                .filter(|s| s.content.chars().any(char::is_alphanumeric))
+                .filter_map(|s| s.style.fg)
+                .collect::<std::collections::HashSet<_>>()
+        };
+        assert!(colors(&lines).len() >= 3);
+        let (diff, added, removed) = modals::numbered_diff(
+            "--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn new() {}",
+        );
+        assert_eq!((added, removed), (1, 1));
+        assert!(colors(&diff).len() >= 2);
+        assert_eq!(diff[1].style.bg, Some(theme::diff_add_bg()));
+    }
+
+    #[test]
     fn diff_lines_keep_distinct_hunk_styles() {
         let lines = diff_lines("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-removed\n+added\n context");
         let style = |i: usize| ratatui::style::Styled::style(&lines[i]);
         assert!(style(0).add_modifier.contains(Modifier::BOLD));
         assert!(style(1).add_modifier.contains(Modifier::BOLD));
-        assert_eq!(style(2).fg, Some(theme::ACCENT));
-        assert_eq!(style(3).fg, Some(theme::DIFF_DEL_FG));
-        assert_eq!(style(4).fg, Some(theme::DIFF_ADD_FG));
+        assert_eq!(style(2).fg, Some(theme::accent()));
+        assert_eq!(style(3).fg, Some(theme::diff_del_fg()));
+        assert_eq!(style(4).fg, Some(theme::diff_add_fg()));
         assert_eq!(style(5).fg, None);
     }
 
@@ -686,6 +741,46 @@ mod tests {
         assert!(scroll < u16::MAX);
         let screen = render(&mut app, 80, 24);
         assert!(screen.contains("line-0079"), "{screen}");
+    }
+
+    #[test]
+    fn diff_scroll_stops_at_last_row_and_wheel_reverses_without_moving_chat() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        let text = (0..80).map(|i| format!("diff-row-{i:02}\n")).collect();
+        app.modal = Some(Modal::Diff {
+            text,
+            scroll: u16::MAX,
+        });
+        let bottom = render(&mut app, 80, 24);
+        assert!(bottom.contains("diff-row-79"));
+        app.on_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            row: 8,
+            column: 6,
+            modifiers: KeyModifiers::NONE,
+        });
+        let up = render(&mut app, 80, 24);
+        assert!(up.contains("diff-row-78") && !up.contains("diff-row-79"));
+        assert_eq!(app.scroll, 0);
+        app.on_mouse_scroll(false);
+        assert_eq!(render(&mut app, 80, 24), bottom);
+        let resized = render(&mut app, 80, 100);
+        assert!(resized.contains("diff-row-00") && resized.contains("diff-row-79"));
+    }
+
+    #[test]
+    fn approval_wheel_scrolls_detail_without_changing_choice() {
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        app.modal = Some(Modal::Approve {
+            text: "line\n".repeat(50),
+            scroll: 0,
+        });
+        let before = app.approval_choice;
+        app.on_mouse_scroll(false);
+        assert!(matches!(app.modal, Some(Modal::Approve { scroll: 1, .. })));
+        assert_eq!(before, app.approval_choice);
+        assert_eq!(app.scroll, 0);
     }
 
     #[test]
@@ -755,13 +850,32 @@ mod tests {
     }
 
     #[test]
+    fn help_reaches_last_shortcut_in_short_terminal() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        app.input = "/help".into();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.on_key(key(KeyCode::Enter));
+        assert!(render(&mut app, 90, 17).contains("MODES & SESSION"));
+        for _ in 0..6 {
+            app.on_key(key(KeyCode::PageDown));
+            render(&mut app, 90, 17);
+        }
+        assert!(render(&mut app, 90, 17).contains("Mouse drag"));
+        app.on_mouse_scroll(true);
+        assert!(!render(&mut app, 90, 17).contains("Mouse drag"));
+        app.on_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
     fn tiny_terminals_do_not_panic() {
         let mut app = App::new(Profile::Build, "p".into(), None);
         app.input = "héllo 世界 wide".into();
         app.cursor = app.input.chars().count();
         for (w, h) in [(1, 1), (2, 2), (5, 3), (20, 6), (40, 8)] {
             render(&mut app, w, h);
-            app.modal = Some(Modal::Help);
+            app.modal = Some(Modal::Help { scroll: 0 });
             render(&mut app, w, h);
             app.modal = None;
         }
@@ -805,6 +919,82 @@ mod tests {
     }
 
     #[test]
+    fn theme_changes_user_surface_without_leaking_to_another_app() {
+        let mut app = App::new(Profile::Build, "test".into(), None);
+        app.items.push(Item::User("sample".into()));
+        let original = render_buffer(&mut app, 80, 24);
+        let mut other = App::new(Profile::Build, "test".into(), None);
+        other.items.push(Item::User("sample".into()));
+        app.theme = "mint".into();
+        let mint = render_buffer(&mut app, 80, 24);
+        let pos = original
+            .content
+            .iter()
+            .position(|c| c.bg == theme::surface_user())
+            .unwrap();
+        assert_ne!(mint.content[pos].bg, original.content[pos].bg);
+        assert!(mint
+            .content
+            .iter()
+            .any(|cell| cell.fg == theme::palette("mint").accent));
+        assert_eq!(
+            render_buffer(&mut other, 80, 24).content[pos].bg,
+            original.content[pos].bg
+        );
+    }
+
+    #[test]
+    fn wheel_moves_one_wrapped_row_and_reverses_at_both_ends() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        app.items = vec![Item::Assistant("long sentence ".repeat(200))];
+        render(&mut app, 60, 18);
+        let bottom = app.transcript_top;
+        assert!(bottom > 20);
+        let wheel = |app: &mut App, kind| {
+            app.on_mouse(MouseEvent {
+                kind,
+                row: 6,
+                column: 10,
+                modifiers: KeyModifiers::NONE,
+            });
+            render(app, 60, 18);
+            app.transcript_top
+        };
+        assert_eq!(wheel(&mut app, MouseEventKind::ScrollUp), bottom - 1);
+        assert_eq!(wheel(&mut app, MouseEventKind::ScrollUp), bottom - 2);
+        assert_eq!(wheel(&mut app, MouseEventKind::ScrollDown), bottom - 1);
+        app.scroll_transcript(10000);
+        render(&mut app, 60, 18);
+        assert_eq!(wheel(&mut app, MouseEventKind::ScrollUp), 0);
+        assert_eq!(wheel(&mut app, MouseEventKind::ScrollDown), 1);
+    }
+
+    #[test]
+    fn reading_position_survives_output_and_composer_growth() {
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        app.items = (0..80)
+            .map(|i| Item::Info(format!("message {i}")))
+            .collect();
+        render(&mut app, 80, 20);
+        app.scroll_transcript(15);
+        render(&mut app, 80, 20);
+        let pinned = app.transcript_top;
+        app.items.push(Item::Assistant("new text ".repeat(200)));
+        render(&mut app, 80, 20);
+        assert_eq!(app.transcript_top, pinned);
+        app.input = "draft ".repeat(30);
+        render(&mut app, 80, 20);
+        assert_eq!(app.transcript_top, pinned);
+        app.scroll_transcript(-1);
+        render(&mut app, 80, 20);
+        assert_eq!(app.transcript_top, pinned + 1);
+        app.scroll_transcript(-10000);
+        app.items.push(Item::Info("follow latest".into()));
+        assert!(render(&mut app, 80, 20).contains("follow latest"));
+    }
+
+    #[test]
     fn long_transcript_follows_bottom_and_scrolls() {
         let mut app = App::new(Profile::Ask, "p".into(), None);
         for i in 0..100 {
@@ -812,10 +1002,41 @@ mod tests {
         }
         let bottom = render(&mut app, 80, 20);
         assert!(bottom.contains("line number 99"));
+        assert!(bottom.contains('┃'));
         app.scroll = 30;
         let up = render(&mut app, 80, 20);
         assert!(!up.contains("line number 99"));
         assert!(up.contains("line number 6"));
+    }
+
+    #[test]
+    fn multiline_paste_is_compact_until_same_paste_expands_it() {
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        app.input = "review  end".into();
+        app.cursor = 7;
+        app.on_paste("αβ\r\nsecond\r\nthird");
+        let preview = render(&mut app, 80, 20);
+        assert!(
+            preview.contains("review [Pasted content · 3 lines] end"),
+            "{preview}"
+        );
+        assert!(preview.contains("Paste again to expand"));
+        assert!(!preview.contains("second"));
+        app.on_paste("αβ\nsecond\nthird");
+        let expanded = render(&mut app, 80, 20);
+        assert!(expanded.contains("review αβ") && expanded.contains("third end"));
+        assert!(!expanded.contains("Paste again to expand"));
+        assert_eq!(app.input, "review αβ\nsecond\nthird end");
+        assert_eq!(app.cursor, app.input.chars().count() - 4);
+    }
+
+    #[test]
+    fn short_pastes_stay_inline_and_long_lines_collapse() {
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        app.on_paste("short ");
+        assert!(render(&mut app, 80, 20).contains("› short "));
+        app.on_paste(&"a".repeat(500));
+        assert!(render(&mut app, 80, 20).contains("short [Pasted content · 1 line]"));
     }
 
     #[test]
@@ -842,8 +1063,25 @@ mod tests {
         let mut app = App::new(Profile::Build, "p".into(), None);
         app.input = "abcdefgh".into();
         app.cursor = 8;
-        assert_eq!(layout_input(&app.input, app.cursor, 8).1, (0, 7));
+        assert_eq!(layout_input(&app.input, app.cursor, 8).1, (1, 0));
         assert!(render(&mut app, 14, 10).contains("› abcdefgh"));
+    }
+
+    #[test]
+    fn composer_keeps_first_row_and_caret_across_inset_thresholds() {
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        for width in [80, 99, 100, 104, 120] {
+            let columns = centered_column(Rect::new(0, 0, width, 24), u16::MAX).width - 6;
+            for extra in 0..=2 {
+                app.input = "x".repeat(columns as usize) + &"a".repeat(extra);
+                app.cursor = app.input.len();
+                let screen = render(&mut app, width, 24);
+                assert!(screen.contains("› xxxxx"), "{width} {extra}: {screen}");
+                assert!(screen.contains(&"x".repeat(columns as usize)));
+            }
+        }
+        assert_eq!(layout_input("ab世界", 4, 6).1, (1, 0));
+        assert_eq!(input_area_height(&"\n".repeat(65535), 80), 8);
     }
 
     #[test]
@@ -974,6 +1212,34 @@ mod tests {
     }
 
     #[test]
+    fn repeated_clicks_copy_word_then_line() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mut app = App::new(Profile::Ask, "test".into(), None);
+        app.items = vec![Item::Assistant("alpha beta gamma".into())];
+        let buffer = render_buffer(&mut app, 50, 16);
+        let pos = buffer
+            .content
+            .windows(4)
+            .position(|cells| cells.iter().map(|c| c.symbol()).collect::<String>() == "beta")
+            .unwrap();
+        for expected in [None, Some("beta"), Some("• alpha beta gamma")] {
+            for kind in [
+                MouseEventKind::Down(MouseButton::Left),
+                MouseEventKind::Up(MouseButton::Left),
+            ] {
+                app.on_mouse(MouseEvent {
+                    kind,
+                    column: (pos % 50) as u16,
+                    row: (pos / 50) as u16,
+                    modifiers: KeyModifiers::NONE,
+                });
+            }
+            render_buffer(&mut app, 50, 16);
+            assert_eq!(app.copied.take().as_deref().map(str::trim), expected);
+        }
+    }
+
+    #[test]
     fn drag_past_the_top_edge_scrolls_and_copies_rows_off_screen() {
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
         let mut app = App::new(Profile::Ask, "p".into(), None);
@@ -987,7 +1253,7 @@ mod tests {
             .filter(|(_, l)| l.contains("row-"))
             .last()
             .unwrap();
-        let last_visible = line.trim().to_string();
+        let last_visible = line.trim_end_matches('┃').trim().to_string();
         let col = line.find("row-").unwrap() as u16 + 6;
         let mouse = |kind, row| MouseEvent {
             kind,
@@ -1005,6 +1271,7 @@ mod tests {
         app.on_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 0));
         render(&mut app, 40, 14);
         let copied = app.copied.clone().expect("copied");
+        assert!(!copied.contains('┃'));
         assert!(copied.ends_with(&last_visible), "{copied}");
         assert!(
             copied.lines().count() > 12,
@@ -1040,6 +1307,28 @@ mod tests {
         assert!(screen.contains("  └ ● nim  stored  · active"), "{screen}");
         assert!(screen.contains("    ○ gemini  stored"), "{screen}");
         assert!(screen.contains("  · edit approved"), "{screen}");
+    }
+
+    #[test]
+    fn masked_command_status_is_visible_even_when_collapsed() {
+        let mut app = App::new(Profile::Build, "p".into(), None);
+        for summary in [
+            "python3 -c 'import pygame' || true",
+            "python3 check.py 2>&1 | tail",
+        ] {
+            app.items = vec![
+                Item::Tool {
+                    name: "run_command".into(),
+                    summary: summary.into(),
+                },
+                Item::ToolResult {
+                    ok: true,
+                    preview: String::new(),
+                    diff: None,
+                },
+            ];
+            assert!(render(&mut app, 100, 16).contains("exit may be masked"));
+        }
     }
 
     #[test]
@@ -1146,6 +1435,46 @@ mod tests {
     }
 
     #[test]
+    fn transcript_separates_code_from_prose_and_keeps_diff_rows_together() {
+        let mut app = App::new(Profile::Build, "test".into(), None);
+        app.items = vec![Item::Assistant("### Changes\n`src/lib.rs` uses `split_whitespace()`\n```diff\n-old\n+new\n```\nVerified.".into())];
+        let rows = transcript::transcript_lines(&app, 92);
+        let at = |s: &str| rows.iter().position(|l| l.to_string().contains(s)).unwrap();
+        let start = at("diff");
+        assert!(rows[start - 1].to_string().trim().is_empty());
+        assert_eq!(at("-old"), start + 1);
+        assert_eq!(at("+new"), start + 2);
+        assert_eq!(at("Verified."), start + 4);
+        for (i, bg) in [(1, theme::diff_del_bg()), (2, theme::diff_add_bg())] {
+            let line = &rows[start + i];
+            assert_eq!(line.width(), rows[start].width());
+            assert_eq!(line.spans.last().unwrap().style.bg, Some(bg));
+        }
+        let title = &rows[at("Changes")].spans[1].style;
+        assert_eq!(title.fg, Some(theme::fg_bright()));
+        assert!(!title.add_modifier.contains(Modifier::DIM));
+        let refs = &rows[at("src/lib.rs")].spans;
+        let fg = |s: &str| {
+            refs.iter()
+                .find(|span| span.content.contains(s))
+                .unwrap()
+                .style
+                .fg
+        };
+        assert_eq!(fg("src/lib.rs"), Some(theme::accent()));
+        assert_ne!(fg("src/lib.rs"), fg("split_whitespace"));
+    }
+
+    #[test]
+    fn streaming_fences_keep_the_first_marker_with_code_and_no_empty_header() {
+        let mut app = App::new(Profile::Build, "test".into(), None);
+        app.items = vec![Item::Assistant("```\n  let x = 1;".into())];
+        let lines = transcript::transcript_lines(&app, 80);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].to_string().contains("•     let x = 1;"));
+    }
+
+    #[test]
     fn wrapped_assistant_prose_and_code_blocks_stay_aligned() {
         let mut app = App::new(Profile::Build, "nim · model-x".into(), None);
         app.items.push(Item::Assistant(
@@ -1194,8 +1523,8 @@ mod tests {
             );
             assert_eq!(
                 shaded.last().copied(),
-                Some(56),
-                "code block right edge uniform:\n{screen}"
+                Some(text_col as u16 + "pub fn short() -> usize { 1 }".len() as u16 + 3),
+                "code block hugs longest line with two columns of padding per side:\n{screen}"
             );
         }
     }
@@ -1213,10 +1542,10 @@ mod tests {
         let user_y = (0..20)
             .find(|&y| buf[(4, y)].bg == theme::surface_user())
             .expect("user prompt shaded");
-        assert_eq!(buf[(1, user_y)].bg, theme::SURFACE_CANVAS);
+        assert_eq!(buf[(1, user_y)].bg, theme::surface_canvas());
         assert_eq!(buf[(2, user_y)].bg, theme::surface_user());
         assert_eq!(buf[(157, user_y)].bg, theme::surface_user());
-        assert_eq!(buf[(158, user_y)].bg, theme::SURFACE_CANVAS);
+        assert_eq!(buf[(158, user_y)].bg, theme::surface_canvas());
 
         // Hiding "model" removes the model name while keeping mode visible.
         app.statusline.retain(|s| s != "model");

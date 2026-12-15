@@ -84,7 +84,9 @@ pub fn save_archive_with_metadata(
     let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     let path = archive_path(root, id);
     match std::fs::symlink_metadata(&path) {
-        Ok(_) => validate_archive(&path, id)?,
+        Ok(_) => {
+            read_saved(&path)?;
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
@@ -92,16 +94,21 @@ pub fn save_archive_with_metadata(
     Ok(path)
 }
 
-fn validate_archive(path: &Path, id: &str) -> std::io::Result<()> {
+fn read_saved(path: &Path) -> std::io::Result<Saved> {
+    let id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    validate_id(id)?;
     let bytes = std::fs::read(path)?;
     let saved: Saved = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
     if saved.id != id {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("archive id '{}' does not match '{id}'", saved.id),
+            format!("saved id '{}' does not match filename '{id}'", saved.id),
         ));
     }
-    Ok(())
+    Ok(saved)
 }
 
 /// Loads the full uncompacted message history if an archive exists.
@@ -120,14 +127,7 @@ pub fn load_archive_with_metadata(
             format!("no saved conversation archive '{id}'"),
         ));
     }
-    let bytes = std::fs::read(archive_path(root, id))?;
-    let saved: Saved = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-    if saved.id != id {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("archive id '{}' does not match '{id}'", saved.id),
-        ));
-    }
+    let saved = read_saved(&archive_path(root, id))?;
     Ok((saved.messages, saved.tool_results))
 }
 
@@ -221,14 +221,13 @@ pub type ConversationWithMetadata = (String, String, Vec<Message>, TaskList, Vec
 /// Loads the conversation and optional presentation-only tool outcomes.
 pub fn load_with_metadata(root: &Path, id: &str) -> std::io::Result<ConversationWithMetadata> {
     validate_id(id)?;
-    let bytes = std::fs::read(dir(root).join(format!("{id}.json"))).map_err(|e| {
+    let saved = read_saved(&dir(root).join(format!("{id}.json"))).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             std::io::Error::new(e.kind(), format!("no saved conversation '{id}'"))
         } else {
             e
         }
     })?;
-    let saved: Saved = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
     Ok((
         saved.id,
         saved.title,
@@ -335,8 +334,7 @@ pub fn list(root: &Path) -> Vec<Summary> {
     let mut all: Vec<Summary> = entries
         .filter_map(Result::ok)
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| std::fs::read(e.path()).ok())
-        .filter_map(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+        .filter_map(|e| read_saved(&e.path()).ok())
         .map(|s| Summary {
             turns: s
                 .messages
@@ -362,24 +360,7 @@ pub fn diagnostics(root: &Path) -> Vec<(PathBuf, String)> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| {
             let path = e.path();
-            let issue = std::fs::read(&path)
-                .map_err(|err| err.to_string())
-                .and_then(|bytes| {
-                    let saved: Saved =
-                        serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
-                    let file_id = path
-                        .file_stem()
-                        .and_then(|id| id.to_str())
-                        .unwrap_or_default();
-                    if saved.id != file_id {
-                        return Err(format!(
-                            "saved id '{}' does not match filename '{file_id}'",
-                            saved.id
-                        ));
-                    }
-                    Ok(())
-                });
-            issue.err().map(|err| (path, err))
+            read_saved(&path).err().map(|err| (path, err.to_string()))
         })
         .collect()
 }

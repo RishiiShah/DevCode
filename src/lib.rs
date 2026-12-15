@@ -194,6 +194,13 @@ impl Session {
         model: Box<dyn agent::Model>,
         tools: agent::ToolRegistry,
     ) -> Self {
+        if let Some(context) = &tools.context {
+            let mut ctx = context.lock().unwrap_or_else(|e| e.into_inner());
+            ctx.processes.approved = credentials::config_dir()
+                .ok()
+                .and_then(|dir| settings::approved_processes(&dir, &ctx.root))
+                .unwrap_or_default();
+        }
         let cancel = tools.cancel_token().unwrap_or_default();
         let trusted_verification = config.verification.clone();
         Self {
@@ -515,14 +522,18 @@ impl Session {
             .unwrap_or(model_catalog::DEFAULT_CONTEXT_WINDOW);
         let max_output = resolved.as_ref().map(|m| m.max_output_tokens);
         let reserve = discipline::output_reserve_for(window, max_output);
-        let system_prompt =
-            agent::loop_runner::system_prompt_for_config(self.profile, Some(&self.config), None);
         let tool_schemas: Vec<_> = self
             .tools
             .schemas()
             .into_iter()
             .filter(|t| self.profile.is_tool_allowed(&t.name))
             .collect();
+        let system_prompt = agent::loop_runner::request_prompt(
+            self.profile,
+            Some(&self.config),
+            None,
+            &agent::capabilities::access(Some(&self.config), &tool_schemas),
+        );
         let tool_schemas_json = serde_json::to_string(&tool_schemas).unwrap_or_default();
         let before_messages = self.history.len();
         let before_tokens = discipline::estimate_message_tokens(&self.history);
@@ -663,42 +674,77 @@ impl Session {
         } else {
             id.to_string()
         };
+        self.restore_conversation(&id, false)?;
+        Ok(self.history.clone())
+    }
+
+    fn restore_conversation(&mut self, id: &str, fork: bool) -> Result<(), DevCodeError> {
         let (id, title, mut messages, tasks, tool_results) =
-            conversation::load_with_metadata(&self.root, &id)
+            conversation::load_with_metadata(&self.root, id)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
         close_dangling_tool_calls(&mut messages);
         let archive_path = conversation::archive_path(&self.root, &id);
+        let archive = match conversation::load_archive_with_metadata(&self.root, &id) {
+            Ok(archive) => Some(archive),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(DevCodeError::Config(format!(
+                    "cannot recover conversation archive at {}: {error}",
+                    archive_path.display()
+                )))
+            }
+        };
+        let has_archive = archive.is_some();
         let (full_history, archived_results) =
-            match conversation::load_archive_with_metadata(&self.root, &id) {
-                Ok(archive) => archive,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    (messages.clone(), Vec::new())
-                }
-                Err(error) => {
-                    return Err(DevCodeError::Config(format!(
-                        "cannot recover conversation archive at {}: {error}",
-                        archive_path.display()
-                    )))
+            archive.unwrap_or_else(|| (messages.clone(), Vec::new()));
+        let tool_results = if archived_results.is_empty() {
+            tool_results
+        } else {
+            archived_results
+        };
+        let id = if fork {
+            let fork_id = loop {
+                let candidate = conversation::new_id();
+                match conversation::save_fork(
+                    &self.root,
+                    &candidate,
+                    &title,
+                    &messages,
+                    &tasks,
+                    &tool_results,
+                ) {
+                    Ok(()) => break candidate,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(DevCodeError::Config(e.to_string())),
                 }
             };
-        self.history = messages.clone();
+            if has_archive {
+                conversation::save_archive_with_metadata(
+                    &self.root,
+                    &fork_id,
+                    &full_history,
+                    &tool_results,
+                )
+                .map_err(|e| DevCodeError::Config(e.to_string()))?;
+            }
+            fork_id
+        } else {
+            id
+        };
+        self.history = messages;
         self.full_history = full_history;
         if let Some(tracker) = self.tools.task_tracker() {
             tracker.replace(tasks);
         }
         self.conversation = id;
         self.title = title;
-        self.tool_results = if archived_results.is_empty() {
-            tool_results
-        } else {
-            archived_results
-        };
+        self.tool_results = tool_results;
         let recovered = recover_tool_results(&self.full_history);
         if self.tool_results.len() < recovered.len() {
             self.tool_results
                 .extend_from_slice(&recovered[self.tool_results.len()..]);
         }
-        Ok(messages)
+        Ok(())
     }
 
     /// Presentation-only historical tool outcomes from the most recent `resume`.
@@ -729,42 +775,8 @@ impl Session {
         } else {
             id.to_owned()
         };
-        let (source_id, title, messages, tasks, tool_results) =
-            conversation::load_with_metadata(&self.root, &source_id)
-                .map_err(|e| DevCodeError::Config(e.to_string()))?;
-        let fork_id = loop {
-            let id = conversation::new_id();
-            match conversation::save_fork(&self.root, &id, &title, &messages, &tasks, &tool_results)
-            {
-                Ok(()) => break id,
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(DevCodeError::Config(e.to_string())),
-            }
-        };
-        if let Ok((full, archived_results)) =
-            conversation::load_archive_with_metadata(&self.root, &source_id)
-        {
-            conversation::save_archive_with_metadata(
-                &self.root,
-                &fork_id,
-                &full,
-                &if archived_results.is_empty() {
-                    tool_results.clone()
-                } else {
-                    archived_results
-                },
-            )
-            .map_err(|e| DevCodeError::Config(e.to_string()))?;
-        }
-        self.conversation = fork_id.clone();
-        self.history = messages.clone();
-        self.full_history = conversation::load_archive(&self.root, &fork_id).unwrap_or(messages);
-        if let Some(tracker) = self.tools.task_tracker() {
-            tracker.replace(tasks);
-        }
-        self.title = title;
-        self.tool_results = tool_results;
-        Ok(fork_id)
+        self.restore_conversation(&source_id, true)?;
+        Ok(self.conversation.clone())
     }
 
     /// Exports the active conversation as Markdown without overwriting any existing file.
@@ -887,6 +899,8 @@ impl Session {
         } else {
             self.trusted_verification = config.verification.clone();
         }
+        // A running session must not lose isolation after a project config edit.
+        config.sandbox = self.config.sandbox.clone();
         self.config = config;
         self.model = model;
         Ok(())
@@ -1120,6 +1134,31 @@ impl Session {
         }
         Ok(self.apply_provider(provider))
     }
+    /// Use the session's guarded tools without adding a turn to model history.
+    pub(crate) fn shell(&self, command: &str) -> Result<String, String> {
+        if !self.profile.is_tool_allowed("run_command") {
+            return Err("shell commands require build mode".into());
+        }
+        let context = self.tools.context.as_ref().ok_or("shell unavailable")?;
+        context.lock().map_err(|e| e.to_string())?.sandbox = self.config.sandbox.clone();
+        let clean = |text: String| {
+            self.model
+                .redact_sensitive(&text)
+                .chars()
+                .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+                .collect::<String>()
+        };
+        self.tools
+            .execute(&agent::ToolCall {
+                id: "local-shell".into(),
+                name: "run_command".into(),
+                thought_signature: None,
+                arguments: serde_json::json!({"command":command}).to_string(),
+            })
+            .map(clean)
+            .map_err(clean)
+    }
+
     /// Handle the TUI uses for /ps and /stop while a run works.
     pub(crate) fn process_control(&self) -> Option<tools::managed::ProcessControl> {
         self.tools.process_control()
@@ -1309,6 +1348,18 @@ pub fn run_with_runtime(
     cancel: Option<agent::CancelToken>,
 ) -> Result<RunOutput, DevCodeError> {
     let root = std::env::current_dir().map_err(|e| DevCodeError::Config(e.to_string()))?;
+    if cli.output == Some(cli::OutputFormat::Jsonl) {
+        if cli.command.is_some() || cli.prompt.is_none() {
+            return Err(DevCodeError::Config(
+                "JSONL output requires a direct prompt and no subcommand".into(),
+            ));
+        }
+        if cli.resume.as_deref() == Some("") && !cli.continue_last {
+            return Err(DevCodeError::Config(
+                "JSONL output requires an explicit --resume ID or --continue".into(),
+            ));
+        }
+    }
     if let Some(Command::Recover { ref session, step }) = cli.command {
         return manifest::recover_snapshot(&root, session, step)
             .map(|path| RunOutput::Auth(vec![format!("Recovered files to {}", path.display())]))
@@ -1337,21 +1388,32 @@ pub fn run_with_runtime(
     // Housekeeping at session start: expired checkpoints must not accumulate forever (NFR-7).
     let _ = manifest::gc(&root);
     let config = resolve_config(&root, &cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
-    let model = match config
-        .provider
-        .clone()
-        .ok_or_else(|| DevCodeError::Config("provider.model is missing from configuration".into()))
-        .and_then(build_model)
+    let model: Box<dyn agent::Model> = if cli
+        .prompt
+        .as_deref()
+        .is_some_and(agent::capabilities::requested)
     {
-        Ok(model) => model,
-        Err(err) if cli.prompt.is_none() => Box::new(UnavailableModel(err.to_string())),
-        Err(err) => return Err(err),
+        Box::new(UnavailableModel("local tool inventory".into()))
+    } else {
+        match config
+            .provider
+            .clone()
+            .ok_or_else(|| {
+                DevCodeError::Config("provider.model is missing from configuration".into())
+            })
+            .and_then(build_model)
+        {
+            Ok(model) => model,
+            Err(err) if cli.prompt.is_none() => Box::new(UnavailableModel(err.to_string())),
+            Err(err) => return Err(err),
+        }
     };
-    let mut context = tools::MutationContext::new(
-        root.clone(),
-        tools::new_session_id(),
-        approval::terminal_prompt(cli.yes),
-    );
+    let mut approval_prompt = approval::terminal_prompt(cli.yes);
+    if cli.output == Some(cli::OutputFormat::Jsonl) {
+        approval_prompt.is_tty = false;
+    }
+    let mut context =
+        tools::MutationContext::new(root.clone(), tools::new_session_id(), approval_prompt);
     if let Some(cancel) = cancel {
         context.cancel = cancel;
     }
@@ -1626,6 +1688,37 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
 
 #[cfg(test)]
 mod stream_enabled_tests {
+    #[test]
+    fn local_shell_respects_permissions_timeout_and_history() {
+        use super::*;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let mut config = Config::default();
+        config.sandbox.timeout_seconds = 1;
+        let prompt = approval::ApprovalPrompt::new(std::io::empty(), Vec::new(), false, true);
+        let tools = tools::registry_with_context(tools::MutationContext::new(
+            root.clone(),
+            tools::new_session_id(),
+            prompt,
+        ));
+        let mut session = Session::new(
+            root,
+            config,
+            Profile::Ask,
+            Box::new(agent::ScriptedModel::new(vec![])),
+            tools,
+        );
+        assert!(session.shell("echo local").is_err());
+        session.profile = Profile::Build;
+        assert!(session.shell("echo local").unwrap().contains("local"));
+        let protected = temp.path().join("keep");
+        std::fs::write(&protected, "unchanged").unwrap();
+        assert!(session.shell("rm keep").unwrap_err().contains("rejected"));
+        assert!(protected.exists());
+        assert!(session.shell("sleep 3").unwrap_err().contains("timed out"));
+        assert!(session.full_history().is_empty());
+    }
+
     #[test]
     fn dangling_tool_calls_get_an_answer() {
         use crate::agent::{Message, ToolCall};

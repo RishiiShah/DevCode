@@ -19,9 +19,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux keyring headers
+      - name: Install Linux keyring headers and sandbox
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config bubblewrap minisign
+
+      - name: Verify signed installer with disposable keys
+        if: runner.os == 'Linux'
+        run: sh packaging/test-installer.sh
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -39,3 +43,12 @@ jobs:
           # Never let a developer/CI auto keyring clobber the host store during tests.
           DEVCODE_CREDENTIALS_STORE: file
         run: cargo test
+
+      - name: Check Linux workspace isolation
+        if: runner.os == 'Linux'
+        run: |
+          if bwrap --ro-bind / / --unshare-pid --unshare-net -- true; then
+            cargo test --lib guard::process::isolation_tests -- --ignored
+          else
+            echo "::warning::Runner denied bubblewrap namespaces. Linux isolation remains unverified."
+          fi

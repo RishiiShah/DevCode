@@ -20,6 +20,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 similar = "2.6"
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy"] }
 ureq = { version = "2.10", features = ["json"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -32,4 +33,6 @@ keyring = { version = "3", default-features = false, features = ["sync-secret-se
 tempfile = "3.17"
 
 [profile.release]
+lto = "fat"
+codegen-units = 1
 strip = true

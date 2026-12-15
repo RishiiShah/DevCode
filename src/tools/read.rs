@@ -110,8 +110,12 @@ impl Tool for ReadFileTool {
     }
 
     fn execute(&self, arguments: &str) -> Result<String, String> {
-        let args: ReadFileArgs =
-            serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {}", e))?;
+        self.execute_classified(arguments)
+            .map_err(|error| error.to_string())
+    }
+
+    fn execute_classified(&self, arguments: &str) -> Result<String, ToolError> {
+        let args: ReadFileArgs = serde_json::from_str(arguments).map_err(ToolError::Json)?;
 
         read_file(
             &self.root,
@@ -119,6 +123,5 @@ impl Tool for ReadFileTool {
             args.start_line,
             args.end_line,
         )
-        .map_err(|e| e.to_string())
     }
 }

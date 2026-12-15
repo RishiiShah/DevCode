@@ -1,5 +1,5 @@
 use crate::agent::{CancelToken, Tool, ToolRegistry};
-use crate::approval::runner::execute_guarded_command_cancellable;
+use crate::approval::runner::{execute_configured_command, ExecutionError};
 use crate::approval::ApprovalPrompt;
 use crate::discipline::{
     apply_disciplined_file_edit, DeclareScopeTool, ScopeContract, TaskSummary, TaskTracker,
@@ -19,6 +19,7 @@ pub struct MutationContext {
     pub(crate) step: usize,
     pub(crate) prompt: ApprovalPrompt<Box<dyn BufRead + Send>, Box<dyn Write + Send>>,
     pub(crate) log: ToolLog,
+    pub(crate) sandbox: crate::SandboxConfig,
     pub(crate) processes: super::managed::ManagedProcesses,
     scope: ScopeContract,
     pub(crate) tasks: TaskTracker,
@@ -51,6 +52,7 @@ impl MutationContext {
                 approved_files: prompt.approved_files,
             },
             log: ToolLog::new(),
+            sandbox: Default::default(),
             processes: Default::default(),
             last_diff: None,
             scope: ScopeContract::new(),
@@ -147,7 +149,7 @@ impl Tool for MutationTool {
             Kind::Write => "Write a file with approval",
             Kind::Edit => "Replace one exact string with approval",
             Kind::Command => {
-                "Run a guarded shell command; stops after 120 seconds. Use start_process for development servers"
+                "Run a guarded shell command; stops at the configured timeout. Use start_process for development servers"
             }
         }
     }
@@ -165,7 +167,16 @@ impl Tool for MutationTool {
         }
     }
     fn execute(&self, arguments: &str) -> Result<String, String> {
-        let mut ctx = self.context.lock().map_err(|e| e.to_string())?;
+        self.execute_classified(arguments)
+            .map_err(|error| error.to_string())
+    }
+
+    fn execute_classified(&self, arguments: &str) -> Result<String, crate::tools::ToolError> {
+        use crate::tools::ToolError;
+        let mut ctx = self
+            .context
+            .lock()
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
         let MutationContext {
             root,
             session,
@@ -173,6 +184,7 @@ impl Tool for MutationTool {
             prompt,
             log,
             scope,
+            sandbox,
             last_diff,
             ..
         } = &mut *ctx;
@@ -180,18 +192,18 @@ impl Tool for MutationTool {
         match self.kind {
             Kind::Command => {
                 let args: CommandArgs = serde_json::from_str(arguments)
-                    .map_err(|e| format!("invalid arguments: {e}"))?;
-                let result = execute_guarded_command_cancellable(
+                    .map_err(|e| ToolError::Execution(format!("invalid arguments: {e}")))?;
+                let result = execute_configured_command(
                     root,
                     &args.command,
                     session,
                     *step,
-                    120,
+                    sandbox,
                     prompt,
                     log,
                     Some(&self.cancel),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(classify_execution_error)?;
                 let raw_output = format!(
                     "{}\nexit code: {:?}; timed out: {}",
                     result.stdout_stderr, result.exit_code, result.timed_out
@@ -202,11 +214,11 @@ impl Tool for MutationTool {
                     crate::tools::cap::TOOL_OUTPUT_CAP,
                 );
                 if result.timed_out {
-                    Err(format!(
+                    Err(ToolError::Execution(format!(
                         "{output}\nCommand timed out and its process group was stopped. Start long-running servers in a separate terminal."
-                    ))
+                    )))
                 } else if result.exit_code != Some(0) {
-                    Err(output)
+                    Err(ToolError::Execution(output))
                 } else {
                     Ok(output)
                 }
@@ -215,7 +227,7 @@ impl Tool for MutationTool {
                 let (path, old, content) = match kind {
                     Kind::Write => {
                         let args: WriteArgs = serde_json::from_str(arguments)
-                            .map_err(|e| format!("invalid arguments: {e}"))?;
+                            .map_err(|e| ToolError::Execution(format!("invalid arguments: {e}")))?;
                         let old = check_write_path(root, Path::new(&args.path))
                             .ok()
                             .and_then(|full| std::fs::read_to_string(full).ok())
@@ -224,18 +236,21 @@ impl Tool for MutationTool {
                     }
                     Kind::Edit => {
                         let args: EditArgs = serde_json::from_str(arguments)
-                            .map_err(|e| format!("invalid arguments: {e}"))?;
+                            .map_err(|e| ToolError::Execution(format!("invalid arguments: {e}")))?;
                         let full = check_write_path(root, Path::new(&args.path))
-                            .map_err(|e| e.to_string())?;
-                        let old = std::fs::read_to_string(full).map_err(|e| e.to_string())?;
+                            .map_err(classify_guard_error)?;
+                        let old = std::fs::read_to_string(full)
+                            .map_err(|e| ToolError::Execution(e.to_string()))?;
                         if args.old_string.is_empty() || old.matches(&args.old_string).count() != 1
                         {
-                            return Err("old_string must match exactly once".into());
+                            return Err(ToolError::Execution(
+                                "old_string must match exactly once".into(),
+                            ));
                         }
                         let new = old.replacen(&args.old_string, &args.new_string, 1);
                         (args.path, old, new)
                     }
-                    Kind::Command => return Err("invalid tool".into()),
+                    Kind::Command => return Err(ToolError::Execution("invalid tool".into())),
                 };
                 let approved = apply_disciplined_file_edit(
                     root,
@@ -248,15 +263,44 @@ impl Tool for MutationTool {
                     log,
                     &mut TaskSummary::default(),
                 )
-                .map_err(|e| e.to_string())?;
+                .map_err(classify_execution_error)?;
                 if approved {
                     *last_diff = Some(crate::approval::diff::format_diff(&old, &content, &path));
                     Ok(format!("Updated {path}"))
                 } else {
-                    Err("edit rejected".into())
+                    Err(ToolError::PolicyDenied("edit rejected".into()))
                 }
             }
         }
+    }
+}
+
+fn classify_guard_error(error: crate::guard::GuardError) -> crate::tools::ToolError {
+    use crate::guard::GuardError;
+    use crate::tools::ToolError;
+    match error {
+        GuardError::OutsideRoot { .. } | GuardError::DevcodeAccessDenied { .. } => {
+            ToolError::PolicyDenied(error.to_string())
+        }
+        other => ToolError::Execution(other.to_string()),
+    }
+}
+
+fn classify_execution_error(error: ExecutionError) -> crate::tools::ToolError {
+    use crate::tools::ToolError;
+    let policy_denied = matches!(
+        &error,
+        ExecutionError::Denied(_)
+            | ExecutionError::Rejected(_)
+            | ExecutionError::Process(
+                crate::guard::GuardError::OutsideRoot { .. }
+                    | crate::guard::GuardError::DevcodeAccessDenied { .. }
+            )
+    );
+    if policy_denied {
+        ToolError::PolicyDenied(error.to_string())
+    } else {
+        ToolError::Execution(error.to_string())
     }
 }
 

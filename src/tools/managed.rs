@@ -9,16 +9,16 @@
 use crate::agent::{Tool, ToolRegistry};
 use crate::approval::{check_shell_command, save_reconciled_changes, CommandCheck};
 use crate::gate::tool_log::ToolLog;
-use crate::guard::strip_env;
-use crate::manifest::{reconcile, snapshot_guard_set, GuardSetSnapshot};
+
+use crate::manifest::{reconcile, snapshot_guard_set, GuardSetSnapshot, StateLock};
 use crate::tools::mutate::MutationContext;
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-use std::os::unix::process::CommandExt;
+
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -50,6 +50,7 @@ struct Managed {
 pub struct ManagedProcesses {
     items: Vec<Managed>,
     next_id: usize,
+    pub(crate) approved: Vec<String>,
 }
 
 impl Drop for ManagedProcesses {
@@ -131,6 +132,7 @@ impl Managed {
         let code = self.kill_group()?;
         self.closed = Some(code);
         let keep = format!("recovery data kept at {}", self.before_path.display());
+        let _lock = StateLock::shared(&self.root).map_err(|e| format!("{e}; {keep}"))?;
         let after = snapshot_guard_set(&self.root, Some(&self.before))
             .map_err(|e| format!("reconcile failed: {e}; {keep}"))?;
         let rec = reconcile(&self.before, &after);
@@ -314,7 +316,12 @@ impl Tool for ManagedTool {
         }
     }
     fn execute(&self, arguments: &str) -> Result<String, String> {
-        let mut ctx = self.context.lock().map_err(|e| e.to_string())?;
+        self.execute_classified(arguments)
+            .map_err(|error| error.to_string())
+    }
+
+    fn execute_classified(&self, arguments: &str) -> Result<String, crate::tools::ToolError> {
+        let mut ctx = self.context.lock().map_err(execution_error)?;
         let MutationContext {
             root,
             session,
@@ -322,6 +329,7 @@ impl Tool for ManagedTool {
             prompt,
             log,
             processes,
+            sandbox,
             cancel,
             ..
         } = &mut *ctx;
@@ -329,23 +337,24 @@ impl Tool for ManagedTool {
             Op::Start => {
                 *step += 1;
                 let args: StartArgs = serde_json::from_str(arguments)
-                    .map_err(|e| format!("invalid arguments: {e}"))?;
+                    .map_err(|e| execution_error(format!("invalid arguments: {e}")))?;
                 let started = Started {
                     session: session.as_str(),
                     step: *step,
+                    sandbox,
                     cancel,
                 };
                 start(processes, root, started, args, prompt, log)
             }
             Op::Status => {
                 let args: IdArgs = serde_json::from_str(arguments)
-                    .map_err(|e| format!("invalid arguments: {e}"))?;
-                status(processes, &args.id, log)
+                    .map_err(|e| execution_error(format!("invalid arguments: {e}")))?;
+                status(processes, &args.id, log).map_err(execution_error)
             }
             Op::Stop => {
                 let args: IdArgs = serde_json::from_str(arguments)
-                    .map_err(|e| format!("invalid arguments: {e}"))?;
-                stop(processes, &args.id, log)
+                    .map_err(|e| execution_error(format!("invalid arguments: {e}")))?;
+                stop(processes, &args.id, log).map_err(execution_error)
             }
             Op::List => {
                 let lines = processes.list();
@@ -360,9 +369,19 @@ impl Tool for ManagedTool {
 }
 
 struct Started<'a> {
+    sandbox: &'a crate::SandboxConfig,
     session: &'a str,
     step: usize,
     cancel: &'a crate::agent::CancelToken,
+}
+
+fn process_approved(rules: &[String], cmd: &str, tty: bool, check: &CommandCheck) -> bool {
+    tty && matches!(check, CommandCheck::Allowed)
+        && !cmd.trim().is_empty()
+        && cmd
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ./_:-".contains(&b))
+        && rules.iter().any(|rule| rule == cmd)
 }
 
 fn start(
@@ -375,13 +394,15 @@ fn start(
         Box<dyn std::io::Write + Send>,
     >,
     log: &mut ToolLog,
-) -> Result<String, String> {
+) -> Result<String, crate::tools::ToolError> {
     if args.port == 0 {
-        return Err("port must be 1-65535".into());
+        return Err(execution_error("port must be 1-65535"));
     }
     let ready_secs = args.ready_timeout_secs.unwrap_or(DEFAULT_READY_SECS);
     if !(1..=MAX_READY_SECS).contains(&ready_secs) {
-        return Err(format!("ready_timeout_secs must be 1-{MAX_READY_SECS}"));
+        return Err(execution_error(format!(
+            "ready_timeout_secs must be 1-{MAX_READY_SECS}"
+        )));
     }
 
     let guard_set: Vec<PathBuf> = ignore::WalkBuilder::new(root)
@@ -390,50 +411,58 @@ fn start(
         .filter_map(Result::ok)
         .filter_map(|e| e.path().strip_prefix(root).ok().map(Path::to_path_buf))
         .collect();
-    if let CommandCheck::Denied(reason) = check_shell_command(&args.command, root, &guard_set) {
-        return Err(format!("command denied: {reason}"));
+    let check = check_shell_command(&args.command, root, &guard_set);
+    if let CommandCheck::Denied(reason) = &check {
+        return Err(crate::tools::ToolError::PolicyDenied(format!(
+            "command denied: {reason}"
+        )));
     }
-    let approved = prompt
-        .request_command(&args.command, "starts a managed long-running process")
-        .map_err(|e| e.to_string())?;
+    let approved = process_approved(&processes.approved, &args.command, prompt.is_tty, &check)
+        || prompt
+            .request_command(&args.command, "starts a managed long-running process")
+            .map_err(execution_error)?;
     if !approved {
-        return Err(format!(
+        return Err(crate::tools::ToolError::PolicyDenied(format!(
             "managed process start rejected: '{}'",
             args.command
-        ));
+        )));
     }
 
+    let mut command = started
+        .sandbox
+        .command(root, "sh")
+        .map_err(execution_error)?;
     processes.next_id += 1;
     let id = format!("proc-{}", processes.next_id);
     let dir = crate::state::dir(root).join("managed");
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(execution_error)?;
     let log_path = dir.join(format!("{id}.log"));
     let before_path = dir.join(format!("{id}.before.json"));
 
     // Pre-start state: kept on disk until the process is stopped and reconciled.
-    let before = snapshot_guard_set(root, None).map_err(|e| e.to_string())?;
-    let mut f = File::create(&before_path).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut f, &before).map_err(|e| e.to_string())?;
-    f.sync_all().map_err(|e| e.to_string())?;
+    let before_lock = StateLock::shared(root).map_err(execution_error)?;
+    let before = snapshot_guard_set(root, None).map_err(execution_error)?;
+    let mut f = File::create(&before_path).map_err(execution_error)?;
+    serde_json::to_writer(&mut f, &before).map_err(execution_error)?;
+    f.sync_all().map_err(execution_error)?;
+    File::open(&dir)
+        .and_then(|directory| directory.sync_all())
+        .map_err(execution_error)?;
+    drop(before_lock);
 
-    let out = File::create(&log_path).map_err(|e| e.to_string())?;
-    let err = out.try_clone().map_err(|e| e.to_string())?;
-    let child = Command::new("sh")
+    let out = File::create(&log_path).map_err(execution_error)?;
+    let err = out.try_clone().map_err(execution_error)?;
+    let child = command
         .arg("-c")
         .arg(&args.command)
-        .current_dir(root)
-        .env_clear()
-        .envs(strip_env(std::env::vars()))
-        .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
-        .process_group(0)
         .spawn();
     let child = match child {
         Ok(c) => c,
         Err(e) => {
             let _ = fs::remove_file(&before_path);
-            return Err(format!("failed to spawn: {e}"));
+            return Err(execution_error(format!("failed to spawn: {e}")));
         }
     };
     let pgid = child.id() as i32;
@@ -502,7 +531,11 @@ fn start(
         log_tail(&log_path)
     );
     processes.items.push(m);
-    Err(failure)
+    Err(execution_error(failure))
+}
+
+fn execution_error(error: impl std::fmt::Display) -> crate::tools::ToolError {
+    crate::tools::ToolError::Execution(error.to_string())
 }
 
 fn find<'a>(processes: &'a mut ManagedProcesses, id: &str) -> Result<&'a mut Managed, String> {
@@ -597,4 +630,26 @@ mod port_tests {
         );
         assert_eq!(logged_port("compiling..."), None);
     }
+}
+
+#[test]
+fn scoped_process_approval_requires_exact_safe_command_and_tty() {
+    let rules = vec![
+        "npm run dev".to_owned(),
+        "rm file".to_owned(),
+        "echo hi; echo bye".to_owned(),
+    ];
+    let allowed = |cmd: &str, tty| {
+        process_approved(
+            &rules,
+            cmd,
+            tty,
+            &check_shell_command(cmd, Path::new("."), &[]),
+        )
+    };
+    assert!(allowed("npm run dev", true));
+    assert!(!allowed("npm run dev --other", true));
+    assert!(!allowed("npm run dev", false));
+    assert!(!allowed("rm file", true));
+    assert!(!allowed("echo hi; echo bye", true));
 }

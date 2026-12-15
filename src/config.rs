@@ -168,12 +168,18 @@ impl Default for VerificationConfig {
 pub struct SandboxConfig {
     #[serde(default = "default_timeout_seconds")]
     pub timeout_seconds: u64,
+    #[serde(default)]
+    pub workspace_write: bool,
+    #[serde(default)]
+    pub linux_unshare_network: bool,
 }
 
 impl Default for SandboxConfig {
     fn default() -> Self {
         Self {
             timeout_seconds: default_timeout_seconds(),
+            workspace_write: false,
+            linux_unshare_network: false,
         }
     }
 }

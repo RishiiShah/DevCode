@@ -12,7 +12,19 @@ On macOS or Linux, install from this checkout with `cargo install --path .`.
 2. Run `/connect` and paste an API key into the masked prompt. New installs default to NVIDIA NIM. To use another provider, run `/provider`, choose one, then run `/connect`. Existing keys from supported environment variables or saved accounts work automatically.
 3. Type a prompt and press Enter. Try `/ask` followed by `Where is the retry logic?` for a read-only first run.
 
-Use `/help` for shortcuts, `/model` to pick a model, and Shift+Tab to cycle profiles. Use `/init` to scaffold optional project settings. Build runs without a configured test command finish marked UNVERIFIED.
+Multiline pastes and single lines of 256 or more characters show a compact line count. Paste the same text again to expand it. Backspace deletes the collapsed block. Enter sends the full draft. Local commands stay visible.
+
+Use Ctrl-G while idle to edit the draft with `VISUAL` or `EDITOR` (1 MiB limit; draft retained on error).
+
+For Python projects, create or reuse a virtual environment before installing packages. Run `.venv/bin/python -m pip install` with the required packages and use the same interpreter for checks. DevCode flags pipelines and shell fallbacks that can hide failures.
+
+Scroll `/help`, `/diff`, and approval details with the wheel or PgUp/PgDn. In approvals, arrow keys change the selected answer.
+
+Use `/fork ID` to continue a copy of a saved chat. The original stays intact.
+
+Use `/tools` for a local inventory of profile tools, detected shell programs and network policy. This checks executable metadata without running programs or testing connectivity.
+
+Use `/help` for shortcuts, `/model` to pick a model, and Shift+Tab to cycle profiles. Use `/init` to scaffold optional project settings. Build prompts the model to simplify affected logic and add or update tests for behavior changes. Without a configured test command, changes remain UNVERIFIED even if individual checks ran.
 
 ## Technical Documentation Suite (ATSE-1000 Series)
 
@@ -20,12 +32,12 @@ Specifications live under [`docs/`](docs/) in the **ATSE-1000 series**. Each fac
 
 | Document | Identifier | Revision | Owns |
 | :--- | :--- | :--- | :--- |
-| [Architecture](docs/devcode.md) | `ATSE-1000-ARCH` | 0.4.6-draft | Design mechanisms |
+| [Architecture](docs/devcode.md) | `ATSE-1000-ARCH` | 0.4.7-draft | Design mechanisms |
 | [Requirements](docs/prd.md) | `ATSE-1001-PRD` | 0.4.4-draft | FR, NFR, gates |
 | [Codebase understanding](docs/codebaseunderstanding.md) | `ATSE-1002-CBU` | 0.3.3-draft | Retrieval, security tools |
-| [MVP plan](docs/mvp.md) | `ATSE-1005-MVP` | 0.2.3 | Per-task deliverables and acceptance |
-| [Work tracker](TODO.md) | `ATSE-1004-TODO` | 0.3.8 | Status and open work |
-| [Future scope](docs/futurescope.md) | `ATSE-1006-FUTURE` | 0.1.0 | Deferred and excluded scope |
+| [MVP plan](docs/mvp.md) | `ATSE-1005-MVP` | 0.2.10 | Per-task deliverables and acceptance |
+| [Work tracker](TODO.md) | `ATSE-1004-TODO` | 0.3.10 | Status and open work |
+| [Future scope](docs/futurescope.md) | `ATSE-1006-FUTURE` | 0.1.3 | Deferred and excluded scope |
 | [Peer catalog](references/README.md) | `ATSE-1003-REF` | — | Peer source locations and licenses |
 
 ## Dynamic Policy Profiles
@@ -42,11 +54,42 @@ Specifications live under [`docs/`](docs/) in the **ATSE-1000 series**. Each fac
 
 Pass a prompt directly, for example `devcode --profile ask "where is the retry logic?"`. Use `devcode --plain` for the line-based REPL or `devcode rollback` to undo the latest run. Each conversation is saved per folder: `devcode -c` continues the latest, `devcode --resume` (or `/resume` in the TUI) picks one.
 
+For scripts/CI, run `devcode --output jsonl --profile ask "where is the retry logic?"`. Stdout contains version-1 progress records and one final record; use `type` and `event` to dispatch them. Final status distinguishes verified changes, read-only completion, unverified changes, policy rejection, cancellation and limits; exit-code contract: [ARCH §7.7](docs/devcode.md#77-headless-execution-dc-018). Set execution/time/token budgets in project configuration. JSONL never prompts for approval or session selection; resume with `--continue` or `--resume ID`. Grant edit approval explicitly with `--yes` when appropriate; destructive shell operations remain denied.
+
 For a custom OpenAI-compatible endpoint, set `base_url`, `api_key_env`, and a tool-capable `model` under `provider` in `.devcode.json`. `context_window: 0` (what presets and `/init` write) resolves the window from the provider's `/models` metadata, then a built-in table, then 128k; `/status` names the source.
+
+Provider APIs include OpenAI-compatible chat completions, native Anthropic Messages (SSE with JSON fallback), and Gemini Code Assist. Built-in connectors include NIM, OpenAI, OpenRouter, Anthropic, and Gemini.
 
 `--trace` writes per-step timing and token counts (no file contents) to `trace.jsonl` in the project's state dir (`~/.local/share/devcode/projects/<folder>-<hash>/`, ARCH §4.3). CLI and TUI stream by default; set `DEVCODE_STREAM=0` to disable streaming. Plain mode writes assistant text to stdout and reasoning/tool progress to stderr. Ctrl-C cancels the active turn; a cancelled direct prompt exits 130. `/usage` includes first-output and callback timing when available. Live results and limits: [`docs/research/first-live-runs.md`](docs/research/first-live-runs.md).
 
-Shell commands stop after 120 seconds. Long-running servers use the `start_process` / `stop_process` tools, which snapshot first, run in their own process group, and reconcile file changes on stop. If a command cannot be reconciled, its error names a retained `recovery/<session>/<step>.json` snapshot in the state dir. Run `devcode recover <session> <step>` to extract original files into `recovered/<session>/<step>` there without overwriting your working tree. Compare before restoring; the snapshot does not distinguish command changes from concurrent user changes or capture newly created paths. `devcode gc --dry-run` previews checkpoint and blob pruning; `devcode gc` performs it (ARCH §4.2).
+## Terminal shortcuts
+
+- `/theme` selects complete Codex, Claude, OpenCode, light/dark, and legacy palettes for this session. Add custom semantic palettes under `<config-dir>/themes/`; see [custom themes](docs/themes.md). Fenced code and diffs use bundled syntax highlighting.
+- `!COMMAND` runs a guarded local command in idle Build mode. Output stays in the terminal and out of model history. Command effects can still change workspace files.
+- Double-click a word or triple-click a displayed line to copy it.
+- `devcode --no-alt-screen` draws in an inline viewport. `DEVCODE_NOTIFY=bell` enables completion bells.
+
+## Shell and process controls
+
+Shell commands use `sandbox.timeout_seconds` (default 30). Long-running servers use the `start_process` / `stop_process` tools, which snapshot first, run in their own process group, and reconcile file changes on stop. If a command cannot be reconciled, its error names a retained `recovery/<session>/<step>.json` snapshot in the state dir. Run `devcode recover <session> <step>` to extract original files into `recovered/<session>/<step>` there without overwriting your working tree. Compare before restoring; the snapshot does not distinguish command changes from concurrent user changes or capture newly created paths. `devcode gc --dry-run` previews checkpoint and blob pruning; `devcode gc` performs it (ARCH §4.2).
+
+To restrict writes by shell commands and managed processes, add this block to `.devcode.json` and start a new session.
+
+```json
+{"sandbox":{"workspace_write":true,"timeout_seconds":30}}
+```
+
+macOS uses Seatbelt through `/usr/bin/sandbox-exec`. Linux uses `/usr/bin/bwrap` and requires working namespaces. On Linux, `"linux_unshare_network":true` also enables workspace restrictions and isolates networking, including access to development servers from the host. Unsupported requests fail closed. Both options default to false.
+
+The workspace remains writable, including project scripts. External caches and temporary directories may become unwritable. Host files remain readable and sockets remain available by default. Review project configuration before launch. These controls do not isolate untrusted code.
+
+For a trusted development server, add an exact command under its canonical project path in user `settings.json` outside the project. Restart after changes. Remove the entry to revoke approval.
+
+```json
+{"approved_processes":{"/absolute/project/path":["npm run dev"]}}
+```
+
+Only interactive `start_process` accepts these rules. Extra arguments, shell operators, destructive commands and headless requests receive no automatic approval. Review project scripts before granting persistent access.
 
 ## Accounts and keys
 
@@ -58,7 +101,7 @@ devcode auth login gemini --oauth # Google browser/loopback OAuth (or NO_BROWSER
 devcode auth list | logout NAME
 ```
 
-Key order: an explicit `auth switch` / `/connect NAME:alias` wins, then the env var named by `api_key_env`, then the stored default key. Keys live in `credentials.json` (0600, outside the workspace). `DEVCODE_CREDENTIALS_STORE=auto` tries the OS keyring first and falls back to the file; the default is the file only.
+Key order: an explicit `auth switch` / `/connect NAME:alias` wins, then the env var named by `api_key_env`, then the stored default key. Local installs default to `DEVCODE_CREDENTIALS_STORE=auto`, which tries the OS keyring first and falls back to private files (0600). Successful keyring saves remove the corresponding fallback file. CI and custom `DEVCODE_CONFIG_DIR` locations default to file storage. Set `DEVCODE_CREDENTIALS_STORE=file` to keep file storage explicitly.
 
 ## Install
 
@@ -72,9 +115,11 @@ Prepared but not yet published, see [`packaging/README.md`](packaging/README.md)
 
 ## Platforms & Install (planned)
 
-Tier 1: macOS, Linux (glibc/musl), Windows 11; one self-contained Rust binary per target. The one-line installers (`install.sh`, `install.ps1`) are prepared but not published, and `<install-host>` is still a placeholder because the product name is undecided. Hosting, signing, and installer requirements: `ATSE-1000-ARCH` §6.3 and `ATSE-1001-PRD` FR-6. Deferred items: `ATSE-1006-FUTURE`.
+Tier 1: macOS, Linux (glibc/musl), Windows 11; one self-contained Rust binary per target. The POSIX installer is a template requiring an offline-pinned public key. Windows installation and release hosting remain pending. Hosting, signing, and installer requirements: `ATSE-1000-ARCH` §6.3 and `ATSE-1001-PRD` FR-6. Deferred items: `ATSE-1006-FUTURE`.
 
 ## Delivery Priorities
+
+Remaining roadmap work and dependencies: [TODO §2.5](TODO.md#25-optimization-roadmap-dc-001dc-023). Next work order: [TODO §2.1](TODO.md#21-next-work-order). Local verification receipts and unchecked platforms/performance: [TODO §3.0](TODO.md#30-verification-record); detailed continuation evidence: [RES-018](docs/research/engineering-continuation.md).
 
 1. **Initial Release**: Unified loop, JIT search, persisted pre-step rollback with conflict detection, and trusted behavior-based gates covering configuration changes.
 2. **Release Evidence**: Pass rollback and gate-integrity acceptance tests in `ATSE-1001-PRD` before extending retrieval.

@@ -604,7 +604,7 @@ impl Anthropic {
                 Some(HttpEvent::Json(value)) => return Self::parse_response(&value, req),
                 // Status is known before any success-body byte. One non-streaming attempt.
                 Some(HttpEvent::Status { code: 400, .. }) => {
-                    return self.complete_cancellable(req, cancel);
+                    return self.complete_inner(req, None, true, cancel);
                 }
                 Some(HttpEvent::Status {
                     code,
@@ -976,7 +976,7 @@ impl Model for Anthropic {
         req: &Request,
         cancel: Option<&CancelToken>,
     ) -> Result<Response, ModelError> {
-        self.complete_inner(req, None, true, cancel)
+        self.complete_stream_inner(req, cancel, &mut |_| ())
     }
 
     fn complete_stream(
@@ -999,7 +999,7 @@ impl Model for Anthropic {
     ) -> Result<Response, ModelError> {
         let caps = crate::model_catalog::resolve(&self.config, None).capabilities;
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
-            let resp = self.complete_cancellable(req, cancel)?;
+            let resp = self.complete_inner(req, None, true, cancel)?;
             if let Some(text) = &resp.text {
                 on_chunk(StreamChunk::Text(text));
             }

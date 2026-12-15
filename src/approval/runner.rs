@@ -2,7 +2,7 @@ use crate::approval::lexical::{check_shell_command, CommandCheck};
 use crate::approval::prompt::ApprovalPrompt;
 use crate::gate::tool_log::ToolLog;
 use crate::guard::path::check_write_path;
-use crate::guard::process::{run_bounded_cancellable, DEFAULT_OUT_CAP};
+use crate::guard::process::{run_command, DEFAULT_OUT_CAP};
 use crate::guard::GuardError;
 use crate::manifest::record::{capture, record_path, save_manifest, PathRecord, StepManifest};
 use crate::manifest::snapshot::{reconcile, snapshot_guard_set, GuardSetSnapshot, ReconcileResult};
@@ -113,6 +113,26 @@ pub fn execute_guarded_command_cancellable<R: BufRead, W: Write>(
     tool_log: &mut ToolLog,
     cancel: Option<&crate::agent::CancelToken>,
 ) -> Result<CommandOutput, ExecutionError> {
+    let sandbox = crate::SandboxConfig {
+        timeout_seconds: timeout_secs,
+        ..Default::default()
+    };
+    execute_configured_command(
+        root, cmd_str, session_id, step_id, &sandbox, prompt, tool_log, cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
+    root: &Path,
+    cmd_str: &str,
+    session_id: &str,
+    step_id: usize,
+    sandbox: &crate::SandboxConfig,
+    prompt: &mut ApprovalPrompt<R, W>,
+    tool_log: &mut ToolLog,
+    cancel: Option<&crate::agent::CancelToken>,
+) -> Result<CommandOutput, ExecutionError> {
     let guard_set_paths: Vec<PathBuf> = ignore::WalkBuilder::new(root)
         .hidden(false)
         .build()
@@ -138,6 +158,9 @@ pub fn execute_guarded_command_cancellable<R: BufRead, W: Write>(
         CommandCheck::Allowed => {}
     }
 
+    let mut command = sandbox.command(root, "sh").map_err(ExecutionError::Io)?;
+    command.args(["-c", cmd_str]);
+    let before_lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
     let snap_before = snapshot_guard_set(root, None).map_err(ExecutionError::Snapshot)?;
     let recovery_dir = crate::state::dir(root).join("recovery").join(session_id);
     fs::create_dir_all(&recovery_dir).map_err(ExecutionError::Io)?;
@@ -153,17 +176,17 @@ pub fn execute_guarded_command_cancellable<R: BufRead, W: Write>(
     fs::File::open(&recovery_dir)
         .and_then(|d| d.sync_all())
         .map_err(ExecutionError::Io)?;
+    drop(before_lock);
 
-    let argv = ["sh", "-c", cmd_str];
-    let timeout = Duration::from_secs(timeout_secs);
-    let res =
-        run_bounded_cancellable(&argv, root, timeout, DEFAULT_OUT_CAP, cancel).map_err(|e| {
-            ExecutionError::Recovery {
-                path: recovery_path.clone(),
-                reason: e.to_string(),
-            }
-        })?;
+    let timeout = Duration::from_secs(sandbox.timeout_seconds);
+    let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel).map_err(|e| {
+        ExecutionError::Recovery {
+            path: recovery_path.clone(),
+            reason: e.to_string(),
+        }
+    })?;
 
+    let after_lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
     let snap_after =
         snapshot_guard_set(root, Some(&snap_before)).map_err(|e| ExecutionError::Recovery {
             path: recovery_path.clone(),
@@ -187,6 +210,7 @@ pub fn execute_guarded_command_cancellable<R: BufRead, W: Write>(
         &recovery_path,
     )?;
     fs::remove_file(&recovery_path).map_err(ExecutionError::Io)?;
+    drop(after_lock);
     tool_log.record_command(
         cmd_str,
         if res.timed_out { None } else { res.exit_code },

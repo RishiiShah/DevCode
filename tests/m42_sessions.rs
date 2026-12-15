@@ -314,6 +314,9 @@ fn corrupt_archive_is_reported_and_preserved_on_resume_and_compact() {
         .iter()
         .any(|(path, _)| path == &archive));
 
+    assert!(resumed.fork(&id).is_err());
+    assert_eq!(conversation::list(dir.path()).len(), 1);
+
     // A valid resume before later corruption still cannot compact over the damaged archive.
     std::fs::remove_file(&archive).unwrap();
     resumed.resume(&id).unwrap();
@@ -322,4 +325,37 @@ fn corrupt_archive_is_reported_and_preserved_on_resume_and_compact() {
     assert_eq!(std::fs::read(&archive).unwrap(), b"{broken again");
     resumed.prompt("continue").unwrap();
     assert_eq!(std::fs::read(&archive).unwrap(), b"{broken again");
+}
+
+#[test]
+fn mismatched_saved_id_cannot_redirect_resume_or_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    conversation::save(root, "original", "hello", &[Message::user("hello")]).unwrap();
+    let records = devcode::state::dir(root).join("conversations");
+    std::fs::copy(records.join("original.json"), records.join("other.json")).unwrap();
+    let mut active = session(root);
+    assert!(active.resume("other").is_err());
+    assert!(active.fork("other").is_err());
+    assert_eq!(conversation::list(root).len(), 1);
+    assert_eq!(conversation::diagnostics(root).len(), 1);
+    assert!(active.resume("original").is_ok());
+}
+
+#[test]
+fn fork_preserves_archived_history_across_new_turn_and_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    conversation::save(root, "source", "short", &[Message::user("summary")]).unwrap();
+    let full = vec![Message::user("prior"), Message::assistant("answer", vec![])];
+    conversation::save_archive(root, "source", &full).unwrap();
+    let mut active = session(root);
+    let id = active.fork("source").unwrap();
+    assert_eq!(active.full_history(), full);
+    active.prompt("next").unwrap();
+    let mut reopened = session(root);
+    reopened.resume(&id).unwrap();
+    assert_eq!(reopened.full_history()[0].content, "prior");
+    assert!(reopened.full_history().iter().any(|m| m.content == "next"));
+    assert_eq!(conversation::load_archive(root, "source").unwrap(), full);
 }

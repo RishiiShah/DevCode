@@ -14,7 +14,43 @@ pub use snapshot::{
 };
 
 use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::path::Path;
 use std::path::PathBuf;
+
+/// Coordinates blob publication with garbage collection across DevCode processes.
+pub(crate) struct StateLock {
+    _file: File,
+}
+
+impl StateLock {
+    pub(crate) fn shared(root: &Path) -> Result<Self, ManifestError> {
+        let state_dir = crate::state::dir(root);
+        fs::create_dir_all(&state_dir).map_err(ManifestError::Storage)?;
+        let file = lock_file(&state_dir)?;
+        file.lock_shared().map_err(ManifestError::Storage)?;
+        Ok(Self { _file: file })
+    }
+
+    pub(crate) fn try_exclusive(state_dir: &Path) -> Result<Option<Self>, ManifestError> {
+        let file = lock_file(state_dir)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(ManifestError::Storage(error)),
+        }
+    }
+}
+
+fn lock_file(state_dir: &Path) -> Result<File, ManifestError> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(state_dir.join("gc.lock"))
+        .map_err(ManifestError::Storage)
+}
 
 #[derive(Debug)]
 pub enum ManifestError {

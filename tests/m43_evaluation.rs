@@ -117,11 +117,22 @@ fn tools(root: &Path) -> devcode::agent::ToolRegistry {
 #[test]
 fn scripted_evaluation_suite() {
     let manifest: FixtureManifest = serde_json::from_str(FIXTURE).unwrap();
-    assert_eq!(manifest.version, 1);
-    assert_eq!(manifest.cases, ["navigation", "two_file_fix", "rollback"]);
-    navigation_case();
-    two_file_fix_case();
-    rollback_case();
+    assert_eq!(manifest.version, 2);
+    let state = tempfile::tempdir().unwrap();
+    let _state_env = StateDirEnv::set(state.path());
+    let mut timings = std::collections::BTreeMap::new();
+    for name in &manifest.cases {
+        let start = std::time::Instant::now();
+        match name.as_str() {
+            "navigation" => navigation_case(),
+            "two_file_fix" => two_file_fix_case(),
+            "rollback" => rollback_case(),
+            "command_timeout" | "denied_read" | "step_limit" => failure_case(name),
+            _ => panic!("unknown evaluation case {name}"),
+        }
+        assert!(timings.insert(name, start.elapsed().as_micros()).is_none());
+    }
+    assert_eq!(timings.len(), 6);
     let revision = std::process::Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -130,14 +141,48 @@ fn scripted_evaluation_suite() {
     let revision = String::from_utf8_lossy(&revision.stdout).trim().to_owned();
     assert!(revision.len() == 12, "revision metadata unavailable");
     eprintln!(
-        "DC-022 scripted/mock cases={}/{} passed fixture=v{} revision={} host={}-{}; live-model quality, latency, and paid-provider metrics unavailable",
-        manifest.cases.len(),
-        manifest.cases.len(),
-        manifest.version,
-        revision,
-        std::env::consts::OS,
-        std::env::consts::ARCH
+        "{}",
+        json!({
+            "suite":"DC-022", "fixture":manifest.version, "revision":revision,
+            "os":std::env::consts::OS, "arch":std::env::consts::ARCH, "elapsed_us": timings
+        })
     );
+}
+
+fn failure_case(name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.sandbox.timeout_seconds = 1;
+    let mut limits = LoopLimits::default();
+    let action = match name {
+        "command_timeout" => command("sleep 3"),
+        "denied_read" => call("read_file", json!({"path":"../outside"})),
+        "step_limit" => {
+            limits.max_steps = 1;
+            command("true")
+        }
+        _ => unreachable!(),
+    };
+    let model = ScriptedModel::new(vec![response(vec![action]), response(vec![])]);
+    let result = run_agent_with_config(
+        Profile::Build,
+        &model,
+        &tools(dir.path()),
+        name,
+        &limits,
+        dir.path(),
+        &config,
+    )
+    .unwrap();
+    match name {
+        "command_timeout" => assert!(result
+            .messages
+            .iter()
+            .any(|m| m.content.contains("timed out: true"))),
+        "denied_read" => assert!(result.policy_rejected),
+        "step_limit" => assert_eq!(result.exit_reason, ExitReason::StepLimitExceeded),
+        _ => unreachable!(),
+    }
 }
 
 fn navigation_case() {
@@ -156,8 +201,6 @@ fn two_file_fix_case() {
     let verification =
         "rustc --test tests/evaluation_check.rs -o evaluation-check && ./evaluation-check";
     config.verification.test_command = Some(verification.into());
-    let state = tempfile::tempdir().unwrap();
-    let _state_env = StateDirEnv::set(state.path());
     let original_check = "#[path = \"../src/checkout.rs\"]\nmod checkout;\n#[path = \"../src/payment.rs\"]\nmod payment;\n\n#[test]\nfn calculates_total_with_ten_percent_tax() {\n    assert_eq!(checkout::calculate_total(100), 110);\n}\n\n#[test]\nfn tax_uses_ten_percent_rate() {\n    assert_eq!(payment::tax(100), 10);\n}\n";
     let check_with_regression = format!(
         "{original_check}\n#[test]\nfn small_subtotal_uses_correct_tax_rate() {{\n    assert_eq!(checkout::calculate_total(20), 22);\n}}\n"

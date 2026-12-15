@@ -23,6 +23,34 @@ fn session(root: &std::path::Path, replies: Vec<Result<Response, ModelError>>) -
 }
 
 #[test]
+fn resumed_model_receives_prior_turn_and_history_scope() {
+    struct Inspect;
+    impl devcode::agent::Model for Inspect {
+        fn complete(&self, request: &devcode::agent::Request) -> Result<Response, ModelError> {
+            assert_eq!(request.messages[0].content, "remember A17");
+            assert_eq!(request.messages[1].content, "saved reply");
+            assert_eq!(request.messages[2].content, "do you have our chat history?");
+            assert!(request.system_prompt.contains("resumed"));
+            assert!(request.system_prompt.contains("other chats"));
+            reply("A17")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    session(dir.path(), vec![reply("saved reply")])
+        .prompt("remember A17")
+        .unwrap();
+    let mut resumed = Session::new(
+        dir.path().to_path_buf(),
+        Config::default(),
+        Profile::Build,
+        Box::new(Inspect),
+        devcode::tools::registry(dir.path().to_path_buf(), false),
+    );
+    resumed.resume("").unwrap();
+    resumed.prompt("do you have our chat history?").unwrap();
+}
+
+#[test]
 fn a_new_session_resumes_the_saved_conversation() {
     let dir = tempfile::tempdir().unwrap();
     let mut first = session(dir.path(), vec![reply("hello")]);

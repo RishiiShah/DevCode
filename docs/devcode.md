@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.6-draft
+REVISION       : 0.4.7-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -154,6 +154,9 @@ Tool coverage:
 - **Expiration**: completed, inactive manifests older than 7 days are pruned at session initialization.
 - **Manual cleanup**: `devcode gc` purges eligible stale manifests and unreferenced blobs.
 - Never evict a required backup to meet the disk budget. Block new mutations if a checkpoint cannot be stored safely.
+- Writers hold a shared OS file lock on stable `<state>/gc.lock` from blob reuse/creation through durable manifest or recovery-reference publication; rollback/recovery readers hold it while consuming referenced state. Release the lock during shell/background-process execution after publishing its baseline.
+- Destructive GC obtains the exclusive lock nonblockingly before scanning references; busy or unsupported locking fails without pruning. Never remove the lockfile. References include managed-process `.before.json` baselines, including unresolved ones.
+- `devcode gc --dry-run` is advisory: perform the same metadata validation and retention calculation without creating a lockfile or deleting artifacts; concurrent activity may invalidate its preview.
 
 ---
 
@@ -626,6 +629,25 @@ Progress snapshots:
 - `/usage` displays available timing.
 - Acceptance: MVP §M4.2; receipts: RES-017.
 
+### 7.7 Headless Execution (DC-018)
+
+- `--output jsonl PROMPT` opts a direct prompt into versioned JSON Lines on stdout; ordinary CLI/TUI output remains unchanged. Reuse the existing session, runtime, cancellation, budgets, gates, and resume path.
+- Each record has `version: 1` and `type: "progress"` or `type: "final"`. Progress adds an `event` discriminator and the existing runtime event's fields; it exposes no partial tool arguments.
+- Emit exactly one final record for every parsed direct invocation, including setup/provider failures. Include status, exit reason, steps, usage availability, and a typed verification outcome; model prose cannot establish verification. On errors where partial counters are unavailable, use `null`, never invented zero consumption.
+- Status/exit mapping: `verified` or `readonly` → 0; `failed` → 1; CLI usage errors → 2; `unverified` → 3; `policy_rejected` → 4; `limit_exceeded` → 124; `cancelled` → 130. CLI parser errors remain stderr diagnostics without a runtime record.
+- Only a successful deterministic gate with non-artifact net changes yields `verified`; retain Class C test exemptions from §5.1 and expose their summary rather than claiming tests ran. Completion without meaningful mutations yields `readonly`; unfinished required tasks and Class A untested edits cannot yield success. Distinguish typed tool/policy denial from ordinary command failure.
+- JSONL mode never waits for approval or conversation-selection input. Require an explicit resume ID or `--continue`; absent explicit edit authorization, fail closed. `--yes` cannot authorize destructive shell operations or bypass profile/guard restrictions.
+- SIGINT and configured limits use the shared runtime; persist the same recoverable conversation state. JSON output is a local client transport, not telemetry; consumers must treat content/previews as workspace data.
+- Disable path: omit `--output jsonl`. Acceptance: MVP §M4.3.
+
+### 7.8 External Prompt Editor (DC-015)
+
+- Idle TUI Ctrl-G opens the draft with nonblank `VISUAL`, otherwise `EDITOR`; parse quoted executable/arguments and invoke directly without shell expansion.
+- Suspend raw mode, alternate screen, paste, and mouse capture for the editor; restore terminal state before continuing. Restoration failure exits the event loop rather than continuing in a broken terminal mode.
+- Use a create-new private temporary file (0600 on POSIX), strip sensitive environment variables with the existing guard, and remove the temporary draft on every return path.
+- Limit both input and returned UTF-8 draft to 1 MiB. Failure, invalid encoding, or oversized output preserves the original draft and reports an error; never truncate silently or send automatically.
+- Active runs/approvals do not launch the editor. Disable path: leave `VISUAL`/`EDITOR` unset or do not use Ctrl-G. Acceptance: MVP §M9.1.
+
 ## 8.0 Non-Goals
 
 1. **Not a general-purpose chatbot**: every interaction maps to engineering tasks and actionable diffs.
@@ -640,4 +662,4 @@ Progress snapshots:
 - **Codebase Understanding**: [docs/codebaseunderstanding.md](codebaseunderstanding.md) (ATSE-1002-CBU)
 - **Reference Catalog**: [references/README.md](../references/README.md) (ATSE-1003-REF)
 - **Future Scope**: [docs/futurescope.md](futurescope.md) (ATSE-1006-FUTURE)
-- **Empirical Research Series**: [docs/research/](research/) (DEVCODE-RES-001 through DEVCODE-RES-017; informative)
+- **Empirical Research Series**: [docs/research/](research/) (DEVCODE-RES-001 through DEVCODE-RES-018; informative)

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Extracts a pre-command snapshot without overwriting the working tree.
 pub fn recover_snapshot(root: &Path, session: &str, step: usize) -> Result<PathBuf, ManifestError> {
+    let _lock = crate::manifest::StateLock::shared(root)?;
     if session.is_empty() || session == "." || session == ".." || session.contains(['/', '\\']) {
         return Err(ManifestError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -107,6 +108,15 @@ pub struct RollbackReport {
 /// Preflights every touched path against recorded post-state before applying changes.
 /// Never reads HEAD or git index, never mutates git index.
 pub fn rollback(
+    root: &Path,
+    session_id: &str,
+    target_step: Option<usize>,
+) -> Result<RollbackReport, ManifestError> {
+    let _lock = crate::manifest::StateLock::shared(root)?;
+    rollback_locked(root, session_id, target_step)
+}
+
+fn rollback_locked(
     root: &Path,
     session_id: &str,
     target_step: Option<usize>,
@@ -363,6 +373,7 @@ pub fn rollback_latest(
     root: &Path,
     target_step: Option<usize>,
 ) -> Result<RollbackReport, ManifestError> {
+    let _lock = crate::manifest::StateLock::shared(root)?;
     let manifests_dir = crate::state::dir(root).join("manifests");
     if !manifests_dir.exists() {
         return Err(ManifestError::ManifestNotFound {
@@ -402,5 +413,5 @@ pub fn rollback_latest(
     sessions.sort_by_key(|a| std::cmp::Reverse(a.1));
     let latest_session = &sessions[0].0;
 
-    rollback(root, latest_session, target_step)
+    rollback_locked(root, latest_session, target_step)
 }

@@ -1,9 +1,10 @@
 use clap::Parser;
 use devcode::{
-    agent::{ExitReason, LoopResult, Role},
-    cli::Cli,
+    agent::{ExitReason, LoopResult, ProgressEvent, Role, VerificationOutcome},
+    cli::{Cli, OutputFormat},
     RunOutput,
 };
+use serde_json::{json, Value};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
@@ -315,6 +316,123 @@ fn print_result(result: &LoopResult, emitted_text: bool) {
         eprintln!("cancelled after {} steps", result.steps);
     }
 }
+fn jsonl_progress(event: ProgressEvent) {
+    let record = match event {
+        ProgressEvent::Thinking { step } => json!({"event":"thinking", "step":step}),
+        ProgressEvent::Reasoning { text } => json!({"event":"reasoning", "text":text}),
+        ProgressEvent::Assistant { text } => json!({"event":"assistant", "text":text}),
+        ProgressEvent::ToolCall { name, summary } => {
+            json!({"event":"tool_call", "name":name, "summary":summary})
+        }
+        ProgressEvent::ToolArguments {
+            name,
+            argument_bytes,
+        } => json!({"event":"tool_arguments", "name":name, "argument_bytes":argument_bytes}),
+        ProgressEvent::ToolResult {
+            name,
+            ok,
+            preview,
+            diff,
+        } => json!({"event":"tool_result", "name":name, "ok":ok, "preview":preview, "diff":diff}),
+        ProgressEvent::Usage { input, output } => {
+            json!({"event":"usage", "input_tokens":input, "output_tokens":output})
+        }
+        ProgressEvent::UsageDetail(usage) => json!({"event":"usage_detail", "usage":usage}),
+        ProgressEvent::ContextEstimate { tokens } => {
+            json!({"event":"context_estimate", "tokens":tokens})
+        }
+        ProgressEvent::Compacted {
+            before_tokens,
+            after_tokens,
+        } => {
+            json!({"event":"compacted", "before_tokens":before_tokens, "after_tokens":after_tokens})
+        }
+        ProgressEvent::Retry {
+            attempt,
+            max,
+            reason,
+        } => json!({"event":"retry", "attempt":attempt, "max":max, "reason":reason}),
+        ProgressEvent::ModelFallback { model } => json!({"event":"model_fallback", "model":model}),
+        ProgressEvent::Steered { text } => json!({"event":"steered", "text":text}),
+    };
+    emit_jsonl(record, "progress");
+}
+
+fn emit_jsonl(fields: Value, kind: &str) {
+    let mut record = json!({"version":1, "type":kind});
+    if let (Some(dst), Some(src)) = (record.as_object_mut(), fields.as_object()) {
+        dst.extend(src.iter().map(|(key, value)| (key.clone(), value.clone())));
+    }
+    println!("{record}");
+    let _ = io::stdout().flush();
+}
+
+fn jsonl_status(result: &LoopResult) -> (&'static str, i32) {
+    if result.exit_reason == ExitReason::Cancelled {
+        return ("cancelled", 130);
+    }
+    if matches!(
+        result.exit_reason,
+        ExitReason::BudgetExceeded | ExitReason::StepLimitExceeded | ExitReason::TimeLimitExceeded
+    ) {
+        return ("limit_exceeded", 124);
+    }
+    if result.policy_rejected {
+        return ("policy_rejected", 4);
+    }
+    if result.exit_reason != ExitReason::Completed {
+        return ("failed", 1);
+    }
+    match result.verification_outcome {
+        VerificationOutcome::Verified => ("verified", 0),
+        VerificationOutcome::NotApplicable => ("readonly", 0),
+        VerificationOutcome::Unverified => ("unverified", 3),
+    }
+}
+
+fn exit_reason_name(reason: ExitReason) -> &'static str {
+    match reason {
+        ExitReason::Completed => "completed",
+        ExitReason::StepLimitExceeded => "step_limit_exceeded",
+        ExitReason::TimeLimitExceeded => "time_limit_exceeded",
+        ExitReason::FormatErrorLimitExceeded => "format_error_limit_exceeded",
+        ExitReason::RateLimited => "rate_limited",
+        ExitReason::NoProgress => "no_progress",
+        ExitReason::BudgetExceeded => "budget_exceeded",
+        ExitReason::Cancelled => "cancelled",
+    }
+}
+
+fn emit_jsonl_final_error(error: &dyn std::fmt::Display) {
+    emit_jsonl(
+        json!({"status":"failed", "exit_reason":"error", "steps":Value::Null, "usage":Value::Null, "last_request_usage":Value::Null, "verification":{"outcome":"unverified","summary":Value::Null}, "error":error.to_string()}),
+        "final",
+    );
+}
+
+fn emit_jsonl_final(result: &LoopResult) -> i32 {
+    let (status, code) = jsonl_status(result);
+    let verification = match result.verification_outcome {
+        VerificationOutcome::Verified => "verified",
+        VerificationOutcome::Unverified => "unverified",
+        VerificationOutcome::NotApplicable => "not_applicable",
+    };
+    emit_jsonl(
+        json!({
+            "status":status,
+            "exit_reason":exit_reason_name(result.exit_reason),
+            "steps":result.steps,
+            "usage":result.usage,
+            "last_request_usage":result.last_request_usage,
+            "verification":{"outcome":verification,"summary":result.verification},
+            "summary":result.summary.as_ref().map(|s| s.format_line()),
+            "policy_rejected":result.policy_rejected
+        }),
+        "final",
+    );
+    code
+}
+
 fn main() {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -333,6 +451,7 @@ fn main() {
             error.exit();
         }
     };
+    let jsonl = cli.output == Some(OutputFormat::Jsonl);
     if cli.prompt.is_none() && cli.command.is_none() && !cli.plain && devcode::tui::available() {
         if let Err(e) = devcode::tui::run(cli) {
             eprintln!("{}", e);
@@ -341,19 +460,27 @@ fn main() {
         return;
     }
     let output = Arc::new(Mutex::new(PlainStream::default()));
-    let sink_output = output.clone();
-    let progress = devcode::agent::ProgressSink(Arc::new(move |event| {
-        sink_output
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .on_event(event);
-    }));
+    let progress = if jsonl {
+        devcode::agent::ProgressSink(Arc::new(jsonl_progress))
+    } else {
+        let sink_output = output.clone();
+        devcode::agent::ProgressSink(Arc::new(move |event| {
+            sink_output
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .on_event(event);
+        }))
+    };
     let cancel = devcode::agent::CancelToken::new();
     let interrupt = if cli.prompt.is_some() {
         match devcode::guard::interrupt::InterruptGuard::install(cancel.clone()) {
             Ok(guard) => Some(guard),
             Err(e) => {
-                eprintln!("cannot install cancellation handler: {e}");
+                if jsonl {
+                    emit_jsonl_final_error(&e);
+                } else {
+                    eprintln!("cannot install cancellation handler: {e}");
+                }
                 std::process::exit(1);
             }
         }
@@ -362,6 +489,23 @@ fn main() {
     };
     let result = devcode::run_with_runtime(cli, Some(progress), Some(cancel));
     drop(interrupt);
+    if jsonl {
+        let code = match result {
+            Ok(RunOutput::Prompt(result)) => emit_jsonl_final(&result),
+            Ok(_) => {
+                emit_jsonl_final_error(&"JSONL output requires a direct prompt");
+                1
+            }
+            Err(error) => {
+                emit_jsonl_final_error(&error);
+                1
+            }
+        };
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
+    }
     output.lock().unwrap_or_else(|e| e.into_inner()).finish();
     match result {
         Ok(RunOutput::Rollback(report)) => {
@@ -438,5 +582,46 @@ fn main() {
             eprintln!("{}", e);
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod jsonl_exit_code_tests {
+    use super::{jsonl_status, ExitReason, LoopResult, VerificationOutcome};
+
+    fn result(exit_reason: ExitReason) -> LoopResult {
+        LoopResult {
+            exit_reason,
+            steps: 0,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            usage: Default::default(),
+            last_request_usage: None,
+            compactions: 0,
+            messages: Vec::new(),
+            full_messages: None,
+            summary: None,
+            verification: None,
+            verification_outcome: VerificationOutcome::Unverified,
+            policy_rejected: false,
+            no_progress: None,
+            fallback_models: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cancellation_and_limits_keep_their_exit_codes() {
+        assert_eq!(
+            jsonl_status(&result(ExitReason::Cancelled)),
+            ("cancelled", 130)
+        );
+        assert_eq!(
+            jsonl_status(&result(ExitReason::BudgetExceeded)),
+            ("limit_exceeded", 124)
+        );
+        assert_eq!(
+            jsonl_status(&result(ExitReason::TimeLimitExceeded)),
+            ("limit_exceeded", 124)
+        );
     }
 }

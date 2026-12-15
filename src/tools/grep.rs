@@ -526,17 +526,19 @@ impl Tool for GrepTool {
     }
 
     fn execute(&self, arguments: &str) -> Result<String, String> {
-        let args: GrepArgs =
-            serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {}", e))?;
+        self.execute_classified(arguments)
+            .map_err(|error| error.to_string())
+    }
+
+    fn execute_classified(&self, arguments: &str) -> Result<String, ToolError> {
+        let args: GrepArgs = serde_json::from_str(arguments).map_err(ToolError::Json)?;
 
         let sub = args.path.as_deref().map(Path::new);
         match args.mode.as_deref().unwrap_or("text") {
-            "symbol" => grep_symbols(&self.root, &args.pattern, sub, args.max_results)
-                .map_err(|e| e.to_string()),
+            "symbol" => grep_symbols(&self.root, &args.pattern, sub, args.max_results),
             "deps" => {
                 let target = sub.unwrap_or_else(|| Path::new(&args.pattern));
                 discover_dependencies(&self.root, target, Some(&args.pattern))
-                    .map_err(|e| e.to_string())
             }
             _ => grep_search_paginated(
                 &self.root,
@@ -544,8 +546,7 @@ impl Tool for GrepTool {
                 sub,
                 args.offset.unwrap_or(0),
                 args.max_results,
-            )
-            .map_err(|e| e.to_string()),
+            ),
         }
     }
 }

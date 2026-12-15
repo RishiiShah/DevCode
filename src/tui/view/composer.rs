@@ -26,17 +26,17 @@ pub(super) fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
         String::new()
     };
     let left_color = if app.modal.is_some() {
-        theme::WARNING
+        theme::warning()
     } else if working {
         theme::accent()
     } else {
-        theme::FG_DIM
+        theme::fg_dim()
     };
     let left = vec![Span::styled(left_text, Style::new().fg(left_color))];
     let right = match flash(app) {
         Some(text) => vec![Span::styled(
             format!("✓ {text}"),
-            Style::new().fg(theme::SUCCESS),
+            Style::new().fg(theme::success()),
         )],
         None if app.modal.is_some() => Vec::new(),
         None => vec![Span::styled("esc or ctrl-c to interrupt", dim)],
@@ -59,8 +59,12 @@ pub(super) fn draw_suggestions(frame: &mut Frame, body: Rect, app: &App) {
     }
     const SHOWN: usize = 8;
     let selected = app.suggest.min(list.len() - 1);
-    let first = selected.saturating_sub(SHOWN - 1);
-    let rows = list.len().min(SHOWN) as u16;
+    let rows = list
+        .len()
+        .min(SHOWN)
+        .min(body.height.saturating_sub(1) as usize);
+    let first = selected.saturating_sub(rows - 1);
+    let rows = rows as u16;
     let height = (rows + 1).min(body.height);
     let area = Rect::new(body.x, body.bottom() - height, body.width, height);
     frame.render_widget(Clear, area);
@@ -85,7 +89,7 @@ pub(super) fn draw_suggestions(frame: &mut Frame, body: Rect, app: &App) {
         .map(|(i, (name, about))| {
             let chosen = i == selected;
             let name_style = if chosen {
-                Style::new().fg(theme::ACCENT).bold()
+                Style::new().fg(theme::accent()).bold()
             } else {
                 Style::new()
             };
@@ -101,20 +105,26 @@ pub(super) fn draw_suggestions(frame: &mut Frame, body: Rect, app: &App) {
 }
 
 /// Hairline-framed composer (Claude Code / Codex signature): top rule, `› ` input, bottom rule.
-pub(super) fn draw_input(frame: &mut Frame, area: Rect, app: &App) {
+pub(super) fn draw_input(frame: &mut Frame, area: Rect, app: &App, (draft, cursor): (&str, usize)) {
     if area.is_empty() {
         return;
     }
     let busy = app.is_working();
     let rule_color = if busy {
-        theme::BORDER_WARN
+        theme::border_warn()
     } else {
         theme::border_subtle()
     };
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::TOP | Borders::BOTTOM)
         .border_style(Style::new().fg(rule_color))
         .padding(Padding::horizontal(2));
+    if app.can_expand_paste() && app.modal.is_none() {
+        block = block.title_bottom(
+            Line::styled(" Paste again to expand ", Style::new().fg(theme::accent()))
+                .right_aligned(),
+        );
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.is_empty() {
@@ -123,19 +133,18 @@ pub(super) fn draw_input(frame: &mut Frame, area: Rect, app: &App) {
 
     let text_width = inner.width.saturating_sub(PROMPT_WIDTH).max(1) as usize;
     let inner_height = inner.height as usize;
-    let (display_lines, (cursor_line, cursor_col)) =
-        layout_input(&app.input, app.cursor, text_width);
+    let (display_lines, (cursor_line, cursor_col)) = layout_input(draft, cursor, text_width);
     let scroll_line = cursor_line.saturating_sub(inner_height.saturating_sub(1));
     let prompt_style = Style::new()
         .fg(if busy {
-            theme::WARNING
+            theme::warning()
         } else {
             theme::accent()
         })
         .bold();
     let dim = theme::dim_style();
 
-    let visible: Vec<Line> = if app.input.is_empty() {
+    let visible: Vec<Line> = if draft.is_empty() {
         let hint = if busy {
             "Type to steer the run · Esc takes back the last message"
         } else {
@@ -168,8 +177,8 @@ pub(super) fn draw_input(frame: &mut Frame, area: Rect, app: &App) {
 fn context_meter(left: u64) -> Vec<Span<'static>> {
     let style = match left {
         25.. => theme::dim_style(),
-        10..25 => Style::new().fg(theme::WARNING),
-        _ => Style::new().fg(theme::ERROR),
+        10..25 => Style::new().fg(theme::warning()),
+        _ => Style::new().fg(theme::error()),
     };
     vec![Span::styled(format!("{left}% context left"), style)]
 }
@@ -259,4 +268,34 @@ pub(super) fn draw_info(frame: &mut Frame, area: Rect, app: &App) {
     }
     let row = split_row(left, joined(&right), inner.width);
     frame.render_widget(Paragraph::new(row), inner);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Profile;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn selected_suggestion_stays_visible_in_short_terminal() {
+        let mut app = App::new(Profile::Ask, "test".into(), None);
+        app.input = "/".into();
+        app.suggest = 10;
+        let selected = app.suggestions()[app.suggest].0;
+        let mut terminal = Terminal::new(TestBackend::new(80, 3)).unwrap();
+        terminal
+            .draw(|frame| draw_suggestions(frame, frame.area(), &app))
+            .unwrap();
+        let screen = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(
+            screen.contains(selected),
+            "selected command {selected:?} missing from {screen:?}"
+        );
+    }
 }

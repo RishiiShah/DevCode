@@ -127,20 +127,15 @@ fn capture_failure_refuses_write() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();
     fs::write(root.join("a"), "old").unwrap();
-    fs::create_dir_all(devcode::state::dir(root).join("blobs")).unwrap();
-    fs::set_permissions(
-        devcode::state::dir(root).join("blobs"),
-        fs::Permissions::from_mode(0o444),
-    )
-    .unwrap();
+    // A regular file blocks blob creation even when the test runs as container root.
+    let state = devcode::state::dir(root);
+    fs::create_dir_all(&state).unwrap();
+    let blocked = state.join("blobs");
+    fs::write(&blocked, b"blocked").unwrap();
     let tools = registry(root, true);
     assert!(call(&tools, "write_file", json!({"path":"a","content":"new"})).is_err());
     assert_eq!(fs::read_to_string(root.join("a")).unwrap(), "old");
-    fs::set_permissions(
-        devcode::state::dir(root).join("blobs"),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    fs::remove_file(blocked).unwrap();
 }
 #[test]
 fn command_reconcile_rollback() {

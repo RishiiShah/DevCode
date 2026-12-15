@@ -1,4 +1,4 @@
 {
-  "version": 1,
-  "cases": ["navigation", "two_file_fix", "rollback"]
+  "version": 2,
+  "cases": ["navigation", "two_file_fix", "rollback", "command_timeout", "denied_read", "step_limit"]
 }

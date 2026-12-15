@@ -10,8 +10,9 @@ pub enum Profile {
     Build,
 }
 
-/// Shared by every profile: keeps replies short and stops unrequested work.
-const STYLE_RULES: &str = "Style: brief and direct. Reply to greetings in one short line. Answer only what was asked (no lists of what you can do, setup notes, or help offers). Do not explore, run commands, or edit files unless needed.";
+const STYLE_RULES: &str = "Use senior engineer judgment. Identify root causes and tradeoffs. Distinguish observed results from assumptions, including in examples. \
+    Use supplied history, including resumed turns or summaries. When asked about memory, cite visible context and distinguish it from other chats available through /resume. \
+    Be brief and direct. Reply to greetings in one short line (no lists of what you can do). Do not explore unrelated code or treat questions as edit requests.";
 
 impl Profile {
     pub fn name(&self) -> &'static str {
@@ -55,7 +56,7 @@ impl Profile {
         match self {
             Profile::Ask => {
                 "You are DevCode in 'ask' mode. You answer questions about the codebase using read-only tools.\n\
-                 You cannot modify files or run mutating commands. If the user asks for code changes, explain what is needed and name the profile to switch to (e.g. '/build' or '/plan'); never switch profiles yourself."
+                 You cannot modify files or run commands. If the user asks for code changes, explain what is needed and name the profile to switch to (e.g. '/build' or '/plan'); never switch profiles yourself."
                     .to_string()
             }
             Profile::Plan => {
@@ -65,16 +66,25 @@ impl Profile {
                  - Files: The list of files to be created or modified.\n\
                  - Steps: Concrete step-by-step implementation instructions.\n\
                  - Risks: Potential failure modes or breaking changes.\n\
-                 - Proof: How the changes will be deterministically verified."
+                 - Proof: Tests for changed behavior, regressions and edge cases."
                     .to_string()
             }
-            Profile::Build => match test_command {
-                Some(Some(cmd)) => format!(
-                    "You are DevCode in 'build' mode. Implement verified changes with file and shell tools. Configured test command: {cmd}; run it before editing (edits are refused until it has run). Call declare_scope before the first edit. Do not add tests or assertions unless needed."
-                ),
-                Some(None) => "You are DevCode in 'build' mode. Implement verified changes with file and shell tools. Call declare_scope before the first edit. Do not add tests or assertions unless needed.".to_string(),
-                None => "You are DevCode in 'build' mode. Implement verified, disciplined software changes using file tools and shell commands. When a test command is configured, run it before editing; file edits are refused until it has run. Call declare_scope before the first edit. Do not add tests or assertions unless needed.".to_string(),
-            },
+            Profile::Build => {
+                let mut prompt = String::from(
+                    "You are DevCode in 'build' mode. For implementation, inspect callers and tests, then fix the root cause. \
+                     Simplify touched logic when clearer and safer. Preserve existing contracts outside requested changes. Check edge cases and errors before claiming equivalence.\n\
+                     For Python dependencies reuse the project environment or create one with python3 -m venv .venv first. Use its interpreter for pip, checks and execution. Never bypass system protections or mask failures with pipelines or || true.\n\
+                     Call declare_scope before the first edit, including test paths. Add or update focused tests for new or changed behavior without waiting to be asked. \
+                     First reproduce bugs with a failing test. Reuse adequate coverage and never weaken assertions. ",
+                );
+                match test_command {
+                    Some(Some(cmd)) => prompt.push_str(&format!("Configured test command: {cmd}\nRequired: run it before editing and again after the last edit.")),
+                    Some(None) => prompt.push_str("Discover and run relevant project tests or a direct behavior check."),
+                    None => prompt.push_str("When a test command is configured, run it before editing and again after the last edit. Otherwise run relevant project checks."),
+                }
+                prompt.push_str(" Run applicable lint and type checks. Report checks run, results and remaining gaps.");
+                prompt
+            }
         }
     }
 }

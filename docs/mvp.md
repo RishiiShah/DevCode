@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1005-MVP
-REVISION       : 0.2.3
+REVISION       : 0.2.10
 STATUS         : Working plan (implementers: agents; verifier: maintainer).
                  Tasks M0-M13 landed; status lives in TODO.md, not here.
 OWNS           : Per-task deliverables and acceptance (M1-M13), implementer
@@ -123,6 +123,13 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Acceptance: symlink-out, `../`, and `.DevCode/x` denied; new file in an existing subdir allowed; `sh -c 'sleep 1000 & sleep 1000 & wait'` with a 1 s timeout leaves no process (report time to all-dead; NFR-8 target 100 ms is reported, not asserted); 1 MB output returns at most the cap.
 - Non-goals: Windows Job Object, network isolation, command policy.
 
+#### M2.1 Optional workspace write restrictions (DC-019)
+
+- PRD FR-4, ARCH §6.1 and §6.4. Apply session-start sandbox configuration to foreground and managed shell commands. Foreground commands honor the configured timeout.
+- `sandbox.workspace_write` defaults to false. When enabled, use macOS Seatbelt or Linux bubblewrap to restrict filesystem writes to the canonical project, including nested shells and symlink targets. Allow device I/O. No host read isolation claim.
+- `sandbox.linux_unshare_network` defaults to false. Enabling it requests Linux network isolation with workspace restrictions. Never retry an unavailable or rejected sandbox without restrictions.
+- Evidence in `guard::process::isolation_tests` and `tests/m51_headless.rs`.
+
 ### M3. Step-manifest engine
 
 - Spec: PRD FR-3.1–3.5, NFR-6/7/9, Gates 1, 4, 8; ARCH §4, §6.4.5; RES-008.
@@ -132,6 +139,14 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Guard-set snapshot: `ignore` enumerates non-ignored files (without Git use the derived-directory list `target`, `node_modules`, `dist`, `build`, `__pycache__`, `.cache`), excluding `.devcode/`; 10 MB per-file cap; fingerprint (type, size, mtime ns, mode); store only changed paths; budget 5,000 files and 50 MB blobs (NFR-7), over budget returns `BudgetExceeded`. `reconcile(before)` returns `{created, modified, deleted}`.
 - Acceptance: Gates 1, 4, and 8 (manifest side) per PRD §5.0, including fresh-process persistence, no-commit repo, non-Git directory, injected capture and restore failures. Report snapshot time on a 1,200-file fixture (first and incremental; NFR-9 reported, not asserted).
 - Non-goals: audit log (M7), `gc`, Windows.
+
+#### M3.1 Concurrent Checkpoint Lifecycle (DC-020)
+
+- **ID:** DC-020 (GC portion). **Priority:** P4. **Dependencies:** DC-016; M3.
+- **Where:** `src/manifest/{mod,gc,record,rollback}.rs`, `src/approval/runner.rs`, `src/tools/managed.rs`.
+- **Change:** ARCH §4.2; shared writer/reader locks and nonblocking exclusive GC, without additional dependencies.
+- **Acceptance:** pause an actual writer after reusing an aged blob and before reference publication; concurrent GC refuses deletion, later GC retains its published backup; managed baselines retain blobs; process termination releases locks; dry-run creates no lockfile; existing retention, corrupt-state and rollback checks stay green.
+- **Evidence:** `tests/m50_gc_concurrency.rs`, `tests/m{3,30,47,48}_*.rs`; receipts/limitations in RES-018. DC-020 restart evidence in `manifest::gc::restart_after_manifest_prune`.
 
 ### M4. Agent loop and provider trait
 
@@ -188,12 +203,21 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - **Acceptance:** Direct CLI and plain REPL flush text before response completion; final text prints once; `DEVCODE_STREAM=0` remains non-streaming; SIGINT cancels a stalled stream with exit 130; tool preparation never exposes argument values or executes partial calls; missing completion markers fail safely; a 5,000-chunk burst preserves output with bounded progress snapshots; stream timing is optional and measurable.
 - **Evidence:** `tests/m41_plain_stream.rs`, `tests/m24_{stream_loop,openai_stream,anthropic_stream}.rs`, `tests/m25_code_assist.rs`; receipts/limits in RES-017; status in TODO §2.5.
 
+#### M4.3 Headless Automation (DC-018)
+
+- **ID:** DC-018. **Priority:** P3. **Dependencies:** DC-005, DC-014.
+- **Where:** `src/{cli,main,lib}.rs`, typed loop result/tool dispatch in `src/agent/` and `src/tools/`.
+- **Change:** ARCH §7.7; reuse the unified runtime, explicit approval policy, and gate evidence.
+- **Acceptance:** mocked direct prompts produce JSON-only stdout and exactly one final record; actual verification, unverified edits, policy rejection, ordinary failures, limits and cancellation have distinct tested outcomes; setup failures remain structured; missing resume ID cannot prompt; destructive commands stay denied under `--yes`; unknown usage remains unknown.
+- **Evidence:** `tests/m51_headless.rs`; receipts/limitations in RES-018; status in TODO §2.5.
+
 ### M5. Profiles
 
 - Spec: PRD FR-1.2, FR-1.3; ARCH §3, §3.1; RES-004.
 - `Profile::{Ask, Plan, Build}` each with a tool allowlist. Tools outside it are absent from the schema and rejected at execution if called anyway.
 - `ask` and `plan`: read-only tools only (`read_file`, `glob`, `grep`). `plan` prompt requires Goal, Files, Steps, Risks, Proof. `ask` has no artifact and names the profile to switch to; it never switches itself.
 - `build`: all tools; gate and approvals apply. REPL `/ask`, `/plan`, `/build`; default `build`.
+- Build prompts require scoped simplification, proactive regression coverage, checks against intended behavior and disclosure of verification gaps. Capability guidance follows request tools and sandbox policy. CLI availability and external connectivity require evidence. Resolve `/tools` and standalone tool inventory questions locally from filtered schemas and a partial executable lookup. Leave mixed requests to the model.
 - Acceptance: no mutating tool in the `ask`/`plan` request; forced `write_file` in `ask` returns an error observation and changes nothing; slash commands switch.
 - Non-goals: `debug`, `security`.
 
@@ -222,9 +246,16 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Before every edit-tool write: unified diff (`similar`), prompt once / always (this session) / reject. `--yes` auto-approves edits only; no TTY and no `--yes` rejects edits.
 - Destructive patterns (list in ARCH §6.4.5) always ask, even with `--yes`; denied with no TTY.
 - Lexical guard before every `run_command`: strip heredoc bodies (several per line), deny `>`, `>>`, `&>`, `>|` and `tee`/`cp`/`mv` whose target resolves into `.devcode/` or a guard-set file, telling the agent to use file tools. Known gaps (for example `python -c "open(...).write"`) are backstopped by post-command reconcile (M3).
+- Guarded children set `PIP_REQUIRE_VIRTUALENV=1`. Reject direct pip installs using `--break-system-packages`, `--user`, `--isolated` or a following pipeline or OR fallback. See ARCH §6.1 for lexical limitations.
 - Every mutation-capable `run_command`: snapshot (M3), run (M2), reconcile (M3), invalidate gates if tracked or guard-set source changed.
 - Acceptance: table test of >= 25 command strings (allowed, denied, ask) including heredocs containing `>`, multiple heredocs, quoted `>`, redirects into `.devcode/`; a `python -c` edit to a tracked file is not blocked lexically but is detected by reconcile, invalidates the gate, and is rolled back by `devcode rollback`; approval flow with piped stdin (once, always, reject).
 - Non-goals: policy files, per-command allowlists beyond the lists above.
+
+#### M8.1 Scoped process approvals (DC-017)
+
+- Only interactive managed process starts can use persistent command rules. At session start, load exact command strings from the canonical workspace entry of `approved_processes` in external user settings.
+- Require an allowed lexical verdict and simple arguments. Reject automatic approval for changed arguments, shell syntax, other roots, in-project settings, and noninteractive sessions. Preserve M8 destructive approval requirements.
+- Evidence in `settings::process_rules_are_external_and_workspace_specific` and `tools::managed::scoped_process_approval_requires_exact_safe_command_and_tty`.
 
 ### M9. Discipline v0 and token frugality v0
 
@@ -235,6 +266,23 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Compaction: above 75% of the configured context window, replace old tool outputs with a deterministic harness-built summary (goals, files modified, last test result; head and tail of long outputs). No extra model call. Pin active manifest, current diff, config (ARCH §7.1).
 - Acceptance: out-of-scope prompts, in-scope does not; dependency add prompts and logs justification; compaction triggers at the threshold, keeps pinned items, preserves the last test result verbatim; end-of-task numbers match the scripted run.
 - Non-goals: LLM-written summaries, peer tokens-per-task benchmark, "better than std" judgment (human decides at the prompt).
+
+#### M9.1 External Prompt Editor (DC-015)
+
+- **ID:** DC-015 (editor portion). **Priority:** P3. **Dependencies:** DC-014.
+- **Where:** `src/tui/{app,mod,editor}.rs`.
+- **Change:** ARCH §7.8; idle Ctrl-G opens a bounded private draft, preserving it on failure.
+- **Acceptance:** quoted executable paths and flags work without shell expansion; mock editor sees private permissions and stripped environment; failed/invalid/oversized output preserves draft; temporary files are removed; Ctrl-G is inactive during execution/approval.
+- **Evidence:** `tui::editor::tests`, `tui::app::tests::ctrl_g_opens_editor_only_while_idle`; receipts/limitations in RES-018. Real-editor terminal dogfood and remaining TUI depth stay open.
+
+#### M9.2 Terminal controls (DC-015)
+
+- Collapse multiline and long (≥256 characters) bracketed pastes in the composer. Show a line count and repeat-paste hint. Repeating the same paste at its end expands it once. Backspace removes a folded block. Preserve the normalized draft for submission, steering and editing. Keep local commands and modal inputs outside this behavior.
+- Measure composer height at its rendered width and reserve space for the insertion cursor. Flag potentially masked exit status in collapsed shell summaries.
+- Use `syntect` for fenced source and file-aware diffs. Preserve indentation, wrap styles and diff row backgrounds. Unknown languages remain readable.
+- `/theme` applies a palette to this session. Double and triple clicks copy a word and a displayed line. `--no-alt-screen` selects inline mode.
+- Only idle Build accepts `!COMMAND`. Execute with M2.1 and M8 protections, never send command or result to the model. Do not turn a busy shell request into steering input.
+- Evidence in RES-018, `src/tui/view/mod.rs`, `src/tui/app.rs` and `src/lib.rs`.
 
 ### M10–M11. Live-run fixes and test reporting
 
@@ -258,10 +306,10 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
   - (3) fail naming both: "run `devcode auth login <name>` or set <ENV>".
   - An endpoint with empty `api_key_env` and no `connector` needs no key.
 - The key never appears in output, logs, traces, summaries, error text, manifests, or the audit log.
-- Agent exposure: the lexical guard denies the credentials path pattern (`devcode/credentials`, `DEVCODE_CONFIG_DIR`). This is an advisory rail, not isolation; real isolation is the post-MVP sandbox.
+- Agent exposure: the lexical guard denies the credentials path pattern (`devcode/credentials`, `DEVCODE_CONFIG_DIR`). This is an advisory rail, not isolation; M2.1 also leaves host files readable.
 - TTY no-echo needs termios: `unsafe` lives in `src/guard/tty.rs` with a soundness comment; no new crate.
 - Acceptance (tests set `DEVCODE_CONFIG_DIR` to a temp dir, never the real home): stdin login stores the key at 0600/0700; `list` shows no key characters; second `logout` succeeds; group-readable file refused; env beats stored, unset env uses stored, neither fails with the two-way message; the key appears nowhere across login, list, a scripted run, and a 401 whose body echoes the key; `cat` of the credentials path denied by the guard; key as an argument rejected.
-- Superseded in part (still partial vs peers; TODO.md P10): OAuth is now Gemini only, keyring is opt-in (`DEVCODE_CREDENTIALS_STORE=auto`), named slots `nim:alias` plus `auth switch` exist. Still non-goals: Windows ACLs, encryption at rest.
+- Superseded in part (still partial vs peers; TODO.md P10): OAuth is now Gemini only, keyring defaults to `auto` outside CI and isolated `DEVCODE_CONFIG_DIR` profiles (explicit store selection wins), named slots `nim:alias` plus `auth switch` exist. Still non-goals: Windows ACLs, encryption at rest.
 
 ### M13. Safer login input and `/connect`
 

@@ -94,10 +94,14 @@ impl Tool for GlobTool {
     }
 
     fn execute(&self, arguments: &str) -> Result<String, String> {
-        let args: GlobArgs =
-            serde_json::from_str(arguments).map_err(|e| format!("invalid arguments: {}", e))?;
+        self.execute_classified(arguments)
+            .map_err(|error| error.to_string())
+    }
 
-        let mut paths = glob_paths(&self.root, &args.pattern).map_err(|e| e.to_string())?;
+    fn execute_classified(&self, arguments: &str) -> Result<String, ToolError> {
+        let args: GlobArgs = serde_json::from_str(arguments).map_err(ToolError::Json)?;
+
+        let mut paths = glob_paths(&self.root, &args.pattern)?;
         if paths.is_empty() {
             return Ok("No files matched pattern.".to_string());
         }

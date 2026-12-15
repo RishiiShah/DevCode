@@ -12,6 +12,7 @@ use std::sync::Arc;
 /// Work for the worker. No `Debug`: `Connect` carries a secret.
 pub enum Cmd {
     Prompt(String),
+    Shell(String),
     SetProfile(Profile),
     Connect {
         name: Option<String>,
@@ -61,6 +62,7 @@ pub enum Ev {
     /// The worker is blocked until the UI answers.
     NeedInput,
     Done(Box<LoopResult>),
+    Shell(Result<String, String>),
     Failed(String),
     Info(Vec<String>),
     /// Provider label and context window after a connect, reload or switch.
@@ -261,8 +263,27 @@ fn prefetch_if_ready(session: &Session, events: &Sender<Ev>) {
     }
 }
 
+fn show_conversation(session: &Session, messages: Vec<crate::agent::Message>, events: &Sender<Ev>) {
+    let _ = events.send(Ev::Resumed(
+        messages,
+        session.resume_tool_results().to_vec(),
+    ));
+    let tasks = session.tasks();
+    let incomplete = tasks.unfinished_required();
+    if !incomplete.is_empty() {
+        let mut lines = vec![format!("{} incomplete required task(s):", incomplete.len())];
+        for t in incomplete {
+            lines.push(format!("  {} {}: {}", t.status.marker(), t.id, t.title));
+        }
+        let _ = events.send(Ev::Info(lines));
+    }
+}
+
 fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
     match cmd {
+        Cmd::Shell(command) => {
+            let _ = events.send(Ev::Shell(session.shell(&command)));
+        }
         Cmd::Prompt(text) => {
             let ev = match session.prompt(&text) {
                 Ok(result) => Ev::Done(Box::new(result)),
@@ -346,20 +367,7 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
         }
         Cmd::Resume(id) => match session.resume(&id) {
             Ok(messages) => {
-                let _ = events.send(Ev::Resumed(
-                    messages,
-                    session.resume_tool_results().to_vec(),
-                ));
-                let tasks = session.tasks();
-                let incomplete = tasks.unfinished_required();
-                if !incomplete.is_empty() {
-                    let mut lines =
-                        vec![format!("{} incomplete required task(s):", incomplete.len())];
-                    for t in incomplete {
-                        lines.push(format!("  {} {}: {}", t.status.marker(), t.id, t.title));
-                    }
-                    let _ = events.send(Ev::Info(lines));
-                }
+                show_conversation(session, messages, events);
             }
             Err(e) => {
                 let _ = events.send(Ev::Failed(e.to_string()));
@@ -390,8 +398,11 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
                 let _ = events.send(Ev::Failed(error.to_string()));
             }
         },
-        Cmd::Fork(id) => match session.fork(&id) {
+        Cmd::Fork(source) => match session.fork(&source) {
             Ok(id) => {
+                if !source.is_empty() {
+                    show_conversation(session, session.history.clone(), events);
+                }
                 let _ = events.send(Ev::Forked(id));
             }
             Err(error) => {
@@ -656,4 +667,36 @@ mod prompt_history_tests {
             vec!["actual prompt"]
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fork_by_id_replays_selected_session_before_confirmation() {
+    use clap::Parser;
+    let dir = tempfile::tempdir().unwrap();
+    crate::conversation::save(
+        dir.path(),
+        "selected",
+        "selected",
+        &[crate::agent::Message::user("selected prompt")],
+    )
+    .unwrap();
+    let mut session = Session::new(
+        dir.path().to_owned(),
+        crate::Config::default(),
+        Profile::Ask,
+        Box::new(crate::agent::ScriptedModel::new(vec![])),
+        crate::tools::registry(dir.path().to_owned(), false),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    handle(
+        &mut session,
+        &Cli::parse_from(["devcode"]),
+        Cmd::Fork("selected".into()),
+        &tx,
+    );
+    assert!(
+        matches!(rx.try_recv(),Ok(Ev::Resumed(messages,_)) if messages[0].content=="selected prompt")
+    );
+    assert!(matches!(rx.try_recv(),Ok(Ev::Forked(id)) if id!="selected"));
 }

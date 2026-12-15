@@ -16,6 +16,8 @@ use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum ToolError {
+    PolicyDenied(String),
+    Execution(String),
     Guard(crate::guard::GuardError),
     Io(std::io::Error),
     Regex(regex::Error),
@@ -29,6 +31,7 @@ pub enum ToolError {
 impl fmt::Display for ToolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ToolError::PolicyDenied(msg) | ToolError::Execution(msg) => write!(f, "{}", msg),
             ToolError::Guard(e) => write!(f, "{}", e),
             ToolError::Io(e) => write!(f, "I/O error: {}", e),
             ToolError::Regex(e) => write!(f, "invalid regex pattern: {}", e),
@@ -38,6 +41,19 @@ impl fmt::Display for ToolError {
             ToolError::InvalidRange(msg) => write!(f, "invalid line range: {}", msg),
             ToolError::BinaryFile(p) => write!(f, "binary file detected: '{}'", p.display()),
         }
+    }
+}
+
+impl ToolError {
+    pub fn is_policy_denied(&self) -> bool {
+        matches!(
+            self,
+            Self::PolicyDenied(_)
+                | Self::Guard(
+                    crate::guard::GuardError::OutsideRoot { .. }
+                        | crate::guard::GuardError::DevcodeAccessDenied { .. }
+                )
+        )
     }
 }
 

@@ -111,6 +111,27 @@ fn request_headers_and_defaults() {
 }
 
 #[test]
+fn complete_requests_streaming_and_assembles_the_response() {
+    let reply =
+        r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":2}}"#;
+    let (url, requests) = scripted_server(vec![(200, reply.into())]);
+    let response = Anthropic::new(config(url))
+        .unwrap()
+        .complete(&tool_request())
+        .unwrap();
+    assert_eq!(response.text.as_deref(), Some("ok"));
+    assert_eq!(response.usage.input_tokens, 1);
+    let captured = requests.lock().unwrap();
+    let body = String::from_utf8_lossy(&captured[0]);
+    let body = body.split("\r\n\r\n").nth(1).unwrap();
+    assert!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["stream"]
+            .as_bool()
+            .unwrap()
+    );
+}
+
+#[test]
 fn parses_tool_use() {
     let reply = r#"{"content":[{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"src/lib.rs"}}],"usage":{"input_tokens":3,"output_tokens":4}}"#;
     let (url, _) = scripted_server(vec![(200, reply.into())]);

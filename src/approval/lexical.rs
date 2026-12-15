@@ -214,7 +214,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
     }
     let subcommands = split_subcommands(&stripped);
 
-    for subcmd in subcommands {
+    for (subcmd, piped) in subcommands {
         let trimmed = subcmd.trim();
         if trimmed.is_empty() {
             continue;
@@ -235,6 +235,31 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(cmd_token);
+
+        // Pip enforces virtualenv use in the child. Keep its failure visible to the agent.
+        let pip = |name: &str| {
+            name.strip_prefix("pip")
+                .is_some_and(|v| v.bytes().all(|c| c.is_ascii_digit() || c == b'.'))
+        };
+        let pip_command = pip(bin_name)
+            || (bin_name.starts_with("python")
+                && parsed
+                    .words
+                    .windows(2)
+                    .any(|pair| pair[0] == "-m" && pip(&pair[1])));
+        if pip_command && parsed.words.iter().any(|w| w == "install") {
+            if parsed.words.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "--break-system-packages" | "--user" | "--isolated"
+                )
+            }) {
+                return CommandCheck::Denied("Use the project virtual environment (.venv/bin/python -m pip install). Do not override system protections.".into());
+            }
+            if piped {
+                return CommandCheck::Denied("Run the virtual environment's pip install directly, without a pipe or || fallback that masks failures.".into());
+            }
+        }
 
         // Check utilities targeting protected paths: tee, cp, mv
         match bin_name {
@@ -468,7 +493,12 @@ fn parse_subcommand(
     Ok(ParsedSubcommand { words })
 }
 
-fn split_subcommands(script: &str) -> Vec<String> {
+pub(crate) fn may_mask_exit(script: &str) -> bool {
+    script.contains('|') && split_subcommands(script).iter().any(|(_, piped)| *piped)
+}
+
+// Mark commands followed by a pipeline or OR fallback, excluding quoted pipes.
+fn split_subcommands(script: &str) -> Vec<(String, bool)> {
     let mut subcmds = Vec::new();
     let mut current = String::new();
     let bytes = script.as_bytes();
@@ -499,27 +529,24 @@ fn split_subcommands(script: &str) -> Vec<String> {
 
         if b == b';' || b == b'\n' {
             if !current.trim().is_empty() {
-                subcmds.push(current.clone());
+                subcmds.push((std::mem::take(&mut current), false));
             }
-            current.clear();
             idx += 1;
             continue;
         }
 
         if b == b'&' && idx + 1 < bytes.len() && bytes[idx + 1] == b'&' {
             if !current.trim().is_empty() {
-                subcmds.push(current.clone());
+                subcmds.push((std::mem::take(&mut current), false));
             }
-            current.clear();
             idx += 2;
             continue;
         }
 
         if b == b'|' && idx + 1 < bytes.len() && bytes[idx + 1] == b'|' {
             if !current.trim().is_empty() {
-                subcmds.push(current.clone());
+                subcmds.push((std::mem::take(&mut current), true));
             }
-            current.clear();
             idx += 2;
             continue;
         }
@@ -532,9 +559,8 @@ fn split_subcommands(script: &str) -> Vec<String> {
                 continue;
             }
             if !current.trim().is_empty() {
-                subcmds.push(current.clone());
+                subcmds.push((std::mem::take(&mut current), true));
             }
-            current.clear();
             idx += 1;
             continue;
         }
@@ -545,8 +571,7 @@ fn split_subcommands(script: &str) -> Vec<String> {
             && !current.ends_with('>')
             && !current.trim().is_empty()
         {
-            subcmds.push(current.clone());
-            current.clear();
+            subcmds.push((std::mem::take(&mut current), false));
             idx += 1;
             continue;
         }
@@ -556,7 +581,7 @@ fn split_subcommands(script: &str) -> Vec<String> {
     }
 
     if !current.trim().is_empty() {
-        subcmds.push(current);
+        subcmds.push((current, false));
     }
 
     subcmds

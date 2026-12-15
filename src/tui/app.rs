@@ -1,4 +1,5 @@
 //! TUI state and input handling. Pure: no terminal and no threads, so it is unit-tested.
+use super::theme;
 use super::worker::{Cmd, Ev};
 use crate::agent::{ExitReason, LoopResult, ProgressEvent};
 use crate::Profile;
@@ -67,7 +68,21 @@ pub enum Modal {
         selected: usize,
         loading: bool,
     },
-    Help,
+    Help {
+        scroll: u16,
+    },
+}
+
+impl Modal {
+    pub(super) fn scroll_mut(&mut self) -> Option<&mut u16> {
+        match self {
+            Self::Help { scroll }
+            | Self::Diff { scroll, .. }
+            | Self::Approve { scroll, .. }
+            | Self::Confirm { scroll, .. } => Some(scroll),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +91,7 @@ pub enum PickKind {
     Provider,
     Connection,
     Effort,
+    Theme,
     Command,
     /// Saved conversations (`/resume`).
     Conversation,
@@ -99,6 +115,8 @@ impl Modal {
 
 /// What the event loop must do after the app handled an input.
 pub enum Action {
+    /// Launch `$VISUAL` / `$EDITOR` to edit the current prompt draft.
+    EditDraft,
     Send(Cmd),
     /// Answer line for the blocked approval prompt.
     Answer(String),
@@ -123,13 +141,24 @@ pub enum Status {
     Working { step: usize },
 }
 
+// The draft always contains the original text. Only the composer folds it.
+struct Paste {
+    bytes: std::ops::Range<usize>,
+    chars: std::ops::Range<usize>,
+    lines: usize,
+}
+
 pub struct App {
+    pub theme: String,
     pub items: Vec<Item>,
     pub input: String,
+    pastes: Vec<Paste>,
     /// Cursor position in chars.
     pub cursor: usize,
     /// Lines scrolled up from the bottom; 0 follows new output.
     pub scroll: usize,
+    /// Last rendered scroll range, in wrapped rows.
+    pub(super) scroll_limit: usize,
     pub profile: Profile,
     pub provider: String,
     pub status: Status,
@@ -168,6 +197,8 @@ pub struct App {
     pub selection: Option<((u16, usize), (u16, usize))>,
     /// A left-button drag is in progress; at the top or bottom edge it scrolls (-1 / 1).
     pub dragging: bool,
+    last_click: Option<(Instant, (u16, usize))>,
+    pub(super) clicks: u8,
     /// Configured context window and the size of the latest request, for the status line.
     pub context_window: Option<u64>,
     /// Where `context_window` came from (`config`, `provider catalog`, ...).
@@ -267,7 +298,10 @@ const HELP: &str = "Enter       send message or command (queued while a run work
 /thinking           show or hide model thinking (hidden by default)
 /ps                 list background processes (dev servers)
 /stop ID            stop a background process
+/tools              show current tools, shell programs and network policy
 /status             model, context use, tokens, branch, folder
+/theme              choose a session color palette
+!COMMAND            run a guarded local shell command in build mode
 /statusline [ITEM]  toggle status line items interactively (or minimal / all / off)
 /diff               view the current workspace diff
 /fork [ID]          branch this session or a saved conversation
@@ -292,12 +326,15 @@ Ctrl-C              cancel prompt, or quit (twice while working)";
 impl App {
     pub fn new(profile: Profile, provider: String, startup_note: Option<String>) -> Self {
         let mut app = Self {
+            theme: "default".into(),
             items: Vec::new(),
             conversations: Vec::new(),
             conversation_diagnostics: Vec::new(),
             input: String::new(),
+            pastes: Vec::new(),
             cursor: 0,
             scroll: 0,
+            scroll_limit: 0,
             profile,
             provider,
             status: Status::Idle,
@@ -324,6 +361,8 @@ impl App {
             transcript_area: Rect::default(),
             selection: None,
             dragging: false,
+            last_click: None,
+            clicks: 0,
             context_window: None,
             context_source: None,
             context_used: 0,
@@ -430,6 +469,17 @@ impl App {
             Ev::Forked(id) => self
                 .items
                 .push(Item::Info(format!("forked conversation {id}"))),
+            Ev::Shell(result) => {
+                self.status = Status::Idle;
+                self.started = None;
+                self.pending_prompt.clear();
+                match result {
+                    Ok(output) => self
+                        .items
+                        .extend(output.lines().map(|line| Item::Info(line.into()))),
+                    Err(error) => self.items.push(Item::Error(error)),
+                }
+            }
             Ev::Done(result) => self.on_done(*result),
             Ev::Processes(count) => self.bg_processes = count,
             Ev::Failed(message) => {
@@ -650,7 +700,7 @@ impl App {
             }
         }
         self.items.push(Item::Note(format!(
-            "Resumed conversation · {prompts} {}. Continue where you left off.",
+            "Resumed conversation · {} restored. New messages below.",
             plural(prompts, "prompt", "prompts")
         )));
     }
@@ -764,6 +814,13 @@ impl App {
     /// Mouse input: the wheel scrolls; a left-button drag inside the transcript selects text,
     /// and releasing the button asks the next draw to copy it.
     pub fn on_mouse(&mut self, event: MouseEvent) {
+        if matches!(
+            event.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) {
+            self.on_mouse_scroll(event.kind == MouseEventKind::ScrollUp);
+            return;
+        }
         if self.modal.is_some() {
             return;
         }
@@ -777,14 +834,23 @@ impl App {
         let y = row.clamp(area.y, area.bottom() - 1);
         let at = (x, self.transcript_top + (y - area.y) as usize);
         match event.kind {
-            MouseEventKind::ScrollUp => self.on_mouse_scroll(true),
-            MouseEventKind::ScrollDown => self.on_mouse_scroll(false),
             MouseEventKind::Down(MouseButton::Left) => {
+                self.clicks = if self
+                    .last_click
+                    .is_some_and(|(time, point)| point == at && time.elapsed().as_millis() <= 400)
+                {
+                    self.clicks % 3 + 1
+                } else {
+                    1
+                };
+                self.last_click = inside.then(|| (Instant::now(), at));
                 self.selection = inside.then_some((at, at));
                 self.dragging = inside;
                 self.drag_edge = 0;
             }
             MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
+                self.last_click = None;
+                self.clicks = 0;
                 // Past the top or bottom edge the transcript scrolls under the pointer.
                 self.drag_edge = if row <= area.y {
                     -1
@@ -802,7 +868,9 @@ impl App {
                 self.dragging = false;
                 self.drag_edge = 0;
                 match self.selection {
-                    Some((anchor, head)) if anchor != head => self.copy_requested = true,
+                    Some((anchor, head)) if anchor != head || self.clicks > 1 => {
+                        self.copy_requested = true
+                    }
                     _ => self.selection = None,
                 }
             }
@@ -1152,7 +1220,7 @@ impl App {
             let v = v.trim_start_matches("Verification Summary:").trim();
             if v.starts_with("UNVERIFIED. No test command") {
                 self.items.push(Item::Note(
-                    "untested: no test command (set verification.test_command in .devcode.json)"
+                    "unverified: no test command (set verification.test_command in .devcode.json)"
                         .into(),
                 ));
             } else {
@@ -1220,6 +1288,33 @@ impl App {
 
     // ---------- keyboard ----------
 
+    pub(super) fn can_expand_paste(&self) -> bool {
+        self.pastes
+            .last()
+            .is_some_and(|p| p.chars.end == self.cursor)
+    }
+
+    pub(super) fn paste_preview(&self) -> Option<(String, usize)> {
+        if self.pastes.is_empty() {
+            return None;
+        }
+        let mut display = String::new();
+        let mut cursor = self.cursor;
+        let mut from = 0;
+        for paste in &self.pastes {
+            display.push_str(&self.input[from..paste.bytes.start]);
+            let label = format!(
+                "[Pasted content · {}]",
+                plural(paste.lines, "line", "lines")
+            );
+            display.push_str(&label);
+            cursor = cursor - paste.chars.len() + label.chars().count();
+            from = paste.bytes.end;
+        }
+        display.push_str(&self.input[from..]);
+        Some((display, cursor))
+    }
+
     pub fn on_paste(&mut self, text: &str) {
         let clean = text.replace("\r\n", "\n").replace('\r', "\n");
         match &mut self.modal {
@@ -1234,9 +1329,27 @@ impl App {
                     .chars()
                     .filter(|c| matches!(c, '\n' | '\t') || !c.is_control())
                     .collect();
+                if self.pastes.last().is_some_and(|p| {
+                    p.chars.end == self.cursor && self.input[p.bytes.clone()] == text
+                }) {
+                    self.pastes.pop();
+                    return;
+                }
                 let at = self.byte_at(self.cursor);
+                let start = self.cursor;
                 self.input.insert_str(at, &text);
                 self.cursor += text.chars().count();
+                let lines = text.lines().count();
+                // Never hide commands that Enter would execute locally.
+                if (lines > 1 || self.cursor - start >= 256)
+                    && !self.input.trim_start().starts_with(['!', '/'])
+                {
+                    self.pastes.push(Paste {
+                        bytes: at..at + text.len(),
+                        chars: start..self.cursor,
+                        lines,
+                    });
+                }
             }
         }
     }
@@ -1256,6 +1369,8 @@ impl App {
         }
         let before = self.input.len();
         let actions = self.input_key(key, ctrl);
+        // Moving into a paste reveals it before edits can invalidate its range.
+        self.pastes.retain(|p| p.chars.end <= self.cursor);
         if self.input.len() != before {
             self.suggest = 0;
         }
@@ -1333,12 +1448,12 @@ impl App {
                 }
             }
             KeyCode::Char('u') if ctrl => {
-                self.input.clear();
-                self.cursor = 0;
+                self.set_input(String::new());
             }
             KeyCode::Char('a') if ctrl => self.cursor = 0,
             KeyCode::Char('e') if ctrl => self.cursor = self.input.chars().count(),
             KeyCode::Char('w') if ctrl => self.delete_word(),
+            KeyCode::Char('g') if ctrl && !self.is_working() => return vec![Action::EditDraft],
             KeyCode::Char('t') if ctrl => self.toggle_expanded_tool(),
             KeyCode::Char('b') if ctrl => self.toggle_statusline_details(),
             KeyCode::Char('k') if ctrl => {
@@ -1367,6 +1482,12 @@ impl App {
                 return vec![Action::Send(Cmd::FileMentions)];
             }
             KeyCode::Char(c) if !ctrl => self.insert(c),
+            KeyCode::Backspace if self.can_expand_paste() => {
+                if let Some(paste) = self.pastes.pop() {
+                    self.input.replace_range(paste.bytes, "");
+                    self.cursor = paste.chars.start;
+                }
+            }
             KeyCode::Backspace => {
                 if self.cursor > 0 {
                     let at = self.byte_at(self.cursor - 1);
@@ -1400,8 +1521,7 @@ impl App {
                     self.history.push(cleared);
                 }
                 self.history_pos = None;
-                self.input.clear();
-                self.cursor = 0;
+                self.set_input(String::new());
             }
             KeyCode::Up => self.input_up(),
             KeyCode::Down => self.input_down(),
@@ -1459,8 +1579,7 @@ impl App {
                 if self.history.last() != Some(&draft) {
                     self.history.push(draft);
                 }
-                self.input.clear();
-                self.cursor = 0;
+                self.set_input(String::new());
                 return Vec::new();
             }
             self.quit_armed = true;
@@ -1475,9 +1594,19 @@ impl App {
     }
 
     fn on_modal_key(&mut self, key: KeyEvent) -> Vec<Action> {
-        let Some(modal) = self.modal.take() else {
+        let Some(mut modal) = self.modal.take() else {
             return Vec::new();
         };
+        let page = matches!(key.code, KeyCode::PageUp | KeyCode::PageDown);
+        let arrow = matches!(key.code, KeyCode::Up | KeyCode::Down)
+            && matches!(modal, Modal::Diff { .. } | Modal::Help { .. });
+        if page || arrow {
+            if let Some(scroll) = modal.scroll_mut() {
+                *scroll = scrolled(*scroll, key.code);
+                self.modal = Some(modal);
+                return Vec::new();
+            }
+        }
         match modal {
             Modal::Approve { text, scroll } => {
                 self.approval_key(Modal::Approve { text, scroll }, key.code, EDIT_CHOICES)
@@ -1546,35 +1675,12 @@ impl App {
                     Vec::new()
                 }
             },
-            Modal::Diff { text, scroll } => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => Vec::new(),
-                KeyCode::Up | KeyCode::PageUp => {
-                    self.modal = Some(Modal::Diff {
-                        text,
-                        scroll: scroll.saturating_sub(if key.code == KeyCode::PageUp {
-                            10
-                        } else {
-                            1
-                        }),
-                    });
-                    Vec::new()
+            Modal::Diff { .. } => {
+                if !matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                    self.modal = Some(modal);
                 }
-                KeyCode::Down | KeyCode::PageDown => {
-                    self.modal = Some(Modal::Diff {
-                        text,
-                        scroll: scroll.saturating_add(if key.code == KeyCode::PageDown {
-                            10
-                        } else {
-                            1
-                        }),
-                    });
-                    Vec::new()
-                }
-                _ => {
-                    self.modal = Some(Modal::Diff { text, scroll });
-                    Vec::new()
-                }
-            },
+                Vec::new()
+            }
             Modal::Picker {
                 kind,
                 items,
@@ -1648,6 +1754,10 @@ impl App {
                             PickKind::Connection => vec![Action::Send(Cmd::SetProvider(
                                 value.split("  · ").next().unwrap_or(&value).to_owned(),
                             ))],
+                            PickKind::Theme => {
+                                self.theme = value;
+                                Vec::new()
+                            }
                             PickKind::Effort => vec![Action::Send(Cmd::SetEffort(
                                 (value != "default").then_some(value),
                             ))],
@@ -1704,7 +1814,7 @@ impl App {
                 self.modal = Some(modal);
                 Vec::new()
             }
-            Modal::Help => Vec::new(),
+            Modal::Help { .. } => Vec::new(),
         }
     }
 
@@ -1739,25 +1849,7 @@ impl App {
             }
             _ => {}
         }
-        self.modal = Some(match modal {
-            Modal::Approve { text, scroll }
-                if matches!(code, KeyCode::PageUp | KeyCode::PageDown) =>
-            {
-                Modal::Approve {
-                    text,
-                    scroll: scrolled(scroll, code),
-                }
-            }
-            Modal::Confirm { text, scroll }
-                if matches!(code, KeyCode::PageUp | KeyCode::PageDown) =>
-            {
-                Modal::Confirm {
-                    text,
-                    scroll: scrolled(scroll, code),
-                }
-            }
-            other => other,
-        });
+        self.modal = Some(modal);
         Vec::new()
     }
 
@@ -1821,7 +1913,9 @@ impl App {
         self.cursor = start;
     }
 
-    fn set_input(&mut self, text: String) {
+    pub(super) fn set_input(&mut self, text: String) {
+        self.pastes.clear();
+        self.history_pos = None;
         self.cursor = text.chars().count();
         self.input = text;
     }
@@ -1837,11 +1931,13 @@ impl App {
 
     /// Mouse wheel: up = older transcript lines.
     pub fn on_mouse_scroll(&mut self, lines_up: bool) {
-        if self.modal.is_some() {
+        if let Some(modal) = &mut self.modal {
+            if let Some(scroll) = modal.scroll_mut() {
+                *scroll = scrolled(*scroll, if lines_up { KeyCode::Up } else { KeyCode::Down });
+            }
             return;
         }
-        let delta = if lines_up { 3 } else { -3 };
-        self.scroll_transcript(delta);
+        self.scroll_transcript(if lines_up { 1 } else { -1 });
     }
 
     fn input_up(&mut self) {
@@ -1926,16 +2022,16 @@ impl App {
             Some(0) => 0,
             Some(p) => p - 1,
         };
-        self.history_pos = Some(pos);
         self.set_input(self.history[pos].clone());
+        self.history_pos = Some(pos);
     }
 
     fn history_next(&mut self) {
         match self.history_pos {
             None => {}
             Some(p) if p + 1 < self.history.len() => {
-                self.history_pos = Some(p + 1);
                 self.set_input(self.history[p + 1].clone());
+                self.history_pos = Some(p + 1);
             }
             Some(_) => {
                 self.history_pos = None;
@@ -1958,6 +2054,7 @@ impl App {
             PickKind::Provider => Some(provider.to_string()),
             PickKind::Connection => Some(provider.to_string()),
             PickKind::Model => model.map(str::to_string),
+            PickKind::Theme => Some(self.theme.clone()),
             PickKind::Effort => Some(effort.unwrap_or("default").to_string()),
             PickKind::Command
             | PickKind::Conversation
@@ -2022,17 +2119,42 @@ impl App {
     }
 
     fn submit(&mut self) -> Vec<Action> {
-        let line = self.input.trim().to_string();
-        self.input.clear();
+        let mut line = std::mem::take(&mut self.input);
+        self.pastes.clear();
+        if line.trim_start().starts_with(['!', '/']) {
+            line = line.trim().to_string();
+        }
         self.cursor = 0;
         self.history_pos = None;
-        if line.is_empty() {
+        if line.trim().is_empty() {
             return Vec::new();
+        }
+        if let Some(command) = line.strip_prefix('!') {
+            let command = command.trim();
+            if self.is_working() || self.profile != Profile::Build || command.is_empty() {
+                self.items
+                    .push(Item::Info("Use !COMMAND while idle in build mode.".into()));
+                self.set_input(line);
+                return Vec::new();
+            }
+            self.scroll = 0;
+            self.status = Status::Working { step: 0 };
+            self.started = Some(Instant::now());
+            self.items.push(Item::Command("! local shell".into()));
+            return vec![Action::Send(Cmd::Shell(command.to_string()))];
         }
         if self.history.last() != Some(&line) {
             self.history.push(line.clone());
         }
         self.scroll = 0;
+        if line == "/tools" {
+            if self.is_working() {
+                self.items
+                    .push(Item::Info("wait for the current run to finish".into()));
+                return Vec::new();
+            }
+            return vec![Action::Send(self.start_run(line))];
+        }
         if let Some(rest) = line.strip_prefix('/') {
             let trimmed = rest.trim();
             let transient = is_transient_slash(trimmed);
@@ -2198,7 +2320,7 @@ impl App {
                 }
             }
             "help" | "?" => {
-                self.modal = Some(Modal::Help);
+                self.modal = Some(Modal::Help { scroll: 0 });
                 Vec::new()
             }
             "ps" | "processes" => vec![Action::Processes],
@@ -2206,6 +2328,17 @@ impl App {
                 for line in self.status_lines() {
                     self.items.push(Item::Info(line));
                 }
+                Vec::new()
+            }
+            "theme" => {
+                self.modal = Some(Modal::Picker {
+                    kind: PickKind::Theme,
+                    items: theme::theme_names(),
+                    filter: String::new(),
+                    selected: 0,
+                    loading: false,
+                });
+                self.focus_current();
                 Vec::new()
             }
             "statusline" => self.statusline_command(arg),
@@ -2333,7 +2466,9 @@ pub fn command_about(name: &str) -> &'static str {
         "/thinking" => "show or hide model thinking",
         "/ps" => "list background processes",
         "/stop" => "stop a background process",
+        "/tools" => "local tool inventory and network policy",
         "/status" => "model, context, tokens, branch and folder",
+        "/theme" => "choose a session color palette",
         "/statusline" => "choose what the status line shows",
         "/usage" => "token breakdown, overhead, pricing and budget",
         "/diff" => "view the current workspace diff",
@@ -2356,9 +2491,8 @@ fn is_transient_slash(rest: &str) -> bool {
     let has_arg = words.next().is_some();
     match name {
         "ask" | "plan" | "build" | "help" | "?" | "rollback" => true,
-        "model" | "provider" | "effort" | "connect" | "statusline" | "resume" | "continue" => {
-            !has_arg
-        }
+        "model" | "provider" | "effort" | "connect" | "theme" | "statusline" | "resume"
+        | "continue" => !has_arg,
         _ => false,
     }
 }
@@ -2386,8 +2520,10 @@ pub fn slash_command_items() -> &'static [&'static str] {
         "/thinking",
         "/ps",
         "/stop",
+        "/tools",
         "/status",
         "/statusline",
+        "/theme",
         "/tasks",
         "/clear",
         "/compact",
@@ -2562,6 +2698,58 @@ mod tests {
     }
     fn app() -> App {
         App::new(Profile::Build, "nim · m".into(), None)
+    }
+
+    #[test]
+    fn shell_is_build_only_and_never_steers_the_model() {
+        let mut a = app();
+        type_str(&mut a, "! echo local");
+        assert!(
+            matches!(&a.on_key(key(KeyCode::Enter))[..], [Action::Send(Cmd::Shell(cmd))] if cmd == "echo local")
+        );
+        type_str(&mut a, "!echo busy");
+        assert!(a.on_key(key(KeyCode::Enter)).is_empty());
+        assert!(a.queued.is_empty());
+        a.set_input(String::new());
+        a.on_event(Ev::Shell(Ok("local".into())));
+        assert!(!a.is_working());
+        a.profile = Profile::Plan;
+        type_str(&mut a, "!echo blocked");
+        assert!(a.on_key(key(KeyCode::Enter)).is_empty());
+        assert!(!a.is_working());
+    }
+
+    #[test]
+    fn theme_picker_tracks_session_choice() {
+        theme::register_custom_themes([("test-palette-api".into(), theme::palette("claude"))])
+            .unwrap();
+        let mut a = app();
+        type_str(&mut a, "/theme");
+        a.on_key(key(KeyCode::Enter));
+        assert_eq!(a.picker_current().as_deref(), Some("default"));
+        assert!(matches!(
+            &a.modal,
+            Some(Modal::Picker { items, .. }) if items.iter().any(|item| item == "test-palette-api")
+        ));
+        type_str(&mut a, "violet");
+        a.on_key(key(KeyCode::Enter));
+        type_str(&mut a, "/theme");
+        a.on_key(key(KeyCode::Enter));
+        assert_eq!(a.picker_current().as_deref(), Some("violet"));
+    }
+
+    #[test]
+    fn ctrl_g_opens_editor_only_while_idle() {
+        let mut a = app();
+        a.input = "draft".into();
+        assert!(matches!(
+            a.on_key(ctrl('g')).as_slice(),
+            [Action::EditDraft]
+        ));
+        assert_eq!(a.input, "draft");
+
+        a.status = Status::Working { step: 1 };
+        assert!(a.on_key(ctrl('g')).is_empty());
     }
 
     #[test]
@@ -2836,11 +3024,22 @@ mod tests {
     }
 
     #[test]
+    fn replacing_history_draft_clears_history_navigation() {
+        let mut a = app();
+        a.history.push("old".into());
+        a.on_key(ctrl('p'));
+        a.set_input("edited in external editor".into());
+        a.on_key(ctrl('n'));
+        assert_eq!(a.input, "edited in external editor");
+        assert!(a.history_pos.is_none());
+    }
+
+    #[test]
     fn mouse_scroll_helper_moves_transcript() {
         let mut a = app();
         assert_eq!(a.scroll, 0);
         a.on_mouse_scroll(true);
-        assert_eq!(a.scroll, 3);
+        assert_eq!(a.scroll, 1);
         a.on_mouse_scroll(false);
         assert_eq!(a.scroll, 0);
     }
@@ -2893,6 +3092,8 @@ mod tests {
                 ..Default::default()
             }),
             verification: Some("Verification Summary: ok\n".into()),
+            verification_outcome: crate::agent::VerificationOutcome::NotApplicable,
+            policy_rejected: false,
             no_progress: None,
             fallback_models: Vec::new(),
         })));
@@ -3010,7 +3211,9 @@ mod tests {
             .items
             .iter()
             .any(|i| matches!(i, Item::Assistant(t) if t == "done")));
-        assert!(matches!(a.items.last(), Some(Item::Note(t)) if t.contains("1 prompt")));
+        assert!(
+            matches!(a.items.last(), Some(Item::Note(t)) if t == "Resumed conversation · 1 prompt restored. New messages below.")
+        );
     }
 
     #[test]
@@ -3375,6 +3578,8 @@ mod tests {
             full_messages: None,
             summary: None,
             verification: None,
+            verification_outcome: crate::agent::VerificationOutcome::NotApplicable,
+            policy_rejected: false,
             no_progress: None,
             fallback_models: Vec::new(),
         })));
@@ -3556,6 +3761,63 @@ mod tests {
     }
 
     #[test]
+    fn paste_submission_preserves_content_and_history() {
+        let mut a = app();
+        a.on_paste("  α\n\tcode\n");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::Prompt(text))] if text=="  α\n\tcode\n"));
+        assert_eq!(a.history.last().unwrap(), "  α\n\tcode\n");
+    }
+
+    #[test]
+    fn backspace_removes_only_the_last_collapsed_paste() {
+        let mut a = app();
+        type_str(&mut a, "see ");
+        a.on_paste("first\nblock");
+        a.on_paste("second\nblock");
+        a.on_key(key(KeyCode::Backspace));
+        assert_eq!(a.input, "see first\nblock");
+        a.on_paste("first\nblock");
+        assert_eq!(a.input, "see first\nblock");
+        a.on_key(key(KeyCode::Backspace));
+        assert_eq!(a.input, "see first\nbloc");
+    }
+
+    #[test]
+    fn paste_preview_respects_editing_commands_and_steering() {
+        let mut a = app();
+        for command in ["!echo test\necho next", "/tasks add one\nmore"] {
+            a.on_paste(command);
+            assert!(a.paste_preview().is_none());
+            a.on_key(ctrl('u'));
+        }
+        a.on_paste("α\nβ");
+        a.on_key(key(KeyCode::Left));
+        assert!(a.paste_preview().is_none());
+        a.on_key(ctrl('u'));
+        a.on_paste("α\nβ");
+        type_str(&mut a, " too");
+        assert_eq!(
+            a.paste_preview().unwrap().0,
+            "[Pasted content · 2 lines] too"
+        );
+        assert!(!a.can_expand_paste());
+        a.status = Status::Working { step: 1 };
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Steer(text)] if text=="α\nβ too"));
+        assert!(a.paste_preview().is_none());
+    }
+
+    #[test]
+    fn long_single_line_paste_preserves_outer_spaces() {
+        let mut a = app();
+        let text = format!("  {}  ", "x".repeat(256));
+        a.on_paste(&text);
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::Prompt(line))] if *line==text));
+    }
+
+    #[test]
     fn paste_preserves_multiline_input() {
         let mut a = App::new(Profile::Ask, "p".into(), None);
         a.on_paste("one\r\ntwo\nthree");
@@ -3700,6 +3962,8 @@ mod tests {
             full_messages: None,
             summary: None,
             verification: None,
+            verification_outcome: crate::agent::VerificationOutcome::NotApplicable,
+            policy_rejected: false,
             no_progress: None,
             fallback_models: Vec::new(),
         })));
@@ -4115,6 +4379,14 @@ mod tests {
     }
 
     #[test]
+    fn tools_command_requests_local_inventory() {
+        let mut a = app();
+        type_str(&mut a, "/tools");
+        let actions = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(&actions[..], [Action::Send(Cmd::Prompt(p))] if p == "/tools"));
+    }
+
+    #[test]
     fn status_command_lists_session_details() {
         let mut a = app();
         a.context_window = Some(128_000);
@@ -4312,6 +4584,8 @@ mod tests {
             full_messages: None,
             summary: None,
             verification: None,
+            verification_outcome: crate::agent::VerificationOutcome::NotApplicable,
+            policy_rejected: false,
             no_progress: None,
             fallback_models: Vec::new(),
         })));
