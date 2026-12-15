@@ -51,7 +51,7 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - Deferred work is defined in ATSE-1006-FUTURE; this section is current-scope only.
 
-2026-12-14 · DC-015 (U14/U18): landed OSC 11 terminal background detection with `COLORFGBG` fallback and light `syntect` palette (`InspiredGitHub`), sanitized OSC 8 hyperlinks in visible transcript rows, and `DEVCODE_NOTIFY` (`bell | osc9 | osc777 | auto`) completion/approval alerts (`src/tui/{osc,syntax,theme,view/mod,app,mod}.rs`). Unit/view tests, fmt, Clippy and full suite pass; physical terminal appearance unchecked (U13).
+2026-12-14 · DC-015 (U14/U18): landed OSC 11 terminal background detection with `COLORFGBG` fallback (preserving early keystrokes during startup probe) and light `syntect` palette (`InspiredGitHub`), sanitized OSC 8 hyperlinks in visible transcript rows (including wrapped bare URLs, skipping unchanged frames), and `DEVCODE_NOTIFY` (`bell | osc9 | osc777 | auto`) completion/approval alerts (suppressing cancelled runs and labeling budget/limit stops) (`src/tui/{osc,syntax,theme,view/mod,app,mod}.rs`). Unit/view tests, fmt, Clippy and full suite pass; physical terminal appearance unchecked (U13).
 
 2026-12-12 · U14/P10a: `/theme` now uses full semantic Codex, Claude, OpenCode, light/dark and legacy palettes; versioned custom themes load from `<config-dir>/themes/` with bounded strict JSON validation (`src/tui/theme.rs`, `src/tui/theme_config.rs`, `docs/themes.md`). Anthropic `complete()` now requests SSE with HTTP 400 JSON fallback (`src/agent/anthropic.rs`, `tests/m20_anthropic.rs`, `tests/m24_anthropic_stream.rs`). Full `cargo test --no-fail-fast`, TUI tests, Clippy and fmt pass; live provider unchecked.
 

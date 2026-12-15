@@ -26,6 +26,7 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use crossterm::{cursor, execute, SynchronizedUpdate};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -119,7 +120,8 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
         let _ = disable_raw_mode();
         DevCodeError::Config(err.to_string())
     })?;
-    if let Some(bg) = osc::detect_terminal_background() {
+    let (bg, early_events) = osc::detect_terminal_background();
+    if let Some(bg) = bg {
         app.theme = theme::initial_theme_for(Some(bg)).into();
     }
     let _ = execute!(
@@ -128,7 +130,15 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
         EnableMouseCapture,
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     );
-    let result = event_loop(&mut terminal, &mut app, &cmd_tx, &ans_tx, &ev_rx, &shared);
+    let result = event_loop(
+        &mut terminal,
+        &mut app,
+        &cmd_tx,
+        &ans_tx,
+        &ev_rx,
+        &shared,
+        early_events,
+    );
     let _ = execute!(
         std::io::stdout(),
         DisableBracketedPaste,
@@ -152,10 +162,12 @@ fn event_loop(
     answers: &mpsc::Sender<String>,
     events: &mpsc::Receiver<Ev>,
     shared: &Shared,
+    early_events: Vec<Event>,
 ) -> std::io::Result<()> {
     let Shared { cancel, steer, .. } = shared;
-    let mut pending = None;
+    let mut pending: VecDeque<Event> = VecDeque::from(early_events);
     let notify_mode = osc::NotifyMode::from_env();
+    let mut prev_link_state: Option<osc::LinkPaintState> = None;
     loop {
         while let Ok(ev) = events.try_recv() {
             if let Some((title, body)) = osc::notification_for_event(&ev) {
@@ -178,8 +190,14 @@ fn event_loop(
         app.on_tick();
         std::io::stdout().sync_update(|out| {
             let completed = terminal.draw(|f| view::draw(f, app))?;
-            if app.modal.is_none() && !app.visible_links.is_empty() {
-                osc::write_osc8_links(out, completed.buffer, &app.visible_links)?;
+            if app.modal.is_some() || app.visible_links.is_empty() {
+                prev_link_state = None;
+            } else {
+                let next_state = osc::capture_link_state(completed.buffer, &app.visible_links);
+                if prev_link_state.as_ref() != Some(&next_state) {
+                    osc::write_osc8_links(out, completed.buffer, &app.visible_links)?;
+                    prev_link_state = Some(next_state);
+                }
             }
             Ok::<(), std::io::Error>(())
         })??;
@@ -192,7 +210,7 @@ fn event_loop(
             };
             app.flash = Some((notice, std::time::Instant::now()));
         }
-        let input = match pending.take() {
+        let input = match pending.pop_front() {
             Some(event) => event,
             None if event::poll(Duration::from_millis(100))? => event::read()?,
             None => continue,
@@ -218,7 +236,7 @@ fn event_loop(
                         }
                         let next = event::read()?;
                         if !matches!(&next, Event::Mouse(m) if m.kind == mouse.kind) {
-                            pending = Some(next);
+                            pending.push_back(next);
                             break;
                         }
                     }

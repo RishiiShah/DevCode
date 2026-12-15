@@ -1,6 +1,8 @@
 //! Terminal OSC protocol helpers: OSC 11 background detection, OSC 8 links, OSC 9/777 alerts.
 use crossterm::{
-    cursor, queue,
+    cursor,
+    event::{Event, KeyCode, KeyEvent, KeyModifiers},
+    queue,
     style::{Attribute, Color as CtColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
 };
 use ratatui::{
@@ -35,30 +37,165 @@ fn parse_hex_channel(hex: &str) -> Option<u8> {
     Some(((val * 255 + max / 2) / max) as u8)
 }
 
-/// Parses an OSC 11 response (`ESC ] 11 ; rgb:R/G/B (BEL | ESC \)`) into Light or Dark.
-pub fn parse_osc11_response(bytes: &[u8]) -> Option<TerminalBackground> {
+fn find_osc11_span(bytes: &[u8]) -> Option<(usize, usize, Option<TerminalBackground>)> {
     let start = bytes.windows(5).position(|w| w == b"\x1b]11;")?;
     let rest = &bytes[start + 5..];
-    let end = rest
+    let (end_rel, term_len) = rest
         .iter()
         .position(|&b| b == 0x07)
-        .or_else(|| rest.windows(2).position(|w| w == b"\x1b\\"))?;
-    let payload = std::str::from_utf8(&rest[..end]).ok()?.trim();
-    let rgb = payload
+        .map(|pos| (pos, 1))
+        .or_else(|| {
+            rest.windows(2)
+                .position(|w| w == b"\x1b\\")
+                .map(|pos| (pos, 2))
+        })?;
+    let payload = std::str::from_utf8(&rest[..end_rel]).ok()?.trim();
+    let bg = payload
         .strip_prefix("rgb:")
-        .or_else(|| payload.strip_prefix("RGB:"))?;
-    let mut parts = rgb.split('/');
-    let r = parse_hex_channel(parts.next()?)?;
-    let g = parse_hex_channel(parts.next()?)?;
-    let b = parse_hex_channel(parts.next()?)?;
-    if parts.next().is_some() {
-        return None;
+        .or_else(|| payload.strip_prefix("RGB:"))
+        .and_then(|rgb| {
+            let mut parts = rgb.split('/');
+            let r = parse_hex_channel(parts.next()?)?;
+            let g = parse_hex_channel(parts.next()?)?;
+            let b = parse_hex_channel(parts.next()?)?;
+            if parts.next().is_some() {
+                return None;
+            }
+            Some(if is_light_rgb(r, g, b) {
+                TerminalBackground::Light
+            } else {
+                TerminalBackground::Dark
+            })
+        });
+    Some((start, start + 5 + end_rel + term_len, bg))
+}
+
+/// Extracts an OSC 11 response if complete, returning any unrelated bytes before/after it.
+pub fn strip_osc11_reply(bytes: &[u8]) -> (Option<TerminalBackground>, Vec<u8>) {
+    let Some((start, end, bg)) = find_osc11_span(bytes) else {
+        return (None, bytes.to_vec());
+    };
+    let mut rest = Vec::with_capacity(bytes.len().saturating_sub(end - start));
+    rest.extend_from_slice(&bytes[..start]);
+    rest.extend_from_slice(&bytes[end..]);
+    (bg, rest)
+}
+
+/// Decodes raw early terminal input bytes captured during startup probing into crossterm Events.
+pub fn decode_early_events(bytes: &[u8]) -> Vec<Event> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0x1b {
+            if bytes.get(i + 1) == Some(&b'[') {
+                if let Some(&code) = bytes.get(i + 2) {
+                    let key = match code {
+                        b'A' => Some(KeyCode::Up),
+                        b'B' => Some(KeyCode::Down),
+                        b'C' => Some(KeyCode::Right),
+                        b'D' => Some(KeyCode::Left),
+                        b'H' => Some(KeyCode::Home),
+                        b'F' => Some(KeyCode::End),
+                        _ => None,
+                    };
+                    if let Some(kc) = key {
+                        out.push(Event::Key(KeyEvent::new(kc, KeyModifiers::NONE)));
+                        i += 3;
+                        continue;
+                    }
+                    if bytes.get(i + 3) == Some(&b'~') {
+                        let kc = match code {
+                            b'1' => Some(KeyCode::Home),
+                            b'3' => Some(KeyCode::Delete),
+                            b'4' => Some(KeyCode::End),
+                            b'5' => Some(KeyCode::PageUp),
+                            b'6' => Some(KeyCode::PageDown),
+                            _ => None,
+                        };
+                        if let Some(kc) = kc {
+                            out.push(Event::Key(KeyEvent::new(kc, KeyModifiers::NONE)));
+                            i += 4;
+                            continue;
+                        }
+                    }
+                }
+            } else if bytes.get(i + 1) == Some(&b'O') {
+                if let Some(&code) = bytes.get(i + 2) {
+                    let kc = match code {
+                        b'A' => Some(KeyCode::Up),
+                        b'B' => Some(KeyCode::Down),
+                        b'C' => Some(KeyCode::Right),
+                        b'D' => Some(KeyCode::Left),
+                        b'H' => Some(KeyCode::Home),
+                        b'F' => Some(KeyCode::End),
+                        _ => None,
+                    };
+                    if let Some(kc) = kc {
+                        out.push(Event::Key(KeyEvent::new(kc, KeyModifiers::NONE)));
+                        i += 3;
+                        continue;
+                    }
+                }
+            } else if let Some(&next) = bytes.get(i + 1) {
+                if next.is_ascii_graphic() || next == b' ' {
+                    out.push(Event::Key(KeyEvent::new(
+                        KeyCode::Char(char::from(next)),
+                        KeyModifiers::ALT,
+                    )));
+                    i += 2;
+                    continue;
+                }
+            }
+            out.push(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\r' | b'\n' => {
+                out.push(Event::Key(KeyEvent::new(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                )));
+                i += 1;
+            }
+            b'\t' => {
+                out.push(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+                i += 1;
+            }
+            0x7f | 0x08 => {
+                out.push(Event::Key(KeyEvent::new(
+                    KeyCode::Backspace,
+                    KeyModifiers::NONE,
+                )));
+                i += 1;
+            }
+            1..=26 => {
+                let ch = char::from(b'a' + (b - 1));
+                out.push(Event::Key(KeyEvent::new(
+                    KeyCode::Char(ch),
+                    KeyModifiers::CONTROL,
+                )));
+                i += 1;
+            }
+            _ => {
+                if let Ok(s) = std::str::from_utf8(&bytes[i..]) {
+                    if let Some(ch) = s.chars().next() {
+                        if !ch.is_control() {
+                            out.push(Event::Key(KeyEvent::new(
+                                KeyCode::Char(ch),
+                                KeyModifiers::NONE,
+                            )));
+                        }
+                        i += ch.len_utf8();
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+        }
     }
-    Some(if is_light_rgb(r, g, b) {
-        TerminalBackground::Light
-    } else {
-        TerminalBackground::Dark
-    })
+    out
 }
 
 /// Parses `COLORFGBG` (e.g. `15;0` or `0;15` or `15;default;0`) into Light or Dark.
@@ -91,27 +228,31 @@ pub fn detect_terminal_background_with(
     probe_osc11().or_else(|| colorfgbg.and_then(parse_colorfgbg))
 }
 
-/// Probes the terminal background (requires raw mode to already be enabled).
-pub fn detect_terminal_background() -> Option<TerminalBackground> {
+/// Probes the terminal background (requires raw mode to already be enabled), returning
+/// the detected background plus any unrelated early input events read during probing.
+pub fn detect_terminal_background() -> (Option<TerminalBackground>, Vec<Event>) {
     let colorfgbg = std::env::var("COLORFGBG").ok();
-    detect_terminal_background_with(probe_osc11_tty, colorfgbg.as_deref())
+    let (osc_bg, raw_rest) = probe_osc11_tty();
+    let bg = detect_terminal_background_with(|| osc_bg, colorfgbg.as_deref());
+    (bg, decode_early_events(&raw_rest))
 }
 
-fn probe_osc11_tty() -> Option<TerminalBackground> {
+fn probe_osc11_tty() -> (Option<TerminalBackground>, Vec<u8>) {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     if !stdin.is_terminal() || !stdout.is_terminal() {
-        return None;
+        return (None, Vec::new());
     }
     if std::env::var("TERM").ok().as_deref() == Some("dumb") {
-        return None;
+        return (None, Vec::new());
     }
-    stdout.write_all(b"\x1b]11;?\x07").ok()?;
-    stdout.flush().ok()?;
+    if stdout.write_all(b"\x1b]11;?\x07").is_err() || stdout.flush().is_err() {
+        return (None, Vec::new());
+    }
     read_osc11_reply(stdin.as_raw_fd(), Duration::from_millis(60))
 }
 
-fn read_osc11_reply(fd: i32, timeout: Duration) -> Option<TerminalBackground> {
+fn read_osc11_reply(fd: i32, timeout: Duration) -> (Option<TerminalBackground>, Vec<u8>) {
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(64);
     while buf.len() < 256 {
@@ -131,7 +272,7 @@ fn read_osc11_reply(fd: i32, timeout: Duration) -> Option<TerminalBackground> {
             if err.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
-            return None;
+            return strip_osc11_reply(&buf);
         }
         if ready == 0 || (pfd.revents & libc::POLLIN) == 0 {
             break;
@@ -143,15 +284,11 @@ fn read_osc11_reply(fd: i32, timeout: Duration) -> Option<TerminalBackground> {
             break;
         }
         buf.extend_from_slice(&chunk[..n as usize]);
-        if let Some(bg) = parse_osc11_response(&buf) {
-            return Some(bg);
-        }
-        // Stop early if the terminal sent non-OSC input (e.g. type-ahead keystrokes).
-        if !buf.is_empty() && !buf.starts_with(b"\x1b") {
-            break;
+        if find_osc11_span(&buf).is_some() {
+            return strip_osc11_reply(&buf);
         }
     }
-    parse_osc11_response(&buf)
+    strip_osc11_reply(&buf)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,11 +509,11 @@ pub fn collect_transcript_links(
         }
     }
 
-    // Pass 2: bare `https://`, `http://`, `file://` URLs.
-    for (row_idx, row) in rows.iter().enumerate() {
+    // Pass 2: bare `https://`, `http://`, `file://` URLs (including wrapped continuations).
+    for row_idx in 0..rows.len() {
         let mut search_from = 0usize;
-        while search_from < row.text.len() {
-            let tail = &row.text[search_from..];
+        while search_from < rows[row_idx].text.len() {
+            let tail = &rows[row_idx].text[search_from..];
             let found = ["https://", "http://", "file://"]
                 .iter()
                 .filter_map(|scheme| tail.find(scheme).map(|pos| search_from + pos))
@@ -384,35 +521,121 @@ pub fn collect_transcript_links(
             let Some(start) = found else {
                 break;
             };
-            let rest = &row.text[start..];
-            let raw_len = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
-            let trimmed = trim_bare_url_end(&rest[..raw_len]);
-            let end = start + trimmed.len();
-            search_from = (start + raw_len).max(start + 1);
-            let overlaps = covered_bytes[row_idx]
-                .iter()
-                .any(|&(cs, ce)| start < ce && end > cs);
+            let rest = &rows[row_idx].text[start..];
+            let first_raw_len = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
+            let mut segments = vec![(row_idx, start, start + first_raw_len)];
+            search_from = (start + first_raw_len).max(start + 1);
+
+            // Follow hard-wrapped URL segments onto subsequent rows.
+            loop {
+                let &(cur_r, cur_s, cur_e) = segments.last().unwrap();
+                let cur_row = &rows[cur_r];
+                let reached_margin = cur_e == cur_row.text.trim_end().len()
+                    && cols_for_bytes(cur_row, cur_s, cur_e)
+                        .is_some_and(|(_, xe)| xe >= area.right().saturating_sub(2));
+                if !reached_margin || cur_r + 1 >= rows.len() {
+                    break;
+                }
+                let next_row = &rows[cur_r + 1];
+                let ws = next_row.text.len() - next_row.text.trim_start_matches(' ').len();
+                let cont_tail = &next_row.text[ws..];
+                let cont_len = cont_tail
+                    .find(|c: char| c.is_whitespace())
+                    .unwrap_or(cont_tail.len());
+                let cont = &cont_tail[..cont_len];
+                if cont.is_empty()
+                    || cont.starts_with("https://")
+                    || cont.starts_with("http://")
+                    || cont.starts_with("file://")
+                    || cont.starts_with('•')
+                    || cont.starts_with('›')
+                    || cont.starts_with('└')
+                    || cont.starts_with('✗')
+                    || cont.starts_with('☐')
+                    || cont.starts_with('☑')
+                {
+                    break;
+                }
+                segments.push((cur_r + 1, ws, ws + cont_len));
+            }
+
+            let mut joined = String::new();
+            for &(seg_r, seg_s, seg_e) in &segments {
+                joined.push_str(&rows[seg_r].text[seg_s..seg_e]);
+            }
+            let trimmed = trim_bare_url_end(&joined);
+            let drop_bytes = joined.len().saturating_sub(trimmed.len());
+            if let Some(last) = segments.last_mut() {
+                last.2 = last.2.saturating_sub(drop_bytes);
+                if last.2 <= last.1 {
+                    segments.pop();
+                }
+            }
+            if segments.is_empty() {
+                continue;
+            }
+            let overlaps = segments.iter().any(|&(seg_r, seg_s, seg_e)| {
+                covered_bytes[seg_r]
+                    .iter()
+                    .any(|&(cs, ce)| seg_s < ce && seg_e > cs)
+            });
             if overlaps {
                 continue;
             }
             if let Some(url) = sanitize_osc8_url(trimmed) {
-                if let Some((xs, xe)) = cols_for_bytes(row, start, end) {
-                    let id = next_id;
-                    next_id = next_id.wrapping_add(1).max(1);
-                    links.push(Hyperlink {
-                        id,
-                        y: row.y,
-                        x_start: xs,
-                        x_end: xe,
-                        url,
-                    });
-                    covered_bytes[row_idx].push((start, end));
+                let id = next_id;
+                next_id = next_id.wrapping_add(1).max(1);
+                for (seg_r, seg_s, seg_e) in segments {
+                    if let Some((xs, xe)) = cols_for_bytes(&rows[seg_r], seg_s, seg_e) {
+                        links.push(Hyperlink {
+                            id,
+                            y: rows[seg_r].y,
+                            x_start: xs,
+                            x_end: xe,
+                            url: url.clone(),
+                        });
+                        covered_bytes[seg_r].push((seg_s, seg_e));
+                    }
                 }
             }
         }
     }
 
     links
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkPaintState {
+    area: Rect,
+    links: Vec<Hyperlink>,
+    cells: Vec<(String, Color, Color, Modifier)>,
+}
+
+/// Captures visible link coordinates and underlying cell styles to skip redundant redraws.
+pub fn capture_link_state(buffer: &Buffer, links: &[Hyperlink]) -> LinkPaintState {
+    let mut cells = Vec::new();
+    for link in links {
+        if link.y < buffer.area.y
+            || link.y >= buffer.area.bottom()
+            || link.x_start >= link.x_end
+            || link.x_start < buffer.area.x
+            || link.x_end > buffer.area.right()
+        {
+            continue;
+        }
+        let mut x = link.x_start;
+        while x < link.x_end {
+            let cell = &buffer[(x, link.y)];
+            cells.push((cell.symbol().to_owned(), cell.fg, cell.bg, cell.modifier));
+            let w = UnicodeWidthStr::width(cell.symbol()).max(1) as u16;
+            x = x.saturating_add(w);
+        }
+    }
+    LinkPaintState {
+        area: buffer.area,
+        links: links.to_vec(),
+        cells,
+    }
 }
 
 fn to_ct_color(color: Color) -> CtColor {
@@ -606,8 +829,18 @@ pub fn format_notification(mode: NotifyMode, title: &str, body: &str) -> Option<
 
 pub fn notification_for_event(ev: &super::worker::Ev) -> Option<(&'static str, &'static str)> {
     use super::worker::Ev;
+    use crate::agent::ExitReason;
     match ev {
-        Ev::Done(_) => Some(("DevCode", "Task complete")),
+        Ev::Done(result) => match result.exit_reason {
+            ExitReason::Completed => Some(("DevCode", "Task complete")),
+            ExitReason::Cancelled => None,
+            ExitReason::BudgetExceeded => Some(("DevCode", "Budget exceeded")),
+            ExitReason::StepLimitExceeded => Some(("DevCode", "Step limit reached")),
+            ExitReason::TimeLimitExceeded => Some(("DevCode", "Time limit reached")),
+            ExitReason::FormatErrorLimitExceeded
+            | ExitReason::RateLimited
+            | ExitReason::NoProgress => Some(("DevCode", "Run stopped")),
+        },
         Ev::Shell(_) => Some(("DevCode", "Shell command finished")),
         Ev::Failed(_) => Some(("DevCode", "Run failed")),
         Ev::NeedInput => Some(("DevCode", "Approval needed")),
@@ -621,32 +854,30 @@ mod tests {
 
     #[test]
     fn osc11_parser_detects_light_and_dark_across_widths_and_terminators() {
+        let parse = |b: &[u8]| strip_osc11_reply(b).0;
         assert_eq!(
-            parse_osc11_response(b"\x1b]11;rgb:ffff/ffff/ffff\x07"),
+            parse(b"\x1b]11;rgb:ffff/ffff/ffff\x07"),
             Some(TerminalBackground::Light)
         );
         assert_eq!(
-            parse_osc11_response(b"\x1b]11;rgb:faf0/f900/f700\x1b\\"),
+            parse(b"\x1b]11;rgb:faf0/f900/f700\x1b\\"),
             Some(TerminalBackground::Light)
         );
         assert_eq!(
-            parse_osc11_response(b"\x1b]11;rgb:1e/1e/2e\x07"),
+            parse(b"\x1b]11;rgb:1e/1e/2e\x07"),
             Some(TerminalBackground::Dark)
         );
         assert_eq!(
-            parse_osc11_response(b"noise\x1b]11;RGB:0/0/0\x1b\\"),
+            parse(b"noise\x1b]11;RGB:0/0/0\x1b\\"),
             Some(TerminalBackground::Dark)
         );
         assert_eq!(
-            parse_osc11_response(b"\x1b]11;rgb:f/f/f\x07"),
+            parse(b"\x1b]11;rgb:f/f/f\x07"),
             Some(TerminalBackground::Light)
         );
-        assert_eq!(
-            parse_osc11_response(b"\x1b]11;rgb:zzzz/0000/0000\x07"),
-            None
-        );
-        assert_eq!(parse_osc11_response(b"\x1b]11;rgb:ffff/ffff\x07"), None);
-        assert_eq!(parse_osc11_response(b"not-osc"), None);
+        assert_eq!(parse(b"\x1b]11;rgb:zzzz/0000/0000\x07"), None);
+        assert_eq!(parse(b"\x1b]11;rgb:ffff/ffff\x07"), None);
+        assert_eq!(parse(b"not-osc"), None);
     }
 
     #[test]
@@ -757,5 +988,95 @@ mod tests {
             notification_for_event(&crate::tui::worker::Ev::Shell(Ok("ok".into()))),
             Some(("DevCode", "Shell command finished"))
         );
+    }
+
+    #[test]
+    fn osc11_strip_preserves_early_keystrokes_and_decodes_events() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (bg, rest) = strip_osc11_reply(b"ab\x1b]11;rgb:ffff/ffff/ffff\x07c\r");
+        assert_eq!(bg, Some(TerminalBackground::Light));
+        assert_eq!(rest, b"abc\r");
+
+        let events = decode_early_events(b"a\x1b[A\x03\r");
+        assert_eq!(
+            events,
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+                Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ]
+        );
+
+        let (none_bg, raw_rest) = strip_osc11_reply(b"\x1b[Bhi");
+        assert_eq!(none_bg, None);
+        assert_eq!(raw_rest, b"\x1b[Bhi");
+    }
+
+    #[test]
+    fn notifications_distinguish_cancelled_budget_and_limit_done_reasons() {
+        use crate::agent::{ExitReason, LoopResult, VerificationOutcome};
+        use crate::tui::worker::Ev;
+        let done = |reason| {
+            Ev::Done(Box::new(LoopResult {
+                exit_reason: reason,
+                steps: 1,
+                total_input_tokens: 0,
+                total_output_tokens: 0,
+                usage: Default::default(),
+                last_request_usage: None,
+                compactions: 0,
+                messages: Vec::new(),
+                full_messages: None,
+                summary: None,
+                verification: None,
+                verification_outcome: VerificationOutcome::NotApplicable,
+                policy_rejected: false,
+                no_progress: None,
+                fallback_models: Vec::new(),
+            }))
+        };
+        assert_eq!(
+            notification_for_event(&done(ExitReason::Completed)),
+            Some(("DevCode", "Task complete"))
+        );
+        assert_eq!(notification_for_event(&done(ExitReason::Cancelled)), None);
+        assert_eq!(
+            notification_for_event(&done(ExitReason::BudgetExceeded)),
+            Some(("DevCode", "Budget exceeded"))
+        );
+        assert_eq!(
+            notification_for_event(&done(ExitReason::StepLimitExceeded)),
+            Some(("DevCode", "Step limit reached"))
+        );
+        assert_eq!(
+            notification_for_event(&done(ExitReason::TimeLimitExceeded)),
+            Some(("DevCode", "Time limit reached"))
+        );
+        assert_eq!(
+            notification_for_event(&done(ExitReason::NoProgress)),
+            Some(("DevCode", "Run stopped"))
+        );
+    }
+
+    #[test]
+    fn link_paint_state_skips_unchanged_frames_and_detects_cell_changes() {
+        use ratatui::style::Style;
+        let area = Rect::new(0, 0, 30, 3);
+        let mut buf = Buffer::empty(area);
+        buf.set_string(2, 1, "https://example.org", Style::default());
+        let links = vec![Hyperlink {
+            id: 1,
+            y: 1,
+            x_start: 2,
+            x_end: 21,
+            url: "https://example.org".into(),
+        }];
+        let s1 = capture_link_state(&buf, &links);
+        let s2 = capture_link_state(&buf, &links);
+        assert_eq!(s1, s2);
+        buf[(5, 1)].set_style(Style::new().add_modifier(Modifier::REVERSED));
+        let s3 = capture_link_state(&buf, &links);
+        assert_ne!(s1, s3);
     }
 }

@@ -1622,4 +1622,24 @@ mod tests {
         let _ = render_buffer(&mut app, 120, 24);
         assert!(app.visible_links.is_empty());
     }
+
+    #[test]
+    fn wrapped_bare_url_preserves_full_destination_across_rows() {
+        let mut app = App::new(Profile::Ask, "nim · m".into(), None);
+        let url = "https://example.com/very/long/path/that/wraps/cleanly/across/rows";
+        app.items.push(Item::Assistant(format!("Open {url}.")));
+        let _ = render_buffer(&mut app, 44, 24);
+        let matching: Vec<_> = app.visible_links.iter().filter(|l| l.url == url).collect();
+        assert!(
+            matching.len() >= 2,
+            "expected wrapped URL across >= 2 rows, got: {:?}",
+            app.visible_links
+        );
+        assert!(matching.windows(2).all(|w| w[0].id == w[1].id));
+        assert!(
+            !app.visible_links.iter().any(|l| l.url != url),
+            "should not emit truncated URL fragment: {:?}",
+            app.visible_links
+        );
+    }
 }
