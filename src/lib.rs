@@ -154,6 +154,54 @@ fn close_dangling_tool_calls(messages: &mut Vec<agent::Message>) {
     }
 }
 
+fn is_internal_loop_nudge(message: &agent::Message) -> bool {
+    message.content.starts_with("Format error: ")
+        || message.content.starts_with("Verification blocked: ")
+        || message
+            .content
+            .starts_with("Unfinished required tasks remain:\n")
+        || message.content
+            == "Workspace changed since the test command ran. Run the test command again."
+}
+
+fn saved_turns_for(
+    snapshots: &[TurnSnapshot],
+    target_messages: &[agent::Message],
+    full_messages: &[agent::Message],
+) -> Vec<conversation::SavedTurn> {
+    if target_messages.len() == full_messages.len() {
+        return snapshots
+            .iter()
+            .filter(|s| s.msg_index < target_messages.len())
+            .map(|s| conversation::SavedTurn {
+                msg_index: s.msg_index,
+                tasks: s.tasks.clone(),
+            })
+            .collect();
+    }
+    let mut cursor = 0usize;
+    let mut out = Vec::new();
+    for s in snapshots {
+        let Some(orig) = full_messages.get(s.msg_index) else {
+            continue;
+        };
+        if let Some(rel) = target_messages[cursor..].iter().position(|m| {
+            m.role == agent::Role::User
+                && m.tool_call_id.is_none()
+                && m.content == orig.content
+                && m.images == orig.images
+        }) {
+            let mapped = cursor + rel;
+            cursor = mapped + 1;
+            out.push(conversation::SavedTurn {
+                msg_index: mapped,
+                tasks: s.tasks.clone(),
+            });
+        }
+    }
+    out
+}
+
 fn replay_tasks_from_messages(messages: &[agent::Message]) -> discipline::TaskList {
     let mut list = discipline::TaskList::default();
     let mut ok_ids = std::collections::HashSet::new();
@@ -483,11 +531,14 @@ impl Session {
         let tasks = self.tasks();
         let _ = self.save_current(&tasks);
         if compacted_in_run || conversation::archive_path(&self.root, &self.conversation).exists() {
-            let _ = conversation::save_archive_with_metadata(
+            let full = self.full_history();
+            let archive_turns = saved_turns_for(&self.turn_snapshots, full, full);
+            let _ = conversation::save_archive_with_turns(
                 &self.root,
                 &self.conversation,
-                &self.full_history,
+                full,
                 &self.tool_results,
+                &archive_turns,
             );
         }
         result
@@ -617,11 +668,14 @@ impl Session {
         if self.full_history.is_empty() {
             self.full_history = self.history.clone();
         }
-        let archive = conversation::save_archive_with_metadata(
+        let archive_turns =
+            saved_turns_for(&self.turn_snapshots, &self.full_history, &self.full_history);
+        let archive = conversation::save_archive_with_turns(
             &self.root,
             &self.conversation,
             &self.full_history,
             &self.tool_results,
+            &archive_turns,
         )
         .map_err(|e| DevCodeError::Config(e.to_string()))?;
         let state = agent::session::session_state(&self.tools)
@@ -734,15 +788,25 @@ impl Session {
     }
 
     fn save_current(&self, tasks: &discipline::TaskList) -> std::io::Result<()> {
-        conversation::save_with_lineage(
+        let full = if self.full_history.is_empty() {
+            &self.history
+        } else {
+            &self.full_history
+        };
+        let turns = saved_turns_for(&self.turn_snapshots, &self.history, full);
+        conversation::save_record(
             &self.root,
-            &self.conversation,
-            &self.title,
-            &self.history,
-            tasks,
-            &self.tool_results,
-            self.parent_id.as_deref(),
-            self.branched_at_turn,
+            &conversation::SaveRecord {
+                id: &self.conversation,
+                title: &self.title,
+                messages: &self.history,
+                tasks,
+                tool_results: &self.tool_results,
+                parent_id: self.parent_id.as_deref(),
+                branched_at_turn: self.branched_at_turn,
+                turn_boundaries: &turns,
+            },
+            false,
         )
     }
 
@@ -797,12 +861,11 @@ impl Session {
     }
 
     fn restore_conversation(&mut self, id: &str, fork: bool) -> Result<(), DevCodeError> {
-        let ((id, title, mut messages, tasks, tool_results), loaded_parent, loaded_branch) =
-            conversation::load_with_lineage(&self.root, id)
-                .map_err(|e| DevCodeError::Config(e.to_string()))?;
-        close_dangling_tool_calls(&mut messages);
-        let archive_path = conversation::archive_path(&self.root, &id);
-        let archive = match conversation::load_archive_with_metadata(&self.root, &id) {
+        let mut rec = conversation::load_record(&self.root, id)
+            .map_err(|e| DevCodeError::Config(e.to_string()))?;
+        close_dangling_tool_calls(&mut rec.messages);
+        let archive_path = conversation::archive_path(&self.root, &rec.id);
+        let archive = match conversation::load_archive_with_turns(&self.root, &rec.id) {
             Ok(archive) => Some(archive),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
@@ -813,29 +876,65 @@ impl Session {
             }
         };
         let has_archive = archive.is_some();
-        let (full_history, archived_results) =
-            archive.unwrap_or_else(|| (messages.clone(), Vec::new()));
+        let (full_history, archived_results, archived_turns) =
+            archive.unwrap_or_else(|| (rec.messages.clone(), Vec::new(), Vec::new()));
         let tool_results = if archived_results.is_empty() {
-            tool_results
+            rec.tool_results
         } else {
             archived_results
         };
-        let (id, parent_id, branched_at_turn) = if fork {
-            let branch_turn = full_history
+        let loaded_turns = if !archived_turns.is_empty() {
+            archived_turns
+        } else if !has_archive && !rec.turn_boundaries.is_empty() {
+            rec.turn_boundaries
+        } else {
+            Vec::new()
+        };
+        let restored_snapshots: Vec<TurnSnapshot> = if !loaded_turns.is_empty() {
+            loaded_turns
+                .into_iter()
+                .filter(|t| t.msg_index < full_history.len())
+                .map(|t| TurnSnapshot {
+                    msg_index: t.msg_index,
+                    checkpoint: None,
+                    tasks: t.tasks,
+                })
+                .collect()
+        } else {
+            full_history
                 .iter()
-                .filter(|m| m.role == agent::Role::User && m.tool_call_id.is_none())
-                .count();
+                .enumerate()
+                .filter(|(_, m)| {
+                    m.role == agent::Role::User
+                        && m.tool_call_id.is_none()
+                        && !is_internal_loop_nudge(m)
+                })
+                .map(|(msg_index, _)| TurnSnapshot {
+                    msg_index,
+                    checkpoint: None,
+                    tasks: None,
+                })
+                .collect()
+        };
+        let (id, parent_id, branched_at_turn) = if fork {
+            let branch_turn = restored_snapshots.len();
+            let fork_turns_main =
+                saved_turns_for(&restored_snapshots, &rec.messages, &full_history);
             let fork_id = loop {
                 let candidate = conversation::new_id();
-                match conversation::save_fork_with_lineage(
+                match conversation::save_record(
                     &self.root,
-                    &candidate,
-                    &title,
-                    &messages,
-                    &tasks,
-                    &tool_results,
-                    Some(&id),
-                    Some(branch_turn),
+                    &conversation::SaveRecord {
+                        id: &candidate,
+                        title: &rec.title,
+                        messages: &rec.messages,
+                        tasks: &rec.tasks,
+                        tool_results: &tool_results,
+                        parent_id: Some(&rec.id),
+                        branched_at_turn: Some(branch_turn),
+                        turn_boundaries: &fork_turns_main,
+                    },
+                    true,
                 ) {
                     Ok(()) => break candidate,
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -843,39 +942,32 @@ impl Session {
                 }
             };
             if has_archive {
-                conversation::save_archive_with_metadata(
+                let fork_turns_arch =
+                    saved_turns_for(&restored_snapshots, &full_history, &full_history);
+                conversation::save_archive_with_turns(
                     &self.root,
                     &fork_id,
                     &full_history,
                     &tool_results,
+                    &fork_turns_arch,
                 )
                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
             }
-            (fork_id, Some(id), Some(branch_turn))
+            (fork_id, Some(rec.id), Some(branch_turn))
         } else {
-            (id, loaded_parent, loaded_branch)
+            (rec.id, rec.parent_id, rec.branched_at_turn)
         };
-        self.history = messages;
+        self.history = rec.messages;
         self.full_history = full_history;
         if let Some(tracker) = self.tools.task_tracker() {
-            tracker.replace(tasks);
+            tracker.replace(rec.tasks);
         }
         self.conversation = id;
-        self.title = title;
+        self.title = rec.title;
         self.tool_results = tool_results;
         self.parent_id = parent_id;
         self.branched_at_turn = branched_at_turn;
-        self.turn_snapshots = self
-            .full_history
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.role == agent::Role::User && m.tool_call_id.is_none())
-            .map(|(msg_index, _)| TurnSnapshot {
-                msg_index,
-                checkpoint: None,
-                tasks: None,
-            })
-            .collect();
+        self.turn_snapshots = restored_snapshots;
         let recovered = recover_tool_results(&self.full_history);
         if self.tool_results.len() < recovered.len() {
             self.tool_results
@@ -993,17 +1085,23 @@ impl Session {
                 } else {
                     self.title.clone()
                 };
+                let next_snapshots = self.turn_snapshots[..branch_turn].to_vec();
+                let fork_turns = saved_turns_for(&next_snapshots, &truncated_full, &truncated_full);
                 let fork_id = loop {
                     let candidate = conversation::new_id();
-                    match conversation::save_fork_with_lineage(
+                    match conversation::save_record(
                         &self.root,
-                        &candidate,
-                        &title,
-                        &truncated_full,
-                        &restored_tasks,
-                        &kept_results,
-                        Some(&parent),
-                        Some(branch_turn),
+                        &conversation::SaveRecord {
+                            id: &candidate,
+                            title: &title,
+                            messages: &truncated_full,
+                            tasks: &restored_tasks,
+                            tool_results: &kept_results,
+                            parent_id: Some(&parent),
+                            branched_at_turn: Some(branch_turn),
+                            turn_boundaries: &fork_turns,
+                        },
+                        true,
                     ) {
                         Ok(()) => break candidate,
                         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1017,7 +1115,7 @@ impl Session {
                 self.history = truncated_full.clone();
                 self.full_history = truncated_full;
                 self.tool_results = kept_results;
-                self.turn_snapshots.truncate(branch_turn);
+                self.turn_snapshots = next_snapshots;
                 if let Some(tracker) = self.tools.task_tracker() {
                     tracker.replace(restored_tasks);
                 }
@@ -1031,14 +1129,67 @@ impl Session {
                 })
             }
             RewindMode::ConversationOnly | RewindMode::ConversationAndFiles => {
-                let archive_exists =
-                    conversation::archive_path(&self.root, &self.conversation).exists();
+                let conv_path = conversation::path(&self.root, &self.conversation)
+                    .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                let archive_path = conversation::archive_path(&self.root, &self.conversation);
+                let archive_exists = archive_path.exists();
                 if archive_exists {
                     conversation::load_archive_with_metadata(&self.root, &self.conversation)
                         .map_err(|e| {
                             DevCodeError::Config(format!("failed to verify rewind archive: {e}"))
                         })?;
                 }
+                let prev_conv = std::fs::read(&conv_path).ok();
+                let prev_archive = archive_exists
+                    .then(|| std::fs::read(&archive_path).ok())
+                    .flatten();
+                let next_title = if truncated_full.is_empty() {
+                    String::new()
+                } else {
+                    self.title.clone()
+                };
+                let next_snapshots = self.turn_snapshots[..turn - 1].to_vec();
+                let next_turns = saved_turns_for(&next_snapshots, &truncated_full, &truncated_full);
+
+                // Persist conversation and archive before rolling back workspace files or pruning
+                // manifests, so any persistence failure leaves files and manifests untouched.
+                conversation::save_record(
+                    &self.root,
+                    &conversation::SaveRecord {
+                        id: &self.conversation,
+                        title: &next_title,
+                        messages: &truncated_full,
+                        tasks: &restored_tasks,
+                        tool_results: &kept_results,
+                        parent_id: self.parent_id.as_deref(),
+                        branched_at_turn: self.branched_at_turn,
+                        turn_boundaries: &next_turns,
+                    },
+                    false,
+                )
+                .map_err(|e| {
+                    DevCodeError::Config(format!("failed to save rewound conversation: {e}"))
+                })?;
+                if archive_exists {
+                    if let Err(e) = conversation::save_archive_with_turns(
+                        &self.root,
+                        &self.conversation,
+                        &truncated_full,
+                        &kept_results,
+                        &next_turns,
+                    ) {
+                        let _ = conversation::restore_raw(
+                            &self.root,
+                            &self.conversation,
+                            prev_conv.as_deref(),
+                            None,
+                        );
+                        return Err(DevCodeError::Config(format!(
+                            "failed to save rewound archive: {e}"
+                        )));
+                    }
+                }
+
                 let mut rolled_back_files = 0usize;
                 if mode == RewindMode::ConversationAndFiles {
                     if let Some((cur_sess, cur_step)) = self.current_manifest_checkpoint() {
@@ -1046,56 +1197,44 @@ impl Session {
                             self.checkpoint_for_turn(turn - 1, &cur_sess)
                         {
                             if cp_sess == cur_sess && cur_step > cp_step {
-                                let report =
-                                    manifest::rollback(&self.root, &cp_sess, Some(cp_step + 1))
-                                        .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                                manifest::prune_manifests_from(&self.root, &cp_sess, cp_step + 1)
+                                let rollback_res = (|| -> Result<usize, DevCodeError> {
+                                    let report =
+                                        manifest::rollback(&self.root, &cp_sess, Some(cp_step + 1))
+                                            .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                                    manifest::prune_manifests_from(
+                                        &self.root,
+                                        &cp_sess,
+                                        cp_step + 1,
+                                    )
                                     .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                                if let Some(shared) = &self.tools.context {
-                                    if let Ok(mut ctx) = shared.lock() {
-                                        ctx.step = cp_step;
-                                        ctx.last_diff = None;
+                                    if let Some(shared) = &self.tools.context {
+                                        if let Ok(mut ctx) = shared.lock() {
+                                            ctx.step = cp_step;
+                                            ctx.last_diff = None;
+                                        }
+                                    }
+                                    Ok(report.restored_paths.len() + report.removed_paths.len())
+                                })();
+                                match rollback_res {
+                                    Ok(count) => rolled_back_files = count,
+                                    Err(err) => {
+                                        let _ = conversation::restore_raw(
+                                            &self.root,
+                                            &self.conversation,
+                                            prev_conv.as_deref(),
+                                            prev_archive.as_deref(),
+                                        );
+                                        return Err(err);
                                     }
                                 }
-                                rolled_back_files =
-                                    report.restored_paths.len() + report.removed_paths.len();
                             }
                         }
                     }
                 }
-                let next_title = if truncated_full.is_empty() {
-                    String::new()
-                } else {
-                    self.title.clone()
-                };
-                conversation::save_with_lineage(
-                    &self.root,
-                    &self.conversation,
-                    &next_title,
-                    &truncated_full,
-                    &restored_tasks,
-                    &kept_results,
-                    self.parent_id.as_deref(),
-                    self.branched_at_turn,
-                )
-                .map_err(|e| {
-                    DevCodeError::Config(format!("failed to save rewound conversation: {e}"))
-                })?;
-                if archive_exists {
-                    conversation::save_archive_with_metadata(
-                        &self.root,
-                        &self.conversation,
-                        &truncated_full,
-                        &kept_results,
-                    )
-                    .map_err(|e| {
-                        DevCodeError::Config(format!("failed to save rewound archive: {e}"))
-                    })?;
-                }
                 self.history = truncated_full.clone();
                 self.full_history = truncated_full;
                 self.tool_results = kept_results;
-                self.turn_snapshots.truncate(turn - 1);
+                self.turn_snapshots = next_snapshots;
                 self.title = next_title;
                 if let Some(tracker) = self.tools.task_tracker() {
                     tracker.replace(restored_tasks);

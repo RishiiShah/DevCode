@@ -829,3 +829,159 @@ fn compact_and_tasks_keep_lineage_and_rewind_propagates_archive_errors() {
         "v1\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn rewind_persistence_failure_leaves_files_and_manifests_intact() {
+    use devcode::agent::ToolCall;
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestorePerms(std::path::PathBuf, u32);
+    impl Drop for RestorePerms {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("note.txt"), "v0\n").unwrap();
+
+    let mut s = build_session(
+        root,
+        &["note.txt"],
+        vec![
+            Ok(Response {
+                text: None,
+                tool_calls: vec![ToolCall {
+                    id: "e1".into(),
+                    thought_signature: None,
+                    name: "edit_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "note.txt",
+                        "old_string": "v0",
+                        "new_string": "v1"
+                    })
+                    .to_string(),
+                }],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: Some("edited".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+        ],
+    );
+    s.prompt("edit note").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v1\n"
+    );
+    let conv_id = s.conversations()[0].id.clone();
+    s.compact().unwrap();
+    let prev_record = conversation::load_record(root, &conv_id).unwrap();
+
+    // Archive remains readable for preflight verification, while directory becomes read-only so
+    // writing the rewound archive fails AFTER conversation save.
+    let archive_file = conversation::archive_path(root, &conv_id);
+    let archive_dir = archive_file.parent().unwrap().to_path_buf();
+    let orig_mode = std::fs::metadata(&archive_dir)
+        .unwrap()
+        .permissions()
+        .mode();
+    let guard = RestorePerms(archive_dir.clone(), orig_mode);
+    std::fs::set_permissions(&archive_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let err = s
+        .rewind_to(1, devcode::RewindMode::ConversationAndFiles)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("failed to save rewound archive"),
+        "unexpected error: {err}"
+    );
+    // File and saved conversation must remain untouched until persistence completes.
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v1\n"
+    );
+    let after_err = conversation::load_record(root, &conv_id).unwrap();
+    assert_eq!(after_err.messages, prev_record.messages);
+    assert_eq!(after_err.turn_boundaries.len(), 1);
+    assert_eq!(s.rewind_points().len(), 1);
+
+    drop(guard);
+    let rw = s
+        .rewind_to(1, devcode::RewindMode::ConversationAndFiles)
+        .unwrap();
+    assert_eq!(rw.rolled_back_files, 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v0\n"
+    );
+}
+
+#[test]
+fn resume_preserves_genuine_turn_boundaries_and_manual_tasks() {
+    use devcode::discipline::TaskItem;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    let mut s1 = build_session(
+        root,
+        &[],
+        vec![
+            Ok(Response {
+                text: Some("first ok".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+            Err(ModelError::FormatError("bad json".into())),
+            Ok(Response {
+                text: Some("second recovered".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: Some("third ok".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+        ],
+    );
+    s1.prompt("turn one").unwrap();
+    let mut m1 = TaskItem::new("m1", "manual task 1");
+    m1.required = false;
+    s1.add_task(m1).unwrap();
+    s1.prompt("turn two").unwrap();
+    let mut m2 = TaskItem::new("m2", "manual task 2");
+    m2.required = false;
+    s1.add_task(m2).unwrap();
+    s1.prompt("turn three").unwrap();
+
+    let conv_id = s1.conversations()[0].id.clone();
+    let pts1: Vec<String> = s1.rewind_points().into_iter().map(|p| p.prompt).collect();
+    assert_eq!(pts1, vec!["turn one", "turn two", "turn three"]);
+
+    // Resume on a fresh Session: internal Format error nudge stays excluded from rewind points,
+    // and manual `/tasks` states are preserved per turn.
+    let mut s2 = build_session(root, &[], vec![]);
+    s2.resume(&conv_id).unwrap();
+    let pts2: Vec<String> = s2.rewind_points().into_iter().map(|p| p.prompt).collect();
+    assert_eq!(pts2, vec!["turn one", "turn two", "turn three"]);
+
+    s2.rewind_to(3, devcode::RewindMode::ConversationOnly)
+        .unwrap();
+    let ids_at_3: Vec<String> = s2.tasks().items.into_iter().map(|t| t.id).collect();
+    assert_eq!(ids_at_3, vec!["m1", "m2"]);
+
+    s2.rewind_to(2, devcode::RewindMode::ConversationOnly)
+        .unwrap();
+    let ids_at_2: Vec<String> = s2.tasks().items.into_iter().map(|t| t.id).collect();
+    assert_eq!(ids_at_2, vec!["m1"]);
+
+    s2.rewind_to(1, devcode::RewindMode::ConversationOnly)
+        .unwrap();
+    assert!(s2.tasks().is_empty());
+}

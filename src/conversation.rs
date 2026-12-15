@@ -9,6 +9,39 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Persisted genuine user turn boundary and pre-turn task snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedTurn {
+    pub msg_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<TaskList>,
+}
+
+/// Complete record payload written to `<state>/conversations/<id>.json`.
+pub struct SaveRecord<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub messages: &'a [Message],
+    pub tasks: &'a TaskList,
+    pub tool_results: &'a [SavedToolResult],
+    pub parent_id: Option<&'a str>,
+    pub branched_at_turn: Option<usize>,
+    pub turn_boundaries: &'a [SavedTurn],
+}
+
+/// Complete record loaded from `<state>/conversations/<id>.json`.
+#[derive(Debug, Clone)]
+pub struct LoadedRecord {
+    pub id: String,
+    pub title: String,
+    pub messages: Vec<Message>,
+    pub tasks: TaskList,
+    pub tool_results: Vec<SavedToolResult>,
+    pub parent_id: Option<String>,
+    pub branched_at_turn: Option<usize>,
+    pub turn_boundaries: Vec<SavedTurn>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Saved {
     id: String,
@@ -24,6 +57,8 @@ struct Saved {
     parent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branched_at_turn: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    turn_boundaries: Vec<SavedTurn>,
 }
 
 /// Presentation-only result data; never included in model messages or provider context.
@@ -54,6 +89,30 @@ fn dir(root: &Path) -> PathBuf {
     crate::state::dir(root).join("conversations")
 }
 
+/// Path to the saved conversation JSON (outside the project root).
+pub fn path(root: &Path, id: &str) -> std::io::Result<PathBuf> {
+    validate_id(id)?;
+    Ok(dir(root).join(format!("{id}.json")))
+}
+
+/// Restores raw saved conversation and archive bytes atomically (rollback recovery helper).
+pub fn restore_raw(
+    root: &Path,
+    id: &str,
+    conv_bytes: Option<&[u8]>,
+    archive_bytes: Option<&[u8]>,
+) -> std::io::Result<()> {
+    validate_id(id)?;
+    if let Some(bytes) = conv_bytes {
+        atomic_write(&dir(root), &format!("{id}.json"), bytes)?;
+    }
+    if let Some(bytes) = archive_bytes {
+        let arch_dir = dir(root).join("archive");
+        atomic_write(&arch_dir, &format!("{id}.json"), bytes)?;
+    }
+    Ok(())
+}
+
 /// Archive path storing the full uncompacted conversation history outside `list()`.
 pub fn archive_path(root: &Path, id: &str) -> PathBuf {
     dir(root).join("archive").join(format!("{id}.json"))
@@ -70,6 +129,17 @@ pub fn save_archive_with_metadata(
     id: &str,
     messages: &[Message],
     tool_results: &[SavedToolResult],
+) -> std::io::Result<PathBuf> {
+    save_archive_with_turns(root, id, messages, tool_results, &[])
+}
+
+/// Saves full history, tool outcomes, and genuine user turn snapshots atomically.
+pub fn save_archive_with_turns(
+    root: &Path,
+    id: &str,
+    messages: &[Message],
+    tool_results: &[SavedToolResult],
+    turn_boundaries: &[SavedTurn],
 ) -> std::io::Result<PathBuf> {
     if id.is_empty() || id.contains(['/', '\\', '.']) {
         return Err(std::io::Error::new(
@@ -88,6 +158,7 @@ pub fn save_archive_with_metadata(
         tool_results: tool_results.to_vec(),
         parent_id: None,
         branched_at_turn: None,
+        turn_boundaries: turn_boundaries.to_vec(),
     };
     let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     let path = archive_path(root, id);
@@ -129,6 +200,15 @@ pub fn load_archive_with_metadata(
     root: &Path,
     id: &str,
 ) -> std::io::Result<(Vec<Message>, Vec<SavedToolResult>)> {
+    let (messages, tool_results, _) = load_archive_with_turns(root, id)?;
+    Ok((messages, tool_results))
+}
+
+/// Loads full history, tool outcomes, and genuine user turn snapshots from the archive.
+pub fn load_archive_with_turns(
+    root: &Path,
+    id: &str,
+) -> std::io::Result<(Vec<Message>, Vec<SavedToolResult>, Vec<SavedTurn>)> {
     if id.is_empty() || id.contains(['/', '\\', '.']) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -136,7 +216,7 @@ pub fn load_archive_with_metadata(
         ));
     }
     let saved = read_saved(&archive_path(root, id))?;
-    Ok((saved.messages, saved.tool_results))
+    Ok((saved.messages, saved.tool_results, saved.turn_boundaries))
 }
 
 fn now() -> u64 {
@@ -209,21 +289,45 @@ pub fn save_with_lineage(
     parent_id: Option<&str>,
     branched_at_turn: Option<usize>,
 ) -> std::io::Result<()> {
-    validate_id(id)?;
+    save_record(
+        root,
+        &SaveRecord {
+            id,
+            title,
+            messages,
+            tasks,
+            tool_results,
+            parent_id,
+            branched_at_turn,
+            turn_boundaries: &[],
+        },
+        false,
+    )
+}
+
+/// Writes or creates a complete conversation record atomically (`create_only` fails if exists).
+pub fn save_record(root: &Path, rec: &SaveRecord<'_>, create_only: bool) -> std::io::Result<()> {
+    validate_id(rec.id)?;
     let dir = dir(root);
     std::fs::create_dir_all(&dir)?;
     let saved = Saved {
-        id: id.to_string(),
+        id: rec.id.to_string(),
         updated: now(),
-        title: title.to_string(),
-        messages: messages.to_vec(),
-        tasks: tasks.clone(),
-        tool_results: tool_results.to_vec(),
-        parent_id: parent_id.map(str::to_owned),
-        branched_at_turn,
+        title: rec.title.to_string(),
+        messages: rec.messages.to_vec(),
+        tasks: rec.tasks.clone(),
+        tool_results: rec.tool_results.to_vec(),
+        parent_id: rec.parent_id.map(str::to_owned),
+        branched_at_turn: rec.branched_at_turn,
+        turn_boundaries: rec.turn_boundaries.to_vec(),
     };
     let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
-    atomic_write(&dir, &format!("{id}.json"), &json)
+    let filename = format!("{}.json", rec.id);
+    if create_only {
+        atomic_create(&dir, &filename, &json)
+    } else {
+        atomic_write(&dir, &filename, &json)
+    }
 }
 
 /// The conversation's id, title and messages.
@@ -252,6 +356,16 @@ pub fn load_with_metadata(root: &Path, id: &str) -> std::io::Result<Conversation
 
 /// Loads conversation metadata plus parent/branch lineage.
 pub fn load_with_lineage(root: &Path, id: &str) -> std::io::Result<ConversationWithLineage> {
+    let rec = load_record(root, id)?;
+    Ok((
+        (rec.id, rec.title, rec.messages, rec.tasks, rec.tool_results),
+        rec.parent_id,
+        rec.branched_at_turn,
+    ))
+}
+
+/// Loads the complete conversation record including genuine turn boundaries and task snapshots.
+pub fn load_record(root: &Path, id: &str) -> std::io::Result<LoadedRecord> {
     validate_id(id)?;
     let saved = read_saved(&dir(root).join(format!("{id}.json"))).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -260,17 +374,16 @@ pub fn load_with_lineage(root: &Path, id: &str) -> std::io::Result<ConversationW
             e
         }
     })?;
-    Ok((
-        (
-            saved.id,
-            saved.title,
-            saved.messages,
-            saved.tasks,
-            saved.tool_results,
-        ),
-        saved.parent_id,
-        saved.branched_at_turn,
-    ))
+    Ok(LoadedRecord {
+        id: saved.id,
+        title: saved.title,
+        messages: saved.messages,
+        tasks: saved.tasks,
+        tool_results: saved.tool_results,
+        parent_id: saved.parent_id,
+        branched_at_turn: saved.branched_at_turn,
+        turn_boundaries: saved.turn_boundaries,
+    })
 }
 
 fn validate_id(id: &str) -> std::io::Result<()> {
@@ -328,21 +441,20 @@ pub fn save_fork_with_lineage(
     parent_id: Option<&str>,
     branched_at_turn: Option<usize>,
 ) -> std::io::Result<()> {
-    validate_id(id)?;
-    let dir = dir(root);
-    std::fs::create_dir_all(&dir)?;
-    let saved = Saved {
-        id: id.to_string(),
-        updated: now(),
-        title: title.to_string(),
-        messages: messages.to_vec(),
-        tasks: tasks.clone(),
-        tool_results: tool_results.to_vec(),
-        parent_id: parent_id.map(str::to_owned),
-        branched_at_turn,
-    };
-    let bytes = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
-    atomic_create(&dir, &format!("{id}.json"), &bytes)
+    save_record(
+        root,
+        &SaveRecord {
+            id,
+            title,
+            messages,
+            tasks,
+            tool_results,
+            parent_id,
+            branched_at_turn,
+            turn_boundaries: &[],
+        },
+        true,
+    )
 }
 
 fn atomic_create(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
@@ -389,11 +501,14 @@ pub fn list(root: &Path) -> Vec<Summary> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
         .filter_map(|e| read_saved(&e.path()).ok())
         .map(|s| Summary {
-            turns: s
-                .messages
-                .iter()
-                .filter(|m| m.role == Role::User && m.tool_call_id.is_none())
-                .count(),
+            turns: if !s.turn_boundaries.is_empty() {
+                s.turn_boundaries.len()
+            } else {
+                s.messages
+                    .iter()
+                    .filter(|m| m.role == Role::User && m.tool_call_id.is_none())
+                    .count()
+            },
             unfinished_tasks: s.tasks.unfinished_required().len(),
             id: s.id,
             updated: s.updated,
