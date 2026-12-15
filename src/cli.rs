@@ -97,9 +97,12 @@ pub enum AuthCommand {
         name: Option<String>,
         #[arg(long)]
         with_stdin: bool,
-        /// Paste-code Google OAuth. Only `gemini` is supported.
+        /// OAuth login (`gemini`).
         #[arg(long)]
         oauth: bool,
+        /// Use RFC 8628 OAuth 2.0 device authorization grant (`gemini --oauth --device`).
+        #[arg(long)]
+        device: bool,
     },
     /// Select a stored credential. Does not change the provider.
     Switch { name: String },

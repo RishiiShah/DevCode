@@ -72,6 +72,7 @@ impl std::fmt::Debug for Get {
 }
 
 /// `Err` from `get` is corrupt keyring data. Callers must not read the file after that.
+#[cfg(test)]
 trait SecretBlob {
     fn get(&self) -> io::Result<Get>;
     fn set(&self, value: &str) -> io::Result<()>;
@@ -102,11 +103,11 @@ fn is_keyring_unavailable(err: &io::Error) -> bool {
 }
 
 pub fn load(dir: &Path) -> io::Result<BTreeMap<String, String>> {
-    load_from(dir, store_mode()?, &OsKeyring)
+    load_accounts_from(dir, store_mode()?, &OsKeyring)
 }
 
 pub fn save(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
-    save_from(dir, entries, store_mode()?, &OsKeyring)
+    save_accounts_from(dir, entries, store_mode()?, &OsKeyring)
 }
 
 /// Loads an auxiliary secret blob (e.g. OAuth tokens) respecting `DEVCODE_CREDENTIALS_STORE`.
@@ -279,6 +280,7 @@ fn save_file(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
     result
 }
 
+#[cfg(test)]
 fn load_from(
     dir: &Path,
     mode: StoreMode,
@@ -290,6 +292,7 @@ fn load_from(
     }
 }
 
+#[cfg(test)]
 fn save_from(
     dir: &Path,
     entries: &BTreeMap<String, String>,
@@ -302,6 +305,7 @@ fn save_from(
     }
 }
 
+#[cfg(test)]
 fn load_with(dir: &Path, blob: &impl SecretBlob) -> io::Result<BTreeMap<String, String>> {
     match blob.get()? {
         Get::Found(raw) => parse_entries(&raw),
@@ -309,6 +313,7 @@ fn load_with(dir: &Path, blob: &impl SecretBlob) -> io::Result<BTreeMap<String, 
     }
 }
 
+#[cfg(test)]
 fn save_with(
     dir: &Path,
     entries: &BTreeMap<String, String>,
@@ -326,6 +331,7 @@ fn save_with(
     }
 }
 
+#[cfg(test)]
 fn encode_entries(entries: &BTreeMap<String, String>) -> io::Result<String> {
     let mut json = serde_json::to_string(entries).map_err(io::Error::other)?;
     json.push('\n');
@@ -339,8 +345,128 @@ fn parse_entries(raw: &str) -> io::Result<BTreeMap<String, String>> {
 
 const KEYRING_SERVICE: &str = "devcode";
 const KEYRING_ACCOUNT: &str = "credentials";
+const KEYRING_INDEX_ACCOUNT: &str = "credentials-index";
+const KEYRING_SLOT_PREFIX: &str = "slot:";
 
 struct OsKeyring;
+
+trait AccountKeyring {
+    fn get_account(&self, account: &str) -> io::Result<Get>;
+    fn set_account(&self, account: &str, value: &str) -> io::Result<()>;
+    fn delete_account(&self, account: &str) -> io::Result<()>;
+}
+
+impl AccountKeyring for OsKeyring {
+    fn get_account(&self, account: &str) -> io::Result<Get> {
+        let entry = match keyring::Entry::new(KEYRING_SERVICE, account) {
+            Ok(entry) => entry,
+            Err(err) => return get_from_classified(classify(err)),
+        };
+        match entry.get_password() {
+            Ok(secret) => Ok(Get::Found(secret)),
+            Err(err) => get_from_classified(classify(err)),
+        }
+    }
+
+    fn set_account(&self, account: &str, value: &str) -> io::Result<()> {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, account).map_err(set_error)?;
+        entry.set_password(value).map_err(set_error)
+    }
+
+    fn delete_account(&self, account: &str) -> io::Result<()> {
+        let entry = match keyring::Entry::new(KEYRING_SERVICE, account) {
+            Ok(entry) => entry,
+            Err(err) => {
+                return match classify(err) {
+                    Classified::Missing | Classified::Unavailable(_) => Ok(()),
+                    Classified::Hard(e) => Err(e),
+                }
+            }
+        };
+        match entry.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(err) => match classify(err) {
+                Classified::Missing | Classified::Unavailable(_) => Ok(()),
+                Classified::Hard(e) => Err(e),
+            },
+        }
+    }
+}
+
+fn slot_keyring_account(slot: &str) -> String {
+    format!("{KEYRING_SLOT_PREFIX}{slot}")
+}
+
+fn load_accounts_from(
+    dir: &Path,
+    mode: StoreMode,
+    keyring: &impl AccountKeyring,
+) -> io::Result<BTreeMap<String, String>> {
+    match mode {
+        StoreMode::File => load_file(dir),
+        StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
+            Get::Found(raw) => {
+                let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
+                })?;
+                let mut entries = BTreeMap::new();
+                for slot in slots {
+                    if let Get::Found(secret) = keyring.get_account(&slot_keyring_account(&slot))? {
+                        entries.insert(slot, secret);
+                    }
+                }
+                Ok(entries)
+            }
+            Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
+                Get::Found(raw) => parse_entries(&raw),
+                Get::Missing | Get::Unavailable(_) => load_file(dir),
+            },
+            Get::Unavailable(_) => load_file(dir),
+        },
+    }
+}
+
+fn save_accounts_from(
+    dir: &Path,
+    entries: &BTreeMap<String, String>,
+    mode: StoreMode,
+    keyring: &impl AccountKeyring,
+) -> io::Result<()> {
+    match mode {
+        StoreMode::File => save_file(dir, entries),
+        StoreMode::Auto => {
+            let old_slots: Vec<String> = match keyring.get_account(KEYRING_INDEX_ACCOUNT) {
+                Ok(Get::Found(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            for (slot, secret) in entries {
+                match keyring.set_account(&slot_keyring_account(slot), secret) {
+                    Ok(()) => {}
+                    Err(err) if is_keyring_unavailable(&err) => return save_file(dir, entries),
+                    Err(err) => return Err(err),
+                }
+            }
+            let slots: Vec<&str> = entries.keys().map(String::as_str).collect();
+            let index_payload = serde_json::to_string(&slots).map_err(io::Error::other)?;
+            match keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload) {
+                Ok(()) => {}
+                Err(err) if is_keyring_unavailable(&err) => return save_file(dir, entries),
+                Err(err) => return Err(err),
+            }
+            for old in old_slots {
+                if !entries.contains_key(&old) {
+                    let _ = keyring.delete_account(&slot_keyring_account(&old));
+                }
+            }
+            let _ = keyring.delete_account(KEYRING_ACCOUNT);
+            match fs::remove_file(dir.join("credentials.json")) {
+                Ok(()) => Ok(()),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err),
+            }
+        }
+    }
+}
 
 enum Classified {
     Missing,
@@ -380,21 +506,14 @@ fn set_error(err: keyring::Error) -> io::Error {
     }
 }
 
+#[cfg(test)]
 impl SecretBlob for OsKeyring {
     fn get(&self) -> io::Result<Get> {
-        let entry = match keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
-            Ok(entry) => entry,
-            Err(err) => return get_from_classified(classify(err)),
-        };
-        match entry.get_password() {
-            Ok(secret) => Ok(Get::Found(secret)),
-            Err(err) => get_from_classified(classify(err)),
-        }
+        self.get_account(KEYRING_ACCOUNT)
     }
 
     fn set(&self, value: &str) -> io::Result<()> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(set_error)?;
-        entry.set_password(value).map_err(set_error)
+        self.set_account(KEYRING_ACCOUNT, value)
     }
 }
 
@@ -889,5 +1008,76 @@ mod tests {
         ));
         assert!(parse_store_mode(Some("")).is_err());
         assert!(parse_store_mode(Some("keyring")).is_err());
+    }
+
+    #[test]
+    fn per_account_keyring_stores_slots_separately_and_migrates_legacy_blob() {
+        #[derive(Default)]
+        struct MapKeyring {
+            data: Mutex<BTreeMap<String, String>>,
+        }
+        impl AccountKeyring for MapKeyring {
+            fn get_account(&self, account: &str) -> io::Result<Get> {
+                Ok(match self.data.lock().unwrap().get(account).cloned() {
+                    Some(v) => Get::Found(v),
+                    None => Get::Missing,
+                })
+            }
+            fn set_account(&self, account: &str, value: &str) -> io::Result<()> {
+                self.data
+                    .lock()
+                    .unwrap()
+                    .insert(account.to_string(), value.to_string());
+                Ok(())
+            }
+            fn delete_account(&self, account: &str) -> io::Result<()> {
+                self.data.lock().unwrap().remove(account);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let kr = MapKeyring::default();
+        // Legacy single blob still loads before migration.
+        kr.set_account(KEYRING_ACCOUNT, r#"{"nim":"legacy-secret"}"#)
+            .unwrap();
+        assert_eq!(
+            load_accounts_from(dir.path(), StoreMode::Auto, &kr)
+                .unwrap()
+                .get("nim")
+                .map(String::as_str),
+            Some("legacy-secret")
+        );
+
+        // Saving stores per-account `slot:*` entries and clears the shared legacy blob.
+        let mut multi = BTreeMap::new();
+        multi.insert("nim".into(), "nim-default-k".into());
+        multi.insert("nim:work".into(), "nim-work-k".into());
+        save_accounts_from(dir.path(), &multi, StoreMode::Auto, &kr).unwrap();
+        {
+            let map = kr.data.lock().unwrap();
+            assert!(!map.contains_key(KEYRING_ACCOUNT));
+            assert_eq!(
+                map.get("slot:nim").map(String::as_str),
+                Some("nim-default-k")
+            );
+            assert_eq!(
+                map.get("slot:nim:work").map(String::as_str),
+                Some("nim-work-k")
+            );
+        }
+        assert_eq!(
+            load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap(),
+            multi
+        );
+
+        // Removing a slot deletes its per-account keyring entry.
+        multi.remove("nim:work");
+        save_accounts_from(dir.path(), &multi, StoreMode::Auto, &kr).unwrap();
+        assert!(!kr.data.lock().unwrap().contains_key("slot:nim:work"));
+        assert_eq!(
+            load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap(),
+            multi
+        );
     }
 }

@@ -12,6 +12,7 @@ pub const CLIENT_SECRET: &str = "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";
 pub const REDIRECT_URI: &str = "https://codeassist.google.com/authcode";
 pub const AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+pub const DEFAULT_DEVICE_AUTH_URL: &str = "https://oauth2.googleapis.com/device/code";
 pub const OAUTH_FILE: &str = "oauth-gemini.json";
 pub const OAUTH_KEYRING_ACCOUNT: &str = "oauth-gemini";
 pub const OAUTH_SLOT: &str = "gemini:oauth";
@@ -33,6 +34,17 @@ pub struct GoogleTokens {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_in: Option<u64>,
+}
+
+/// RFC 8628 OAuth 2.0 Device Authorization response shown to the user before polling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceCodePrompt {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub verification_uri_complete: Option<String>,
+    pub expires_in: u64,
+    pub interval: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +329,154 @@ pub fn update_gemini_project_id(dir: &Path, project_id: &str) -> Result<(), Stri
 /// Exchange a paste-code and write `oauth-gemini.json`. Never touches `credentials.json`.
 pub fn login_gemini(dir: &Path, code: &str, token_url: &str, pkce: &Pkce) -> Result<(), String> {
     login_gemini_with_redirect(dir, code, token_url, pkce, REDIRECT_URI)
+}
+
+/// Starts an RFC 8628 device authorization session with `device_auth_url`.
+pub fn request_device_code(
+    device_auth_url: &str,
+    client_id: &str,
+    scopes: &[&str],
+) -> Result<DeviceCodePrompt, String> {
+    let scope = scopes.join(" ");
+    let response = ureq::post(device_auth_url)
+        .send_form(&[("client_id", client_id), ("scope", scope.as_str())]);
+    let response = match response {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => return Err(http_error(code, r)),
+        Err(err) => return Err(err.to_string()),
+    };
+    let value: serde_json::Value = response
+        .into_json()
+        .map_err(|e| format!("device authorization response: {e}"))?;
+    let device_code = value
+        .get("device_code")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "device authorization response missing device_code".to_string())?
+        .to_owned();
+    let user_code = value
+        .get("user_code")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "device authorization response missing user_code".to_string())?
+        .to_owned();
+    let verification_uri = value
+        .get("verification_uri")
+        .or_else(|| value.get("verification_url"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "device authorization response missing verification_uri".to_string())?
+        .to_owned();
+    let verification_uri_complete = value
+        .get("verification_uri_complete")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let expires_in = value
+        .get("expires_in")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(600);
+    let interval = value.get("interval").and_then(|v| v.as_u64()).unwrap_or(5);
+    Ok(DeviceCodePrompt {
+        device_code,
+        user_code,
+        verification_uri,
+        verification_uri_complete,
+        expires_in,
+        interval,
+    })
+}
+
+/// Polls an RFC 8628 token endpoint until authorization succeeds, fails, or times out.
+pub fn poll_device_token(
+    token_url: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    device_code: &str,
+    initial_interval: Duration,
+    timeout: Duration,
+) -> Result<GoogleTokens, String> {
+    let deadline = Instant::now() + timeout;
+    let mut interval = initial_interval;
+    loop {
+        if !interval.is_zero() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("device authorization timed out".into());
+            }
+            std::thread::sleep(interval.min(remaining));
+        }
+        let mut form: Vec<(&str, &str)> = vec![
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ("device_code", device_code),
+            ("client_id", client_id),
+        ];
+        if let Some(secret) = client_secret {
+            form.push(("client_secret", secret));
+        }
+        match ureq::post(token_url).send_form(&form) {
+            Ok(resp) => return parse_token_response(Ok(resp)),
+            Err(ureq::Error::Status(code, resp)) => {
+                let body = resp.into_string().unwrap_or_default();
+                let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
+                let err_code = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                match err_code {
+                    "authorization_pending" => continue,
+                    "slow_down" => {
+                        interval = interval.saturating_add(Duration::from_secs(5));
+                        continue;
+                    }
+                    "access_denied" => return Err("device authorization denied by user".into()),
+                    "expired_token" => return Err("device authorization code expired".into()),
+                    _ => {
+                        let desc = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("error_description"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if err_code.is_empty() {
+                            return Err(format!("HTTP {code}"));
+                        } else if desc.is_empty() {
+                            return Err(format!("HTTP {code}: {err_code}"));
+                        } else {
+                            return Err(format!("HTTP {code}: {err_code} {desc}"));
+                        }
+                    }
+                }
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+}
+
+/// Runs RFC 8628 device authorization for Gemini and saves `oauth-gemini.json`.
+pub fn login_gemini_device(
+    dir: &Path,
+    device_auth_url: &str,
+    token_url: &str,
+    notify_prompt: impl FnOnce(&DeviceCodePrompt),
+    poll_interval_override: Option<Duration>,
+) -> Result<DeviceCodePrompt, String> {
+    let prompt = request_device_code(device_auth_url, CLIENT_ID, SCOPES)?;
+    notify_prompt(&prompt);
+    let interval =
+        poll_interval_override.unwrap_or_else(|| Duration::from_secs(prompt.interval.max(1)));
+    let timeout = Duration::from_secs(prompt.expires_in.clamp(1, 600));
+    let tokens = poll_device_token(
+        token_url,
+        CLIENT_ID,
+        Some(CLIENT_SECRET),
+        &prompt.device_code,
+        interval,
+        timeout,
+    )?;
+    let existing_project = load_oauth(dir).ok().flatten().and_then(|s| s.project_id);
+    save_oauth(dir, &to_stored(&tokens, existing_project)).map_err(|e| e.to_string())?;
+    Ok(prompt)
 }
 
 pub fn login_gemini_with_redirect(

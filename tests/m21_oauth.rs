@@ -240,3 +240,79 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
         .unwrap_err()
         .contains("state mismatch"));
 }
+
+#[test]
+fn device_code_poll_handles_pending_slow_down_and_saves_oauth() {
+    use devcode::auth::login_gemini_device;
+
+    let (device_url, device_reqs) = scripted_server(vec![(
+        200,
+        serde_json::json!({
+            "device_code": "dev-code-123",
+            "user_code": "WXYZ-1234",
+            "verification_uri": "https://example.invalid/device",
+            "expires_in": 300,
+            "interval": 1
+        })
+        .to_string(),
+    )]);
+    let (token_url, token_reqs) = scripted_server(vec![
+        (400, r#"{"error":"authorization_pending"}"#.into()),
+        (428, r#"{"error":"slow_down"}"#.into()),
+        (
+            200,
+            r#"{"access_token":"ya29.device","refresh_token":"ref-device","expires_in":3600}"#
+                .into(),
+        ),
+    ]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut seen_code = String::new();
+    let prompt = login_gemini_device(
+        dir.path(),
+        &device_url,
+        &token_url,
+        |p| {
+            seen_code = p.user_code.clone();
+        },
+        Some(Duration::ZERO),
+    )
+    .unwrap();
+    assert_eq!(seen_code, "WXYZ-1234");
+    assert_eq!(prompt.verification_uri, "https://example.invalid/device");
+    assert_eq!(device_reqs.lock().unwrap().len(), 1);
+    assert_eq!(token_reqs.lock().unwrap().len(), 3);
+
+    let saved = valid_gemini_oauth(dir.path(), &token_url).unwrap().unwrap();
+    assert_eq!(saved.access_token, "ya29.device");
+    assert_eq!(saved.refresh_token.as_deref(), Some("ref-device"));
+}
+
+#[test]
+fn device_code_denied_returns_error_without_writing() {
+    use devcode::auth::login_gemini_device;
+
+    let (device_url, _) = scripted_server(vec![(
+        200,
+        serde_json::json!({
+            "device_code": "dev-code-deny",
+            "user_code": "DENY-0001",
+            "verification_uri": "https://example.invalid/device",
+            "expires_in": 60,
+            "interval": 1
+        })
+        .to_string(),
+    )]);
+    let (token_url, _) = scripted_server(vec![(400, r#"{"error":"access_denied"}"#.into())]);
+    let dir = tempfile::tempdir().unwrap();
+    let err = login_gemini_device(
+        dir.path(),
+        &device_url,
+        &token_url,
+        |_| {},
+        Some(Duration::ZERO),
+    )
+    .unwrap_err();
+    assert!(err.contains("denied"), "{err}");
+    assert!(!dir.path().join(OAUTH_FILE).exists());
+}

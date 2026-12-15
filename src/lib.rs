@@ -2035,6 +2035,7 @@ fn auth(
             name,
             with_stdin,
             oauth,
+            device,
         } => {
             let configured = resolve_config(root, cli)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?
@@ -2045,10 +2046,35 @@ fn auth(
                 .or_else(|| cli.provider.clone())
                 .or(configured)
                 .ok_or_else(|| DevCodeError::Config("connector name required".into()))?;
-            if *oauth && name != "gemini" {
+            if (*oauth || *device) && name != "gemini" {
                 return Err(DevCodeError::Config(
                     "oauth login is only supported for gemini".into(),
                 ));
+            }
+            if *device {
+                auth::login_gemini_device(
+                    &absolute,
+                    auth::DEFAULT_DEVICE_AUTH_URL,
+                    auth::DEFAULT_TOKEN_URL,
+                    |prompt| {
+                        if let Some(full) = &prompt.verification_uri_complete {
+                            eprintln!(
+                                "Open {} (or visit {} and enter code: {})",
+                                full, prompt.verification_uri, prompt.user_code
+                            );
+                        } else {
+                            eprintln!(
+                                "Visit {} and enter code: {}",
+                                prompt.verification_uri, prompt.user_code
+                            );
+                        }
+                    },
+                    None,
+                )
+                .map_err(DevCodeError::Config)?;
+                return Ok(vec![
+                    "saved google oauth tokens to oauth-gemini.json (active for gemini when no API key is set, or via `devcode auth switch gemini:oauth`)".into(),
+                ]);
             }
             if *oauth && name == "gemini" {
                 let pkce =
