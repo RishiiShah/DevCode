@@ -51,6 +51,7 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - Deferred work is defined in ATSE-1006-FUTURE; this section is current-scope only.
 
+2026-12-15 · U16 `/tree` and `/rewind` fixes: aligned per-turn checkpoints and task snapshots across resume and mid-run steering, propagated rewind persistence/archive errors before mutating session state, preserved branch lineage on manual `/compact` and `/tasks` writes, restored historical tasks on rewind/fork, and indexed `/tree` and `/resume` selection by filtered row index (`src/lib.rs`, `src/agent/{mod,loop_runner}.rs`, `src/discipline/tasks.rs`, `src/conversation.rs`, `src/tui/{app,fuzzy}.rs`, `tests/m42_sessions.rs`). Unit/integration tests, fmt, Clippy and full suite pass offline; interactive TTY verification remains open (U13).
 2026-12-14 · U16 `/tree` and `/rewind`: added `parent_id`/`branched_at_turn` conversation lineage and indented `/tree` picker, turn prompt checkpoints, double-`Esc` / `/rewind` modal with conversation-only, conversation-and-files (manifest rollback + `prune_manifests_from`), and fork modes (`src/conversation.rs`, `src/lib.rs`, `src/manifest/{mod,rollback}.rs`, `src/tui/{app,worker,view/modals}.rs`, `tests/m42_sessions.rs`). Unit/integration tests, fmt, Clippy and full suite run offline.
 2026-12-14 · U15 clipboard images: `Ctrl-V` (and empty bracketed pastes) attach bounded clipboard PNG/JPEG/GIF/WebP images on macOS (`osascript`) and Linux (`wl-paste`/`xclip`), previewed in the composer border, persisted in conversations, gated on `multimodal` capability, compacted cleanly, and encoded across OpenAI-compat (`image_url`), Anthropic (`image`), and Code Assist (`inlineData`) (`src/tui/{clipboard,app,worker,mod,view/composer}.rs`, `src/agent/{model,openai_compat,anthropic,code_assist,loop_runner}.rs`, `src/discipline/compaction.rs`, `src/lib.rs`). Unit tests, fmt, Clippy and full suite pass; physical clipboard paste and live vision endpoints unchecked.
 
@@ -165,8 +166,9 @@ Landed baseline:
   - *Landed*: guarded `!COMMAND`, compact text paste previews (MVP §M9.2), and `Ctrl-V` clipboard image attachments across OpenAI-compat, Anthropic, and Code Assist (`src/tui/clipboard.rs`). Optional Vim mode remains open.
 - [x] **U16a** Conversations saved per prompt to `<state>/conversations/`; `devcode -c`, `--resume [ID]`, `/resume` picker replays the transcript (ARCH §4.3; `src/conversation.rs`, `tests/m28_resume.rs`).
   - Harness state moved out of the workspace after `rm -rf` deleted `.devcode/blobs` (`tests/m27_snapshots.rs`).
-- [x] **U16** Session and compaction UI (bar: OpenCode, Pi, Codex, Cline; `RES-005`).
+- [ ] **U16** Session and compaction UI (bar: OpenCode, Pi, Codex, Cline; `RES-005`).
   - *Landed*: `/resume` picker (U16a), `/tree` branching UI, double-`Esc` / `/rewind` (conversation, conversation+files, fork), `/compact` trigger (DC-002), `/fork`, `/export`, atomic and corrupt-safe storage (DC-016).
+  - *Missing*: interactive TTY verification of `/tree` and `/rewind` rollback flows (U13).
 - [x] **U17** Approval, diff, and tool-card depth (bar: OpenCode, Codex, Kimi Code, Stakpak).
   - *Landed*: reject then type the correction, delivered mid-run (`SteerInbox`); standalone `/diff` viewer; per-file scoped edit approval (DC-017 part).
   - *Landed*: historical Ctrl-T cycling (`tui::app::tests::ctrl_t_cycles_through_historical_tool_cards`).

@@ -263,7 +263,19 @@ pub struct LoopLimits {
     pub tool_timeout: Option<Duration>,
     /// Optional image attachments paired with the initial user message.
     pub initial_images: Vec<crate::agent::ImageAttachment>,
+    /// Optional recorder capturing per-user-turn checkpoints and task snapshots during the run.
+    pub turn_boundaries: Option<TurnBoundaryRecorder>,
 }
+
+/// Snapshot of session state right as a genuine user turn (initial or steered) enters the loop.
+#[derive(Debug, Clone)]
+pub struct TurnBoundary {
+    pub msg_index: usize,
+    pub checkpoint: Option<(String, usize)>,
+    pub tasks: Option<crate::discipline::TaskList>,
+}
+
+pub type TurnBoundaryRecorder = Arc<Mutex<Vec<TurnBoundary>>>;
 
 impl LoopLimits {
     fn emit(&self, event: ProgressEvent) {
@@ -273,7 +285,12 @@ impl LoopLimits {
     }
 
     /// Moves messages the user sent during the run into the conversation. True if any came.
-    fn take_steering(&self, messages: &mut Vec<Message>) -> bool {
+    fn take_steering(
+        &self,
+        tools: &ToolRegistry,
+        messages: &mut Vec<Message>,
+        full_messages: &mut Vec<Message>,
+    ) -> bool {
         let Some(inbox) = &self.steer else {
             return false;
         };
@@ -282,7 +299,11 @@ impl LoopLimits {
             Err(_) => return false,
         };
         for text in &texts {
-            messages.push(Message::user(text.clone()));
+            let boundary_idx = full_messages.len();
+            let msg = Message::user(text.clone());
+            messages.push(msg.clone());
+            full_messages.push(msg);
+            record_turn_boundary(&self.turn_boundaries, tools, boundary_idx);
             self.emit(ProgressEvent::Steered { text: text.clone() });
         }
         !texts.is_empty()
@@ -314,7 +335,31 @@ impl Default for LoopLimits {
             initial_usage: Default::default(),
             tool_timeout: None,
             initial_images: Vec::new(),
+            turn_boundaries: None,
         }
+    }
+}
+
+fn record_turn_boundary(
+    recorder: &Option<TurnBoundaryRecorder>,
+    tools: &ToolRegistry,
+    msg_index: usize,
+) {
+    let Some(recorder) = recorder else {
+        return;
+    };
+    let checkpoint = tools
+        .context
+        .as_ref()
+        .and_then(|c| c.lock().ok())
+        .map(|c| (c.session.clone(), c.step));
+    let tasks = tools.task_tracker().map(|t| t.snapshot());
+    if let Ok(mut list) = recorder.lock() {
+        list.push(TurnBoundary {
+            msg_index,
+            checkpoint,
+            tasks,
+        });
     }
 }
 
@@ -463,11 +508,12 @@ fn run_loop(
     let mut active_reads: Vec<ActiveRead> = Vec::new();
 
     let mut messages = limits.history.clone();
-    messages.push(Message::user_with_images(
-        initial_user_message,
-        limits.initial_images.clone(),
-    ));
+    let initial_idx = messages.len();
+    let initial_user =
+        Message::user_with_images(initial_user_message, limits.initial_images.clone());
+    messages.push(initial_user.clone());
     let mut full_messages = messages.clone();
+    record_turn_boundary(&limits.turn_boundaries, tools, initial_idx);
     let mut compacted_in_run = false;
     let mut tool_output_bounded = false;
     // The tool log spans the whole session; this run's summary counts only its own entries.
@@ -563,11 +609,7 @@ fn run_loop(
             break ExitReason::TimeLimitExceeded;
         }
         if steps > 0 {
-            let before = messages.len();
-            limits.take_steering(&mut messages);
-            if messages.len() > before {
-                full_messages.extend_from_slice(&messages[before..]);
-            }
+            limits.take_steering(tools, &mut messages, &mut full_messages);
         }
 
         // Budget the complete next request before sending it: system prompt, every message
@@ -884,9 +926,7 @@ fn run_loop(
                 messages.push(msg);
             }
             // A message sent while the model wrote its answer continues the same run.
-            let before = messages.len();
-            if limits.take_steering(&mut messages) {
-                full_messages.extend_from_slice(&messages[before..]);
+            if limits.take_steering(tools, &mut messages, &mut full_messages) {
                 continue 'agent;
             }
             if profile == Profile::Build {

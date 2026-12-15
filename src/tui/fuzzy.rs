@@ -41,10 +41,10 @@ pub fn score(haystack: &str, needle: &str) -> i32 {
     }
 }
 
-/// Items with a positive fuzzy score for `needle`, highest score first (stable tie-break).
-pub fn filter_ranked<'a>(items: &'a [String], needle: &str) -> Vec<&'a str> {
+/// Indices of items matching `needle`, highest score first (stable tie-break).
+pub fn filter_ranked_indices(items: &[String], needle: &str) -> Vec<usize> {
     if needle.is_empty() {
-        return items.iter().map(String::as_str).collect();
+        return (0..items.len()).collect();
     }
     let mut hits: Vec<(usize, i32)> = items
         .iter()
@@ -55,7 +55,15 @@ pub fn filter_ranked<'a>(items: &'a [String], needle: &str) -> Vec<&'a str> {
         })
         .collect();
     hits.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    hits.into_iter().map(|(i, _)| items[i].as_str()).collect()
+    hits.into_iter().map(|(i, _)| i).collect()
+}
+
+/// Items with a positive fuzzy score for `needle`, highest score first (stable tie-break).
+pub fn filter_ranked<'a>(items: &'a [String], needle: &str) -> Vec<&'a str> {
+    filter_ranked_indices(items, needle)
+        .into_iter()
+        .map(|i| items[i].as_str())
+        .collect()
 }
 
 /// Bounded fuzzy file search for composer mentions. Honors hidden-file and ignore rules.

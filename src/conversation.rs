@@ -463,7 +463,10 @@ pub fn tree_rows(summaries: &[Summary], active_id: &str) -> Vec<(String, String)
                 .branched_at_turn
                 .map(|t| format!(" · from turn {t}"))
                 .unwrap_or_default();
-            let short_id: String = node.id.chars().take(8).collect();
+            let short_id: String = {
+                let tail: Vec<char> = node.id.chars().rev().take(8).collect();
+                tail.into_iter().rev().collect()
+            };
             let label = format!(
                 "{prefix}{branch}{active}{title}  ({turns}{branch_note} · {} · {short_id})",
                 age(node.updated)

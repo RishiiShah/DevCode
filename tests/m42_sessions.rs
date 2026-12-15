@@ -508,3 +508,324 @@ fn rewind_restores_conversation_and_manifest_files_and_supports_branching() {
     );
     assert_eq!(s2.full_history().len(), 2);
 }
+
+fn build_session(
+    root: &std::path::Path,
+    scope_files: &[&str],
+    responses: Vec<Result<Response, ModelError>>,
+) -> Session {
+    use devcode::agent::{ScriptedModel, ToolCall};
+    let prompt = devcode::approval::ApprovalPrompt::new(std::io::empty(), Vec::new(), false, true);
+    let tools = devcode::tools::registry_with_context(devcode::tools::MutationContext::new(
+        root.to_path_buf(),
+        devcode::tools::new_session_id(),
+        prompt,
+    ));
+    tools
+        .execute(&ToolCall {
+            id: "scope".into(),
+            thought_signature: None,
+            name: "declare_scope".into(),
+            arguments: serde_json::json!({"files": scope_files, "reason": "test"}).to_string(),
+        })
+        .unwrap();
+    Session::new(
+        root.to_path_buf(),
+        Config::default(),
+        Profile::Build,
+        Box::new(ScriptedModel::new(responses)),
+        tools,
+    )
+}
+
+#[test]
+fn resume_then_edit_then_rewind_aligns_checkpoints_and_preserves_tasks() {
+    use devcode::agent::ToolCall;
+    use devcode::discipline::TaskItem;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("note.txt"), "v0\n").unwrap();
+
+    // Session 1 creates 2 historical turns and records task t1 before turn 2 finishes.
+    let mut s1 = build_session(
+        root,
+        &["note.txt"],
+        vec![
+            Ok(Response {
+                text: Some("ok1".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: None,
+                tool_calls: vec![ToolCall {
+                    id: "task1".into(),
+                    thought_signature: None,
+                    name: "update_tasks".into(),
+                    arguments: serde_json::json!({
+                        "tasks": [{"id": "t1", "title": "first task", "status": "completed"}]
+                    })
+                    .to_string(),
+                }],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: Some("ok2".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+        ],
+    );
+    s1.prompt("historical one").unwrap();
+    s1.prompt("historical two").unwrap();
+    let conv_id = s1.conversations()[0].id.clone();
+
+    // Session 2 resumes, edits on turn 3 with another task t2, and runs a read-only turn 4.
+    let mut s2 = build_session(
+        root,
+        &["note.txt"],
+        vec![
+            Ok(Response {
+                text: None,
+                tool_calls: vec![
+                    ToolCall {
+                        id: "e3".into(),
+                        thought_signature: None,
+                        name: "edit_file".into(),
+                        arguments: serde_json::json!({
+                            "path": "note.txt",
+                            "old_string": "v0",
+                            "new_string": "v1"
+                        })
+                        .to_string(),
+                    },
+                    ToolCall {
+                        id: "task2".into(),
+                        thought_signature: None,
+                        name: "update_tasks".into(),
+                        arguments: serde_json::json!({
+                            "tasks": [{"id": "t2", "title": "post-rewind task", "status": "pending", "required": false}]
+                        })
+                        .to_string(),
+                    },
+                ],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: Some("ok3".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: Some("ok4".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+        ],
+    );
+    s2.resume(&conv_id).unwrap();
+    s2.prompt("edit in turn three").unwrap();
+    let mut t3 = TaskItem::new("t3", "manual task after turn 3");
+    t3.required = false;
+    s2.add_task(t3).unwrap();
+    s2.prompt("readonly four").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v1\n"
+    );
+
+    let pts = s2.rewind_points();
+    assert_eq!(pts.len(), 4);
+    assert!(pts[2].has_file_edits);
+    assert!(
+        !pts[3].has_file_edits,
+        "read-only turn 4 should not inherit turn 3 edits: {pts:?}"
+    );
+
+    // Rewinding turn 4 leaves turn 3 edits and tasks intact.
+    s2.rewind_to(4, devcode::RewindMode::ConversationOnly)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v1\n"
+    );
+    assert_eq!(s2.tasks().items.len(), 3);
+
+    // Rewinding turn 3 restores note.txt and strips t2 & t3 while retaining pre-turn-3 t1.
+    let rw = s2
+        .rewind_to(3, devcode::RewindMode::ConversationAndFiles)
+        .unwrap();
+    assert_eq!(rw.prompt, "edit in turn three");
+    assert_eq!(rw.rolled_back_files, 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v0\n"
+    );
+    let task_ids: Vec<String> = s2.tasks().items.into_iter().map(|t| t.id).collect();
+    assert_eq!(task_ids, vec!["t1"]);
+}
+
+#[test]
+fn steering_during_run_aligns_checkpoints_for_rewind() {
+    use devcode::agent::{ProgressEvent, ProgressSink, ToolCall};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), "a0\n").unwrap();
+    std::fs::write(root.join("b.txt"), "b0\n").unwrap();
+
+    let mut s = build_session(
+        root,
+        &["a.txt", "b.txt"],
+        vec![
+            Ok(Response {
+                text: None,
+                tool_calls: vec![ToolCall {
+                    id: "ea".into(),
+                    thought_signature: None,
+                    name: "edit_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "a.txt",
+                        "old_string": "a0",
+                        "new_string": "a1"
+                    })
+                    .to_string(),
+                }],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: None,
+                tool_calls: vec![ToolCall {
+                    id: "eb".into(),
+                    thought_signature: None,
+                    name: "edit_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "b.txt",
+                        "old_string": "b0",
+                        "new_string": "b1"
+                    })
+                    .to_string(),
+                }],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: Some("done".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+        ],
+    );
+
+    let steer = s.steer.clone();
+    let steered = Arc::new(AtomicBool::new(false));
+    s.progress = Some(ProgressSink(Arc::new(move |ev| {
+        if matches!(ev, ProgressEvent::ToolResult { .. }) && !steered.swap(true, Ordering::SeqCst) {
+            steer.lock().unwrap().push("steer: also edit b".into());
+        }
+    })));
+
+    s.prompt("edit a first").unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a1\n");
+    assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "b1\n");
+
+    let pts = s.rewind_points();
+    assert_eq!(pts.len(), 2);
+    assert_eq!(pts[0].prompt, "edit a first");
+    assert_eq!(pts[1].prompt, "steer: also edit b");
+    assert!(pts[0].has_file_edits);
+    assert!(pts[1].has_file_edits);
+
+    // Rewinding to the steered turn undoes only b.txt while preserving turn 1's edit to a.txt.
+    let rw = s
+        .rewind_to(2, devcode::RewindMode::ConversationAndFiles)
+        .unwrap();
+    assert_eq!(rw.prompt, "steer: also edit b");
+    assert_eq!(rw.rolled_back_files, 1);
+    assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "a1\n");
+    assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "b0\n");
+}
+
+#[test]
+fn compact_and_tasks_keep_lineage_and_rewind_propagates_archive_errors() {
+    use devcode::agent::ToolCall;
+    use devcode::discipline::TaskItem;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("note.txt"), "v0\n").unwrap();
+
+    let mut s = build_session(
+        root,
+        &["note.txt"],
+        vec![
+            Ok(Response {
+                text: Some("turn 1 ok".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: None,
+                tool_calls: vec![ToolCall {
+                    id: "e1".into(),
+                    thought_signature: None,
+                    name: "edit_file".into(),
+                    arguments: serde_json::json!({
+                        "path": "note.txt",
+                        "old_string": "v0",
+                        "new_string": "v1"
+                    })
+                    .to_string(),
+                }],
+                usage: Usage::default(),
+            }),
+            Ok(Response {
+                text: Some("turn 2 edited".into()),
+                tool_calls: vec![],
+                usage: Usage::default(),
+            }),
+        ],
+    );
+    s.prompt("one").unwrap();
+    let parent_id = s.conversations()[0].id.clone();
+    s.prompt("two").unwrap();
+
+    // Fork at turn 2, check lineage, then run manual compaction & task update.
+    let fork_out = s.rewind_to(2, devcode::RewindMode::Fork).unwrap();
+    let child_id = fork_out.forked_id.unwrap();
+    assert!(s.tasks().is_empty());
+
+    s.add_task(TaskItem::new("manual", "keep lineage")).unwrap();
+    let (_, loaded_parent, loaded_branch) =
+        conversation::load_with_lineage(root, &child_id).unwrap();
+    assert_eq!(loaded_parent.as_deref(), Some(parent_id.as_str()));
+    assert_eq!(loaded_branch, Some(1));
+
+    let report = s.compact().unwrap();
+    assert!(report.compacted);
+    let (_, after_compact_parent, after_compact_branch) =
+        conversation::load_with_lineage(root, &child_id).unwrap();
+    assert_eq!(after_compact_parent.as_deref(), Some(parent_id.as_str()));
+    assert_eq!(after_compact_branch, Some(1));
+
+    // Corrupting the parent's archive makes ConversationAndFiles rewind fail without partial rollback.
+    s.resume(&parent_id).unwrap();
+    // Fresh turn so the archive exists for parent_id via compact().
+    s.compact().unwrap();
+    std::fs::write(conversation::archive_path(root, &parent_id), b"{corrupt").unwrap();
+    let err = s
+        .rewind_to(1, devcode::RewindMode::ConversationAndFiles)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("archive"),
+        "unexpected rewind error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("note.txt")).unwrap(),
+        "v1\n"
+    );
+}

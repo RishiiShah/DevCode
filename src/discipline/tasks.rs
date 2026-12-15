@@ -118,6 +118,30 @@ impl TaskList {
         self.items.len() != before
     }
 
+    /// Applies an `update_tasks` JSON payload; shared by live tool execution and rewind replay.
+    pub fn apply_update_json(&mut self, arguments: &str) -> Result<(), String> {
+        let args: UpdateTasksArgs =
+            serde_json::from_str(arguments).map_err(|e| format!("invalid arguments json: {e}"))?;
+        if args.replace {
+            self.items.clear();
+        }
+        for item in args.tasks {
+            if item.id.trim().is_empty() || item.title.trim().is_empty() {
+                return Err("task id and title must be non-empty".into());
+            }
+            self.upsert(item);
+        }
+        if let Some(patch) = args.update {
+            if !self.set_status(&patch.id, patch.status, patch.note) {
+                return Err(format!("unknown task id '{}'", patch.id));
+            }
+        }
+        for id in args.remove {
+            self.remove(&id);
+        }
+        Ok(())
+    }
+
     pub fn unfinished_required(&self) -> Vec<&TaskItem> {
         self.items
             .iter()
@@ -301,30 +325,14 @@ impl Tool for UpdateTasksTool {
     }
 
     fn execute(&self, arguments: &str) -> Result<String, String> {
-        let args: UpdateTasksArgs =
-            serde_json::from_str(arguments).map_err(|e| format!("invalid arguments json: {e}"))?;
         let mut list = self
             .tracker
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if args.replace {
-            list.items.clear();
-        }
-        for item in args.tasks {
-            if item.id.trim().is_empty() || item.title.trim().is_empty() {
-                return Err("task id and title must be non-empty".into());
-            }
-            list.upsert(item);
-        }
-        if let Some(patch) = args.update {
-            if !list.set_status(&patch.id, patch.status, patch.note) {
-                return Err(format!("unknown task id '{}'", patch.id));
-            }
-        }
-        for id in args.remove {
-            list.remove(&id);
-        }
+        let mut staged = list.clone();
+        staged.apply_update_json(arguments)?;
+        *list = staged;
         if list.is_empty() {
             Ok("Task list cleared (0 tasks).".into())
         } else {

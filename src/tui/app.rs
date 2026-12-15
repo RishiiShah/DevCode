@@ -110,6 +110,16 @@ pub enum PickKind {
 }
 
 impl Modal {
+    /// Original item indices matching the filter via fuzzy subsequence rank. Empty for non-pickers.
+    pub fn visible_indices(&self) -> Vec<usize> {
+        match self {
+            Modal::Picker { items, filter, .. } => {
+                super::fuzzy::filter_ranked_indices(items, filter)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Items matching the filter via fuzzy subsequence rank. Empty for non-pickers.
     pub fn visible(&self) -> Vec<&str> {
         match self {
@@ -1864,6 +1874,7 @@ impl App {
                         }
                     }
                     KeyCode::Enter => {
+                        let original_idx = modal.visible_indices().get(selected).copied();
                         let chosen = modal.visible().get(selected).map(|s| s.to_string());
                         // Nothing matches: for models, use the typed text as an id.
                         let chosen = chosen.or_else(|| {
@@ -1914,19 +1925,15 @@ impl App {
                                 (value != "default").then_some(value),
                             ))],
                             PickKind::Conversation => {
-                                let id = self
-                                    .conversations
-                                    .iter()
-                                    .find(|(label, _)| *label == value)
+                                let id = original_idx
+                                    .and_then(|idx| self.conversations.get(idx))
                                     .map(|(_, id)| id.clone())
                                     .unwrap_or_default();
                                 vec![Action::Send(Cmd::Resume(id))]
                             }
                             PickKind::Tree => {
-                                let id = self
-                                    .tree_items
-                                    .iter()
-                                    .find(|(label, _)| *label == value)
+                                let id = original_idx
+                                    .and_then(|idx| self.tree_items.get(idx))
                                     .map(|(_, id)| id.clone())
                                     .unwrap_or_default();
                                 vec![Action::Send(Cmd::Resume(id))]
@@ -5109,6 +5116,27 @@ mod tests {
         assert!(matches!(
             &pick_act[..],
             [Action::Send(Cmd::Resume(id))] if id == "c2"
+        ));
+    }
+
+    #[test]
+    fn tree_picker_distinguishes_identical_display_labels() {
+        let mut a = App::new(Profile::Ask, "nim · m".into(), None);
+        a.on_event(Ev::Tree(vec![
+            (
+                "└─ branch  (1 turn · just now · aabbccdd)".into(),
+                "first-id".into(),
+            ),
+            (
+                "└─ branch  (1 turn · just now · aabbccdd)".into(),
+                "second-id".into(),
+            ),
+        ]));
+        a.on_key(key(KeyCode::Down));
+        let chosen = a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            &chosen[..],
+            [Action::Send(Cmd::Resume(id))] if id == "second-id"
         ));
     }
 }

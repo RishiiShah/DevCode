@@ -11,7 +11,8 @@ pub mod tool;
 
 pub use loop_runner::{
     measure_prompt_overhead, run_agent_loop, run_agent_with_config, ExitReason, LoopLimits,
-    LoopResult, ProgressEvent, ProgressSink, SteerInbox, VerificationOutcome,
+    LoopResult, ProgressEvent, ProgressSink, SteerInbox, TurnBoundary, TurnBoundaryRecorder,
+    VerificationOutcome,
 };
 pub use model::{
     CancelToken, ImageAttachment, Message, Model, ModelError, Request, RequestOverhead,
