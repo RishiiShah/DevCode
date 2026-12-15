@@ -97,12 +97,24 @@ pub enum AuthCommand {
         name: Option<String>,
         #[arg(long)]
         with_stdin: bool,
-        /// OAuth login (`gemini`).
+        /// OAuth 2.0 PKCE login (`gemini`, or custom via `--client-id` / `DEVCODE_OAUTH_CLIENT_ID`).
         #[arg(long)]
         oauth: bool,
-        /// Use RFC 8628 OAuth 2.0 device authorization grant (`gemini --oauth --device`).
+        /// Use RFC 8628 OAuth 2.0 device authorization grant (`--device`).
         #[arg(long)]
         device: bool,
+        /// OAuth client id override (also `DEVCODE_OAUTH_CLIENT_ID`).
+        #[arg(long)]
+        client_id: Option<String>,
+        /// OAuth authorization endpoint override (also `DEVCODE_OAUTH_AUTHORIZE_URL`).
+        #[arg(long)]
+        auth_url: Option<String>,
+        /// OAuth token endpoint override (also `DEVCODE_OAUTH_TOKEN_URL`).
+        #[arg(long)]
+        token_url: Option<String>,
+        /// RFC 8628 device authorization endpoint override (also `DEVCODE_OAUTH_DEVICE_URL`).
+        #[arg(long)]
+        device_url: Option<String>,
     },
     /// Select a stored credential. Does not change the provider.
     Switch { name: String },

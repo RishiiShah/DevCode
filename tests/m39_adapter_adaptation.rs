@@ -320,6 +320,7 @@ fn code_assist_respects_capabilities_and_rejects_malformed_calls() {
             refresh_token: None,
             expires_at: None,
             project_id: Some("proj-1".into()),
+            ..Default::default()
         },
     )
     .unwrap();

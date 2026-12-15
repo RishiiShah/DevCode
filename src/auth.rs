@@ -23,6 +23,169 @@ const SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/userinfo.profile",
 ];
 
+/// Optional OAuth configuration overrides (CLI flags or `DEVCODE_OAUTH_*`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OAuthOverrides {
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub authorize_url: Option<String>,
+    pub token_url: Option<String>,
+    pub device_auth_url: Option<String>,
+    pub scopes: Option<Vec<String>>,
+}
+
+/// Resolved OAuth 2.0 client configuration for a connector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OAuthClient {
+    pub authorize_url: String,
+    pub token_url: String,
+    pub device_auth_url: Option<String>,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub redirect_uri: String,
+    pub scopes: Vec<String>,
+}
+
+pub fn validate_connector(connector: &str) -> Result<(), String> {
+    if connector.is_empty()
+        || connector.contains(['/', '\\', '.', ':'])
+        || !connector
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("invalid oauth connector '{connector}'"));
+    }
+    Ok(())
+}
+
+pub fn oauth_file(connector: &str) -> String {
+    format!("oauth-{connector}.json")
+}
+
+pub fn oauth_keyring_account(connector: &str) -> String {
+    format!("oauth-{connector}")
+}
+
+pub fn oauth_slot(connector: &str) -> String {
+    format!("{connector}:oauth")
+}
+
+impl OAuthClient {
+    /// Resolves OAuth endpoints and client credentials for `connector`.
+    /// Non-Gemini providers require `client_id` via flag or `DEVCODE_OAUTH_CLIENT_ID`.
+    pub fn for_connector(connector: &str, overrides: &OAuthOverrides) -> Result<Self, String> {
+        validate_connector(connector)?;
+        let env_opt = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        struct OAuthPreset {
+            auth: Option<&'static str>,
+            token: Option<&'static str>,
+            device: Option<&'static str>,
+            id: Option<&'static str>,
+            secret: Option<&'static str>,
+            redirect: &'static str,
+            scopes: &'static [&'static str],
+        }
+        let preset = match connector {
+            "gemini" => OAuthPreset {
+                auth: Some(AUTHORIZE_URL),
+                token: Some(DEFAULT_TOKEN_URL),
+                device: Some(DEFAULT_DEVICE_AUTH_URL),
+                id: Some(CLIENT_ID),
+                secret: Some(CLIENT_SECRET),
+                redirect: REDIRECT_URI,
+                scopes: SCOPES,
+            },
+            "anthropic" => OAuthPreset {
+                auth: Some("https://claude.ai/oauth/authorize"),
+                token: Some("https://console.anthropic.com/v1/oauth/token"),
+                device: None,
+                id: None,
+                secret: None,
+                redirect: "https://console.anthropic.com/oauth/code/callback",
+                scopes: &["org:create_api_key", "user:profile", "user:inference"],
+            },
+            "openai" => OAuthPreset {
+                auth: Some("https://auth.openai.com/oauth/authorize"),
+                token: Some("https://auth.openai.com/oauth/token"),
+                device: Some("https://auth.openai.com/api/accounts/deviceauth/usercode"),
+                id: None,
+                secret: None,
+                redirect: "http://127.0.0.1:1455/auth/callback",
+                scopes: &["openid", "profile", "email", "offline_access"],
+            },
+            _ => OAuthPreset {
+                auth: None,
+                token: None,
+                device: None,
+                id: None,
+                secret: None,
+                redirect: REDIRECT_URI,
+                scopes: &[],
+            },
+        };
+
+        let client_id = overrides
+            .client_id
+            .clone()
+            .or_else(|| env_opt("DEVCODE_OAUTH_CLIENT_ID"))
+            .or_else(|| preset.id.map(str::to_owned))
+            .ok_or_else(|| {
+                format!(
+                    "OAuth client_id required for '{connector}'; pass --client-id ID or set DEVCODE_OAUTH_CLIENT_ID"
+                )
+            })?;
+        let authorize_url = overrides
+            .authorize_url
+            .clone()
+            .or_else(|| env_opt("DEVCODE_OAUTH_AUTHORIZE_URL"))
+            .or_else(|| preset.auth.map(str::to_owned))
+            .ok_or_else(|| {
+                format!(
+                    "OAuth authorize_url required for '{connector}'; pass --auth-url URL or set DEVCODE_OAUTH_AUTHORIZE_URL"
+                )
+            })?;
+        let token_url = overrides
+            .token_url
+            .clone()
+            .or_else(|| env_opt("DEVCODE_OAUTH_TOKEN_URL"))
+            .or_else(|| preset.token.map(str::to_owned))
+            .ok_or_else(|| {
+                format!(
+                    "OAuth token_url required for '{connector}'; pass --token-url URL or set DEVCODE_OAUTH_TOKEN_URL"
+                )
+            })?;
+        let device_auth_url = overrides
+            .device_auth_url
+            .clone()
+            .or_else(|| env_opt("DEVCODE_OAUTH_DEVICE_URL"))
+            .or_else(|| preset.device.map(str::to_owned));
+        let client_secret = overrides
+            .client_secret
+            .clone()
+            .or_else(|| env_opt("DEVCODE_OAUTH_CLIENT_SECRET"))
+            .or_else(|| preset.secret.map(str::to_owned));
+        let scopes = overrides
+            .scopes
+            .clone()
+            .unwrap_or_else(|| preset.scopes.iter().map(|s| (*s).to_owned()).collect());
+
+        Ok(Self {
+            authorize_url,
+            token_url,
+            device_auth_url,
+            client_id,
+            client_secret,
+            redirect_uri: preset.redirect.to_owned(),
+            scopes,
+        })
+    }
+}
+
 pub struct Pkce {
     pub verifier: String,
     pub challenge: String,
@@ -47,7 +210,7 @@ pub struct DeviceCodePrompt {
     pub interval: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredOAuth {
     pub access_token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +219,10 @@ pub struct StoredOAuth {
     pub expires_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_url: Option<String>,
 }
 
 fn base64url_nopad(bytes: &[u8]) -> String {
@@ -129,22 +296,20 @@ pub fn generate_pkce() -> io::Result<Pkce> {
     })
 }
 
-pub fn authorize_url(pkce: &Pkce) -> String {
-    authorize_url_with_redirect(pkce, REDIRECT_URI)
-}
-
-pub fn authorize_url_with_redirect(pkce: &Pkce, redirect_uri: &str) -> String {
-    let scope = SCOPES.join(" ");
-    let fields = [
+pub fn authorize_url_for(client: &OAuthClient, pkce: &Pkce, redirect_uri: &str) -> String {
+    let scope = client.scopes.join(" ");
+    let mut fields = vec![
         ("response_type", "code"),
-        ("client_id", CLIENT_ID),
+        ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect_uri),
-        ("scope", scope.as_str()),
         ("code_challenge", pkce.challenge.as_str()),
         ("code_challenge_method", "S256"),
         ("access_type", "offline"),
         ("state", pkce.state.as_str()),
     ];
+    if !scope.is_empty() {
+        fields.push(("scope", scope.as_str()));
+    }
     let mut query = String::new();
     for (key, value) in fields {
         if !query.is_empty() {
@@ -154,7 +319,17 @@ pub fn authorize_url_with_redirect(pkce: &Pkce, redirect_uri: &str) -> String {
         query.push('=');
         query.push_str(&urlencode(value));
     }
-    format!("{AUTHORIZE_URL}?{query}")
+    format!("{}?{query}", client.authorize_url)
+}
+
+pub fn authorize_url(pkce: &Pkce) -> String {
+    authorize_url_with_redirect(pkce, REDIRECT_URI)
+}
+
+pub fn authorize_url_with_redirect(pkce: &Pkce, redirect_uri: &str) -> String {
+    let client = OAuthClient::for_connector("gemini", &OAuthOverrides::default())
+        .expect("gemini preset OAuthClient is built in");
+    authorize_url_for(&client, pkce, redirect_uri)
 }
 
 pub fn exchange_code(token_url: &str, code: &str, pkce: &Pkce) -> Result<GoogleTokens, String> {
@@ -167,24 +342,57 @@ pub fn exchange_code_with_redirect(
     pkce: &Pkce,
     redirect_uri: &str,
 ) -> Result<GoogleTokens, String> {
-    let response = ureq::post(token_url).send_form(&[
+    exchange_code_for_client(
+        token_url,
+        CLIENT_ID,
+        Some(CLIENT_SECRET),
+        code,
+        pkce,
+        redirect_uri,
+    )
+}
+
+pub fn exchange_code_for_client(
+    token_url: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    code: &str,
+    pkce: &Pkce,
+    redirect_uri: &str,
+) -> Result<GoogleTokens, String> {
+    let mut form = vec![
         ("grant_type", "authorization_code"),
         ("code", code),
         ("code_verifier", pkce.verifier.as_str()),
-        ("client_id", CLIENT_ID),
-        ("client_secret", CLIENT_SECRET),
+        ("client_id", client_id),
         ("redirect_uri", redirect_uri),
-    ]);
+    ];
+    if let Some(secret) = client_secret {
+        form.push(("client_secret", secret));
+    }
+    let response = ureq::post(token_url).send_form(&form);
     parse_token_response(response)
 }
 
 pub fn refresh_access_token(token_url: &str, refresh_token: &str) -> Result<GoogleTokens, String> {
-    let response = ureq::post(token_url).send_form(&[
+    refresh_access_token_for_client(token_url, CLIENT_ID, Some(CLIENT_SECRET), refresh_token)
+}
+
+pub fn refresh_access_token_for_client(
+    token_url: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    refresh_token: &str,
+) -> Result<GoogleTokens, String> {
+    let mut form = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
-        ("client_id", CLIENT_ID),
-        ("client_secret", CLIENT_SECRET),
-    ]);
+        ("client_id", client_id),
+    ];
+    if let Some(secret) = client_secret {
+        form.push(("client_secret", secret));
+    }
+    let response = ureq::post(token_url).send_form(&form);
     parse_token_response(response)
 }
 
@@ -245,31 +453,97 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-pub fn load_oauth(dir: &Path) -> io::Result<Option<StoredOAuth>> {
-    let Some(raw) = crate::credentials::load_aux_secret(dir, OAUTH_KEYRING_ACCOUNT, OAUTH_FILE)?
+pub fn load_oauth_for(dir: &Path, connector: &str) -> io::Result<Option<StoredOAuth>> {
+    validate_connector(connector).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let file = oauth_file(connector);
+    let Some(raw) =
+        crate::credentials::load_aux_secret(dir, &oauth_keyring_account(connector), &file)?
     else {
         return Ok(None);
     };
     let parsed = serde_json::from_str(&raw)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid oauth-gemini.json"))?;
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("invalid {file}")))?;
     Ok(Some(parsed))
+}
+
+/// Removes stored OAuth tokens for `connector` from every store they may live in.
+pub fn delete_oauth_for(dir: &Path, connector: &str) -> io::Result<()> {
+    validate_connector(connector).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    crate::credentials::delete_aux_secret(
+        dir,
+        &oauth_keyring_account(connector),
+        &oauth_file(connector),
+    )
+}
+
+pub fn has_oauth_for(dir: &Path, connector: &str) -> bool {
+    validate_connector(connector).is_ok()
+        && crate::credentials::has_aux_secret(
+            dir,
+            &oauth_keyring_account(connector),
+            &oauth_file(connector),
+        )
+}
+
+/// All `<connector>:oauth` slots that currently have stored OAuth tokens in `dir`.
+pub fn stored_oauth_slots(dir: &Path) -> Vec<String> {
+    let mut found = std::collections::BTreeSet::new();
+    for preset in &crate::config::PRESETS {
+        if has_oauth_for(dir, preset.name) {
+            found.insert(oauth_slot(preset.name));
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name();
+            if let Some(stem) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("oauth-"))
+                .and_then(|n| n.strip_suffix(".json"))
+            {
+                if has_oauth_for(dir, stem) {
+                    found.insert(oauth_slot(stem));
+                }
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+pub fn save_oauth_for(dir: &Path, connector: &str, stored: &StoredOAuth) -> io::Result<()> {
+    validate_connector(connector).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let payload = serde_json::to_string(stored).map_err(io::Error::other)?;
+    crate::credentials::save_aux_secret(
+        dir,
+        &oauth_keyring_account(connector),
+        &oauth_file(connector),
+        &payload,
+    )
+}
+
+pub fn load_oauth(dir: &Path) -> io::Result<Option<StoredOAuth>> {
+    load_oauth_for(dir, "gemini")
 }
 
 /// Removes stored Gemini OAuth tokens from every store they may live in.
 pub fn delete_oauth_gemini(dir: &Path) -> io::Result<()> {
-    crate::credentials::delete_aux_secret(dir, OAUTH_KEYRING_ACCOUNT, OAUTH_FILE)
+    delete_oauth_for(dir, "gemini")
 }
 
 pub fn has_oauth_gemini(dir: &Path) -> bool {
-    crate::credentials::has_aux_secret(dir, OAUTH_KEYRING_ACCOUNT, OAUTH_FILE)
+    has_oauth_for(dir, "gemini")
 }
 
 pub fn save_oauth(dir: &Path, stored: &StoredOAuth) -> io::Result<()> {
-    let payload = serde_json::to_string(stored).map_err(io::Error::other)?;
-    crate::credentials::save_aux_secret(dir, OAUTH_KEYRING_ACCOUNT, OAUTH_FILE, &payload)
+    save_oauth_for(dir, "gemini", stored)
 }
 
-fn to_stored(tokens: &GoogleTokens, project_id: Option<String>) -> StoredOAuth {
+fn to_stored(
+    tokens: &GoogleTokens,
+    project_id: Option<String>,
+    client_id: Option<String>,
+    token_url: Option<String>,
+) -> StoredOAuth {
     StoredOAuth {
         access_token: tokens.access_token.clone(),
         refresh_token: tokens.refresh_token.clone(),
@@ -277,7 +551,64 @@ fn to_stored(tokens: &GoogleTokens, project_id: Option<String>) -> StoredOAuth {
             .expires_in
             .map(|secs| now_secs().saturating_add(secs)),
         project_id,
+        client_id,
+        token_url,
     }
+}
+
+/// Returns a non-expired OAuth grant for `connector`, refreshing when expired/near-expiry.
+pub fn valid_oauth_for(dir: &Path, connector: &str) -> Result<Option<StoredOAuth>, String> {
+    let Some(stored) = load_oauth_for(dir, connector).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let still_valid = stored
+        .expires_at
+        .is_none_or(|exp| now_secs().saturating_add(60) < exp);
+    if still_valid {
+        return Ok(Some(stored));
+    }
+    let refresh = stored.refresh_token.as_deref().ok_or_else(|| {
+        format!("{connector} OAuth token expired; run `devcode auth login {connector} --oauth`")
+    })?;
+    let defaults = OAuthClient::for_connector(
+        connector,
+        &OAuthOverrides {
+            client_id: stored.client_id.clone(),
+            token_url: stored.token_url.clone(),
+            ..Default::default()
+        },
+    )
+    .ok();
+    let token_url = stored
+        .token_url
+        .as_deref()
+        .or_else(|| defaults.as_ref().map(|c| c.token_url.as_str()))
+        .ok_or_else(|| {
+            format!("{connector} OAuth token expired and has no token_url for refresh")
+        })?;
+    let client_id = stored
+        .client_id
+        .as_deref()
+        .or_else(|| defaults.as_ref().map(|c| c.client_id.as_str()))
+        .ok_or_else(|| {
+            format!("{connector} OAuth token expired and has no client_id for refresh")
+        })?;
+    let client_secret = defaults.as_ref().and_then(|c| c.client_secret.as_deref());
+    let tokens = refresh_access_token_for_client(token_url, client_id, client_secret, refresh)?;
+    let updated = StoredOAuth {
+        access_token: tokens.access_token,
+        refresh_token: tokens
+            .refresh_token
+            .or_else(|| stored.refresh_token.clone()),
+        expires_at: tokens
+            .expires_in
+            .map(|secs| now_secs().saturating_add(secs)),
+        project_id: stored.project_id.clone(),
+        client_id: stored.client_id.clone(),
+        token_url: stored.token_url.clone(),
+    };
+    save_oauth_for(dir, connector, &updated).map_err(|e| e.to_string())?;
+    Ok(Some(updated))
 }
 
 /// Returns a non-expired Gemini OAuth grant, refreshing via `refresh_token` if expired/near-expiry.
@@ -313,6 +644,8 @@ pub fn force_refresh_gemini_oauth(
             .expires_in
             .map(|secs| now_secs().saturating_add(secs)),
         project_id: stored.project_id.clone(),
+        client_id: stored.client_id.clone(),
+        token_url: stored.token_url.clone(),
     };
     save_oauth(dir, &updated).map_err(|e| e.to_string())?;
     Ok(updated)
@@ -326,9 +659,61 @@ pub fn update_gemini_project_id(dir: &Path, project_id: &str) -> Result<(), Stri
     save_oauth(dir, &stored).map_err(|e| e.to_string())
 }
 
+/// Exchange an authorization code for any connector using `client` and save `oauth-<connector>.json`.
+pub fn login_oauth_with_redirect(
+    dir: &Path,
+    connector: &str,
+    code: &str,
+    pkce: &Pkce,
+    client: &OAuthClient,
+    redirect_uri: &str,
+) -> Result<(), String> {
+    let tokens = exchange_code_for_client(
+        &client.token_url,
+        &client.client_id,
+        client.client_secret.as_deref(),
+        code,
+        pkce,
+        redirect_uri,
+    )?;
+    let existing_project = load_oauth_for(dir, connector)
+        .ok()
+        .flatten()
+        .and_then(|s| s.project_id);
+    save_oauth_for(
+        dir,
+        connector,
+        &to_stored(
+            &tokens,
+            existing_project,
+            Some(client.client_id.clone()),
+            Some(client.token_url.clone()),
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Exchange a paste-code and write `oauth-gemini.json`. Never touches `credentials.json`.
 pub fn login_gemini(dir: &Path, code: &str, token_url: &str, pkce: &Pkce) -> Result<(), String> {
     login_gemini_with_redirect(dir, code, token_url, pkce, REDIRECT_URI)
+}
+
+pub fn login_gemini_with_redirect(
+    dir: &Path,
+    code: &str,
+    token_url: &str,
+    pkce: &Pkce,
+    redirect_uri: &str,
+) -> Result<(), String> {
+    let client = OAuthClient::for_connector(
+        "gemini",
+        &OAuthOverrides {
+            token_url: Some(token_url.to_owned()),
+            ..Default::default()
+        },
+    )?;
+    login_oauth_with_redirect(dir, "gemini", code, pkce, &client, redirect_uri)
 }
 
 /// Starts an RFC 8628 device authorization session with `device_auth_url`.
@@ -453,6 +838,49 @@ pub fn poll_device_token(
     }
 }
 
+/// Runs RFC 8628 device authorization for any `connector` and saves `oauth-<connector>.json`.
+pub fn login_oauth_device(
+    dir: &Path,
+    connector: &str,
+    client: &OAuthClient,
+    notify_prompt: impl FnOnce(&DeviceCodePrompt),
+    poll_interval_override: Option<Duration>,
+) -> Result<DeviceCodePrompt, String> {
+    let device_auth_url = client.device_auth_url.as_deref().ok_or_else(|| {
+        format!("device authorization URL missing for '{connector}'; pass --device-url URL")
+    })?;
+    let scopes: Vec<&str> = client.scopes.iter().map(String::as_str).collect();
+    let prompt = request_device_code(device_auth_url, &client.client_id, &scopes)?;
+    notify_prompt(&prompt);
+    let interval =
+        poll_interval_override.unwrap_or_else(|| Duration::from_secs(prompt.interval.max(1)));
+    let timeout = Duration::from_secs(prompt.expires_in.clamp(1, 600));
+    let tokens = poll_device_token(
+        &client.token_url,
+        &client.client_id,
+        client.client_secret.as_deref(),
+        &prompt.device_code,
+        interval,
+        timeout,
+    )?;
+    let existing_project = load_oauth_for(dir, connector)
+        .ok()
+        .flatten()
+        .and_then(|s| s.project_id);
+    save_oauth_for(
+        dir,
+        connector,
+        &to_stored(
+            &tokens,
+            existing_project,
+            Some(client.client_id.clone()),
+            Some(client.token_url.clone()),
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(prompt)
+}
+
 /// Runs RFC 8628 device authorization for Gemini and saves `oauth-gemini.json`.
 pub fn login_gemini_device(
     dir: &Path,
@@ -461,35 +889,21 @@ pub fn login_gemini_device(
     notify_prompt: impl FnOnce(&DeviceCodePrompt),
     poll_interval_override: Option<Duration>,
 ) -> Result<DeviceCodePrompt, String> {
-    let prompt = request_device_code(device_auth_url, CLIENT_ID, SCOPES)?;
-    notify_prompt(&prompt);
-    let interval =
-        poll_interval_override.unwrap_or_else(|| Duration::from_secs(prompt.interval.max(1)));
-    let timeout = Duration::from_secs(prompt.expires_in.clamp(1, 600));
-    let tokens = poll_device_token(
-        token_url,
-        CLIENT_ID,
-        Some(CLIENT_SECRET),
-        &prompt.device_code,
-        interval,
-        timeout,
+    let client = OAuthClient::for_connector(
+        "gemini",
+        &OAuthOverrides {
+            device_auth_url: Some(device_auth_url.to_owned()),
+            token_url: Some(token_url.to_owned()),
+            ..Default::default()
+        },
     )?;
-    let existing_project = load_oauth(dir).ok().flatten().and_then(|s| s.project_id);
-    save_oauth(dir, &to_stored(&tokens, existing_project)).map_err(|e| e.to_string())?;
-    Ok(prompt)
-}
-
-pub fn login_gemini_with_redirect(
-    dir: &Path,
-    code: &str,
-    token_url: &str,
-    pkce: &Pkce,
-    redirect_uri: &str,
-) -> Result<(), String> {
-    let tokens = exchange_code_with_redirect(token_url, code, pkce, redirect_uri)?;
-    let existing_project = load_oauth(dir).ok().flatten().and_then(|s| s.project_id);
-    save_oauth(dir, &to_stored(&tokens, existing_project)).map_err(|e| e.to_string())?;
-    Ok(())
+    login_oauth_device(
+        dir,
+        "gemini",
+        &client,
+        notify_prompt,
+        poll_interval_override,
+    )
 }
 
 /// Short-lived localhost callback listener for browser OAuth redirects.

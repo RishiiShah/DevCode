@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 pub struct Anthropic {
     config: ProviderConfig,
     key: String,
+    bearer_oauth: bool,
     client: ureq::Agent,
     last_request: Mutex<Option<Instant>>,
 }
@@ -114,56 +115,8 @@ impl Anthropic {
                 "extra_body cannot override model, messages, tools, stream, or system".into(),
             ));
         }
-        let key = if config.api_key_env.is_empty() {
-            None
-        } else {
-            std::env::var(&config.api_key_env)
-                .ok()
-                .filter(|key| !key.is_empty())
-        };
-        // Without an env key, stored_key below already resolves the selected slot.
-        let key = key.map(|env_key| {
-            config
-                .connector
-                .as_deref()
-                .and_then(crate::credentials::switched_key)
-                .unwrap_or(env_key)
-        });
-        let key = match key {
-            Some(key) => key,
-            None if config.connector.is_none() && config.api_key_env.is_empty() => String::new(),
-            None => {
-                let (label, stored) = if let Some(name) = &config.connector {
-                    let dir = crate::credentials::config_dir()
-                        .map_err(|e| ModelError::Other(e.to_string()))?;
-                    let root =
-                        std::env::current_dir().map_err(|e| ModelError::Other(e.to_string()))?;
-                    crate::credentials::ensure_outside_workspace(&root, &dir)
-                        .map_err(|e| ModelError::Other(e.to_string()))?;
-                    let stored = crate::credentials::stored_key(&dir, name)
-                        .map_err(|e| ModelError::Other(e.to_string()))?;
-                    let label = if stored.as_ref().is_some_and(|key| !key.is_empty()) {
-                        name.clone()
-                    } else {
-                        crate::credentials::selected_slot_name(&dir, name)
-                            .map_err(|e| ModelError::Other(e.to_string()))?
-                    };
-                    (label, stored)
-                } else {
-                    ("NAME".to_owned(), None)
-                };
-                stored.filter(|key| !key.is_empty()).ok_or_else(|| {
-                    ModelError::Other(format!(
-                        "run `devcode auth login {label}` or set {}",
-                        if config.api_key_env.is_empty() {
-                            "API_KEY_ENV"
-                        } else {
-                            &config.api_key_env
-                        }
-                    ))
-                })?
-            }
-        };
+        let resolved =
+            crate::credentials::resolve_provider_auth(&config).map_err(ModelError::Other)?;
         if config.max_rpm == Some(0) {
             return Err(ModelError::Other(
                 "provider.max_rpm must be positive".into(),
@@ -171,7 +124,8 @@ impl Anthropic {
         }
         Ok(Self {
             config,
-            key,
+            key: resolved.secret,
+            bearer_oauth: resolved.bearer_oauth,
             last_request: Mutex::new(None),
             client: ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(10))
@@ -535,16 +489,19 @@ impl Anthropic {
     }
 
     fn apply_headers(&self, call: ureq::Request, beta: Option<&str>) -> ureq::Request {
-        let mut call = call
-            .set("anthropic-version", "2023-06-01")
-            .set("content-type", "application/json");
-        if !self.key.is_empty() {
-            call = call.set("x-api-key", &self.key);
+        apply_anthropic_headers(call, &self.key, self.bearer_oauth, beta)
+    }
+
+    fn effective_beta(&self, with_thinking: bool) -> Option<String> {
+        let mut parts: Vec<String> = self.beta_header(with_thinking).into_iter().collect();
+        if self.bearer_oauth {
+            parts.push("oauth-2025-04-20".into());
         }
-        if let Some(beta) = beta {
-            call = call.set("anthropic-beta", beta);
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(","))
         }
-        call
     }
 
     fn complete_inner(
@@ -555,7 +512,7 @@ impl Anthropic {
         cancel: Option<&CancelToken>,
     ) -> Result<Response, ModelError> {
         let body = self.request_body(req, max_tokens)?;
-        let beta = self.beta_header(body.get("thinking").is_some());
+        let beta = self.effective_beta(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
         let mut http_retries = HttpRetries::default();
         loop {
@@ -566,19 +523,16 @@ impl Anthropic {
             let client = self.client.clone();
             let req_url = url.clone();
             let key = self.key.clone();
+            let bearer_oauth = self.bearer_oauth;
             let beta_val = beta.clone();
             let payload = body.clone();
             let rx = spawn_http_json(cancel, move |tx| {
-                let mut call = client
-                    .post(&req_url)
-                    .set("anthropic-version", "2023-06-01")
-                    .set("content-type", "application/json");
-                if !key.is_empty() {
-                    call = call.set("x-api-key", &key);
-                }
-                if let Some(b) = beta_val.as_deref() {
-                    call = call.set("anthropic-beta", b);
-                }
+                let call = apply_anthropic_headers(
+                    client.post(&req_url),
+                    &key,
+                    bearer_oauth,
+                    beta_val.as_deref(),
+                );
                 drive_ureq_response(call.send_json(payload), false, tx);
             });
             match rx.recv()? {
@@ -620,7 +574,7 @@ impl Anthropic {
     ) -> Result<Response, ModelError> {
         let mut body = self.request_body(req, None)?;
         body["stream"] = json!(true);
-        let beta = self.beta_header(body.get("thinking").is_some());
+        let beta = self.effective_beta(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
         let mut http_retries = HttpRetries::default();
         loop {
@@ -631,19 +585,16 @@ impl Anthropic {
             let client = self.client.clone();
             let req_url = url.clone();
             let key = self.key.clone();
+            let bearer_oauth = self.bearer_oauth;
             let beta_val = beta.clone();
             let payload = body.clone();
             let rx = spawn_http_json(cancel, move |tx| {
-                let mut call = client
-                    .post(&req_url)
-                    .set("anthropic-version", "2023-06-01")
-                    .set("content-type", "application/json");
-                if !key.is_empty() {
-                    call = call.set("x-api-key", &key);
-                }
-                if let Some(b) = beta_val.as_deref() {
-                    call = call.set("anthropic-beta", b);
-                }
+                let call = apply_anthropic_headers(
+                    client.post(&req_url),
+                    &key,
+                    bearer_oauth,
+                    beta_val.as_deref(),
+                );
                 drive_ureq_response(call.send_json(payload), true, tx);
             });
             match rx.recv()? {
@@ -1082,6 +1033,28 @@ impl Model for Anthropic {
     }
 }
 
+fn apply_anthropic_headers(
+    call: ureq::Request,
+    key: &str,
+    bearer_oauth: bool,
+    beta: Option<&str>,
+) -> ureq::Request {
+    let mut call = call
+        .set("anthropic-version", "2023-06-01")
+        .set("content-type", "application/json");
+    if !key.is_empty() {
+        if bearer_oauth {
+            call = call.set("Authorization", &format!("Bearer {key}"));
+        } else {
+            call = call.set("x-api-key", key);
+        }
+    }
+    if let Some(beta) = beta {
+        call = call.set("anthropic-beta", beta);
+    }
+    call
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1131,5 +1104,27 @@ mod tests {
         assert_eq!(blocks[0]["source"]["data"], "AQID");
         assert_eq!(blocks[1]["type"], "text");
         assert_eq!(blocks[1]["text"], "what is wrong?");
+    }
+
+    #[test]
+    fn oauth_bearer_mode_sets_authorization_and_oauth_beta() {
+        let model = Anthropic {
+            config: crate::config::provider_from_preset("anthropic").unwrap(),
+            key: "oauth-tok-abc".into(),
+            bearer_oauth: true,
+            client: ureq::Agent::new(),
+            last_request: Mutex::new(None),
+        };
+        assert_eq!(
+            model.effective_beta(true).as_deref(),
+            Some("interleaved-thinking-2025-05-14,oauth-2025-04-20")
+        );
+        let req = model.apply_headers(
+            model.client.post("http://127.0.0.1:9/v1/messages"),
+            model.effective_beta(false).as_deref(),
+        );
+        assert_eq!(req.header("authorization"), Some("Bearer oauth-tok-abc"));
+        assert!(req.header("x-api-key").is_none());
+        assert_eq!(req.header("anthropic-beta"), Some("oauth-2025-04-20"));
     }
 }

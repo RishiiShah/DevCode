@@ -115,6 +115,7 @@ fn code_assist_onboards_streams_reasoning_and_tool_calls() {
             refresh_token: Some("rt-1".into()),
             expires_at: None,
             project_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -242,6 +243,7 @@ fn code_assist_refreshes_on_401_and_supports_cancel() {
             refresh_token: Some("rt-2".into()),
             expires_at: None,
             project_id: Some("proj-cached".into()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -310,6 +312,7 @@ fn auth_switch_and_list_support_gemini_oauth_slot() {
             refresh_token: Some("rt-x".into()),
             expires_at: None,
             project_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -368,6 +371,7 @@ fn repeated_fallback_tool_ids_resolve_to_the_latest_call() {
             refresh_token: None,
             expires_at: None,
             project_id: Some("p".into()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -408,6 +412,7 @@ fn logout_gemini_oauth_removes_stored_tokens() {
             refresh_token: Some("rt-x".into()),
             expires_at: None,
             project_id: None,
+            ..Default::default()
         },
     )
     .unwrap();

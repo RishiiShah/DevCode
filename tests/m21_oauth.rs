@@ -156,10 +156,7 @@ fn oauth_rejects_non_gemini() {
         String::from_utf8_lossy(&output.stderr)
     );
     let err = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        err.contains("oauth login is only supported for gemini"),
-        "{err}"
-    );
+    assert!(err.contains("OAuth client_id required for 'nim'"), "{err}");
     assert!(!dir.join("credentials.json").exists());
     assert!(!dir.join(OAUTH_FILE).exists());
 }
@@ -174,6 +171,7 @@ fn expired_oauth_refreshes_automatically_and_preserves_refresh_token() {
             refresh_token: Some("keep-refresh".into()),
             expires_at: Some(1),
             project_id: Some("proj-123".into()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -315,4 +313,70 @@ fn device_code_denied_returns_error_without_writing() {
     .unwrap_err();
     assert!(err.contains("denied"), "{err}");
     assert!(!dir.path().join(OAUTH_FILE).exists());
+}
+
+#[test]
+fn non_gemini_oauth_saves_per_provider_slots_refreshes_and_lists() {
+    use devcode::auth::{
+        delete_oauth_for, has_oauth_for, login_oauth_with_redirect, oauth_file, oauth_slot,
+        stored_oauth_slots, valid_oauth_for, OAuthClient, OAuthOverrides,
+    };
+
+    // Without client_id, non-gemini OAuth requires explicit client_id rather than guessing one.
+    let err = OAuthClient::for_connector("anthropic", &OAuthOverrides::default()).unwrap_err();
+    assert!(err.contains("client_id required"), "{err}");
+
+    let (token_url, _) = scripted_server(vec![
+        (
+            200,
+            r#"{"access_token":"ant-oauth-1","refresh_token":"ant-ref-1","expires_in":10}"#.into(),
+        ),
+        (
+            200,
+            r#"{"access_token":"ant-oauth-2","refresh_token":"ant-ref-2","expires_in":3600}"#
+                .into(),
+        ),
+    ]);
+    let client = OAuthClient::for_connector(
+        "anthropic",
+        &OAuthOverrides {
+            client_id: Some("ant-client".into()),
+            token_url: Some(token_url),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    login_oauth_with_redirect(
+        dir.path(),
+        "anthropic",
+        "code-ant",
+        &pkce(),
+        &client,
+        &client.redirect_uri,
+    )
+    .unwrap();
+    assert!(dir.path().join(oauth_file("anthropic")).exists());
+    assert!(has_oauth_for(dir.path(), "anthropic"));
+    assert!(stored_oauth_slots(dir.path()).contains(&oauth_slot("anthropic")));
+
+    // Expires_in=10 triggers automatic refresh on valid_oauth_for using persisted client_id & token_url.
+    let refreshed = valid_oauth_for(dir.path(), "anthropic").unwrap().unwrap();
+    assert_eq!(refreshed.access_token, "ant-oauth-2");
+    assert_eq!(refreshed.refresh_token.as_deref(), Some("ant-ref-2"));
+
+    let lines = devcode::credentials::account_lines_with_oauth_slots(
+        &BTreeMap::new(),
+        Some("anthropic:oauth"),
+        &stored_oauth_slots(dir.path()),
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "anthropic:oauth  stored (oauth) *"),
+        "{lines:?}"
+    );
+
+    delete_oauth_for(dir.path(), "anthropic").unwrap();
+    assert!(!has_oauth_for(dir.path(), "anthropic"));
 }

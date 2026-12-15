@@ -577,6 +577,103 @@ pub fn switched_key(connector: &str) -> Option<String> {
     stored_key(&dir, connector).ok().flatten()
 }
 
+/// Resolved credential for `OpenAiCompat` / `Anthropic` adapters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedAuth {
+    pub secret: String,
+    pub bearer_oauth: bool,
+}
+
+/// Resolves an API key or `<connector>:oauth` token for `config` (P10e + multi-provider OAuth).
+pub fn resolve_provider_auth(
+    config: &crate::config::ProviderConfig,
+) -> Result<ResolvedAuth, String> {
+    if let Some(name) = config.connector.as_deref() {
+        if let Ok(dir) = config_dir() {
+            if let Ok(root) = std::env::current_dir() {
+                if ensure_outside_workspace(&root, &dir).is_ok()
+                    && read_active_slot(&dir).ok().flatten().as_deref()
+                        == Some(crate::auth::oauth_slot(name).as_str())
+                {
+                    let stored = crate::auth::valid_oauth_for(&dir, name)?;
+                    let oauth = stored.ok_or_else(|| {
+                        format!("run `devcode auth login {name} --oauth` to sign in with OAuth")
+                    })?;
+                    return Ok(ResolvedAuth {
+                        secret: oauth.access_token,
+                        bearer_oauth: true,
+                    });
+                }
+            }
+        }
+    }
+    let key = if config.api_key_env.is_empty() {
+        None
+    } else {
+        std::env::var(&config.api_key_env)
+            .ok()
+            .filter(|k| !k.is_empty())
+    };
+    let key = key.map(|env_key| {
+        config
+            .connector
+            .as_deref()
+            .and_then(switched_key)
+            .unwrap_or(env_key)
+    });
+    if let Some(secret) = key {
+        return Ok(ResolvedAuth {
+            secret,
+            bearer_oauth: false,
+        });
+    }
+    if config.connector.is_none() && config.api_key_env.is_empty() {
+        return Ok(ResolvedAuth {
+            secret: String::new(),
+            bearer_oauth: false,
+        });
+    }
+    if let Some(name) = &config.connector {
+        let dir = config_dir().map_err(|e| e.to_string())?;
+        let root = std::env::current_dir().map_err(|e| e.to_string())?;
+        ensure_outside_workspace(&root, &dir).map_err(|e| e.to_string())?;
+        if let Some(stored) = stored_key(&dir, name)
+            .map_err(|e| e.to_string())?
+            .filter(|k| !k.is_empty())
+        {
+            return Ok(ResolvedAuth {
+                secret: stored,
+                bearer_oauth: false,
+            });
+        }
+        if crate::auth::has_oauth_for(&dir, name) {
+            if let Some(oauth) = crate::auth::valid_oauth_for(&dir, name)? {
+                return Ok(ResolvedAuth {
+                    secret: oauth.access_token,
+                    bearer_oauth: true,
+                });
+            }
+        }
+        let label = selected_slot_name(&dir, name).map_err(|e| e.to_string())?;
+        return Err(format!(
+            "run `devcode auth login {label}` or set {}",
+            if config.api_key_env.is_empty() {
+                "API_KEY_ENV"
+            } else {
+                &config.api_key_env
+            }
+        ));
+    }
+    Err(format!(
+        "run `devcode auth login NAME` or set {}",
+        if config.api_key_env.is_empty() {
+            "API_KEY_ENV"
+        } else {
+            &config.api_key_env
+        }
+    ))
+}
+
 /// Stored API key for `connector`.
 /// When `active_slot` is `connector` or `connector:alias`, that exact entry is used
 /// and a missing entry does not fall back to the plain key. Otherwise the plain key.
@@ -601,6 +698,19 @@ pub fn account_lines_with_oauth(
     active: Option<&str>,
     gemini_oauth: bool,
 ) -> Vec<String> {
+    let oauth_slots = if gemini_oauth {
+        vec![crate::auth::OAUTH_SLOT.to_owned()]
+    } else {
+        Vec::new()
+    };
+    account_lines_with_oauth_slots(entries, active, &oauth_slots)
+}
+
+pub fn account_lines_with_oauth_slots(
+    entries: &BTreeMap<String, String>,
+    active: Option<&str>,
+    oauth_slots: &[String],
+) -> Vec<String> {
     let mut lines = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for preset in &crate::config::PRESETS {
@@ -623,13 +733,16 @@ pub fn account_lines_with_oauth(
         };
         lines.push(format!("{}  {}{}", preset.name, source, mark));
     }
-    if gemini_oauth && !entries.contains_key(crate::auth::OAUTH_SLOT) {
-        let mark = if active == Some(crate::auth::OAUTH_SLOT) {
+    for slot in oauth_slots {
+        if entries.contains_key(slot) {
+            continue;
+        }
+        let mark = if active == Some(slot.as_str()) {
             " *"
         } else {
             ""
         };
-        lines.push(format!("{}  stored (oauth){mark}", crate::auth::OAUTH_SLOT));
+        lines.push(format!("{slot}  stored (oauth){mark}"));
     }
     for name in entries.keys() {
         if seen.contains(name.as_str()) {

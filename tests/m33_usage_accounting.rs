@@ -210,6 +210,7 @@ fn code_assist_streaming_and_non_streaming_usage_match() {
             refresh_token: Some("rt".into()),
             expires_at: None,
             project_id: Some("proj".into()),
+            ..Default::default()
         },
     )
     .unwrap();

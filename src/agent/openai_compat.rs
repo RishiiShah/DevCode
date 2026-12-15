@@ -29,56 +29,9 @@ impl OpenAiCompat {
                 "extra_body cannot override model, messages, tools, or stream".into(),
             ));
         }
-        let key = if config.api_key_env.is_empty() {
-            None
-        } else {
-            std::env::var(&config.api_key_env)
-                .ok()
-                .filter(|key| !key.is_empty())
-        };
-        // Without an env key, stored_key below already resolves the selected slot.
-        let key = key.map(|env_key| {
-            config
-                .connector
-                .as_deref()
-                .and_then(crate::credentials::switched_key)
-                .unwrap_or(env_key)
-        });
-        let key = match key {
-            Some(key) => key,
-            None if config.connector.is_none() && config.api_key_env.is_empty() => String::new(),
-            None => {
-                let (label, stored) = if let Some(name) = &config.connector {
-                    let dir = crate::credentials::config_dir()
-                        .map_err(|e| ModelError::Other(e.to_string()))?;
-                    let root =
-                        std::env::current_dir().map_err(|e| ModelError::Other(e.to_string()))?;
-                    crate::credentials::ensure_outside_workspace(&root, &dir)
-                        .map_err(|e| ModelError::Other(e.to_string()))?;
-                    let stored = crate::credentials::stored_key(&dir, name)
-                        .map_err(|e| ModelError::Other(e.to_string()))?;
-                    let label = if stored.as_ref().is_some_and(|key| !key.is_empty()) {
-                        name.clone()
-                    } else {
-                        crate::credentials::selected_slot_name(&dir, name)
-                            .map_err(|e| ModelError::Other(e.to_string()))?
-                    };
-                    (label, stored)
-                } else {
-                    ("NAME".to_owned(), None)
-                };
-                stored.filter(|key| !key.is_empty()).ok_or_else(|| {
-                    ModelError::Other(format!(
-                        "run `devcode auth login {label}` or set {}",
-                        if config.api_key_env.is_empty() {
-                            "API_KEY_ENV"
-                        } else {
-                            &config.api_key_env
-                        }
-                    ))
-                })?
-            }
-        };
+        let resolved =
+            crate::credentials::resolve_provider_auth(&config).map_err(ModelError::Other)?;
+        let key = resolved.secret;
         if config.max_rpm == Some(0) {
             return Err(ModelError::Other(
                 "provider.max_rpm must be positive".into(),

@@ -1747,9 +1747,11 @@ impl Session {
         let active_buf = connector
             .map(|c| credentials::selected_key(settings.active_slot.as_deref(), c).to_owned());
         let active = active_buf.as_deref().or(settings.active_slot.as_deref());
-        let has_oauth = auth::has_oauth_gemini(&dir);
-        Ok(credentials::account_lines_with_oauth(
-            &entries, active, has_oauth,
+        let oauth_slots = auth::stored_oauth_slots(&dir);
+        Ok(credentials::account_lines_with_oauth_slots(
+            &entries,
+            active,
+            &oauth_slots,
         ))
     }
     /// True when a non-empty stored key or OAuth grant is available for `connector`.
@@ -1759,7 +1761,7 @@ impl Session {
                 .ok()
                 .flatten()
                 .is_some()
-                || (connector == "gemini" && auth::has_oauth_gemini(&dir))
+                || auth::has_oauth_for(&dir, connector)
         })
     }
     pub fn connect(&mut self, name: Option<&str>) -> Result<(), DevCodeError> {
@@ -1997,13 +1999,16 @@ fn auth(
                 .and_then(|c| c.provider)
                 .and_then(|p| p.connector);
             let active = settings.active_slot.as_deref().or(configured.as_deref());
-            let has_oauth = auth::has_oauth_gemini(&absolute);
-            Ok(credentials::account_lines_with_oauth(
-                &entries, active, has_oauth,
+            let oauth_slots = auth::stored_oauth_slots(&absolute);
+            Ok(credentials::account_lines_with_oauth_slots(
+                &entries,
+                active,
+                &oauth_slots,
             ))
         }
         cli::AuthCommand::Switch { name } => {
-            let has_oauth = name == auth::OAUTH_SLOT && auth::has_oauth_gemini(&absolute);
+            let oauth_connector = name.strip_suffix(":oauth");
+            let has_oauth = oauth_connector.is_some_and(|c| auth::has_oauth_for(&absolute, c));
             if !entries.contains_key(name) && !has_oauth {
                 return Err(DevCodeError::Config(format!(
                     "no stored credential for {name}"
@@ -2019,8 +2024,8 @@ fn auth(
                 credentials::save(&absolute, &entries)
                     .map_err(|e| DevCodeError::Config(e.to_string()))?;
             }
-            if name == auth::OAUTH_SLOT {
-                auth::delete_oauth_gemini(&absolute)
+            if let Some(connector) = name.strip_suffix(":oauth") {
+                auth::delete_oauth_for(&absolute, connector)
                     .map_err(|e| DevCodeError::Config(e.to_string()))?;
             }
             let settings = crate::settings::load_user_settings(&absolute)
@@ -2036,6 +2041,10 @@ fn auth(
             with_stdin,
             oauth,
             device,
+            client_id,
+            auth_url,
+            token_url,
+            device_url,
         } => {
             let configured = resolve_config(root, cli)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?
@@ -2046,104 +2055,114 @@ fn auth(
                 .or_else(|| cli.provider.clone())
                 .or(configured)
                 .ok_or_else(|| DevCodeError::Config("connector name required".into()))?;
-            if (*oauth || *device) && name != "gemini" {
-                return Err(DevCodeError::Config(
-                    "oauth login is only supported for gemini".into(),
-                ));
-            }
-            if *device {
-                auth::login_gemini_device(
-                    &absolute,
-                    auth::DEFAULT_DEVICE_AUTH_URL,
-                    auth::DEFAULT_TOKEN_URL,
-                    |prompt| {
-                        if let Some(full) = &prompt.verification_uri_complete {
-                            eprintln!(
-                                "Open {} (or visit {} and enter code: {})",
-                                full, prompt.verification_uri, prompt.user_code
-                            );
-                        } else {
-                            eprintln!(
-                                "Visit {} and enter code: {}",
-                                prompt.verification_uri, prompt.user_code
-                            );
-                        }
-                    },
-                    None,
-                )
-                .map_err(DevCodeError::Config)?;
-                return Ok(vec![
-                    "saved google oauth tokens to oauth-gemini.json (active for gemini when no API key is set, or via `devcode auth switch gemini:oauth`)".into(),
-                ]);
-            }
-            if *oauth && name == "gemini" {
-                let pkce =
-                    auth::generate_pkce().map_err(|e| DevCodeError::Config(e.to_string()))?;
-                let stdin = std::io::stdin();
-                let no_browser =
-                    *with_stdin || !std::env::var("NO_BROWSER").unwrap_or_default().is_empty();
-                if !no_browser && stdin.is_terminal() {
-                    let server = auth::LoopbackServer::bind()
-                        .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                    let redirect_uri = server.redirect_uri.clone();
-                    let url = auth::authorize_url_with_redirect(&pkce, &redirect_uri);
-                    eprintln!(
-                        "Opening browser for Google login. If it does not open, visit:\n{url}"
-                    );
-                    auth::open_browser(&url);
-                    let code = server
-                        .wait_for_code(&pkce.state, std::time::Duration::from_secs(300))
-                        .map_err(DevCodeError::Config)?;
-                    auth::login_gemini_with_redirect(
+            if *oauth || *device {
+                let overrides = auth::OAuthOverrides {
+                    client_id: client_id.clone(),
+                    authorize_url: auth_url.clone(),
+                    token_url: token_url.clone(),
+                    device_auth_url: device_url.clone(),
+                    ..Default::default()
+                };
+                let client = auth::OAuthClient::for_connector(&name, &overrides)
+                    .map_err(DevCodeError::Config)?;
+                if *device {
+                    auth::login_oauth_device(
                         &absolute,
-                        &code,
-                        auth::DEFAULT_TOKEN_URL,
-                        &pkce,
-                        &redirect_uri,
+                        &name,
+                        &client,
+                        |prompt| {
+                            if let Some(full) = &prompt.verification_uri_complete {
+                                eprintln!(
+                                    "Open {} (or visit {} and enter code: {})",
+                                    full, prompt.verification_uri, prompt.user_code
+                                );
+                            } else {
+                                eprintln!(
+                                    "Visit {} and enter code: {}",
+                                    prompt.verification_uri, prompt.user_code
+                                );
+                            }
+                        },
+                        None,
                     )
                     .map_err(DevCodeError::Config)?;
                 } else {
-                    eprintln!(
-                        "Visit this URL, then paste the authorization code:\n{}",
-                        auth::authorize_url(&pkce)
-                    );
-                    let code = if *with_stdin {
-                        let mut code = String::new();
-                        stdin
-                            .lock()
-                            .read_line(&mut code)
+                    let pkce =
+                        auth::generate_pkce().map_err(|e| DevCodeError::Config(e.to_string()))?;
+                    let stdin = std::io::stdin();
+                    let no_browser =
+                        *with_stdin || !std::env::var("NO_BROWSER").unwrap_or_default().is_empty();
+                    if !no_browser && stdin.is_terminal() {
+                        let server = auth::LoopbackServer::bind()
                             .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                        code.trim().to_string()
-                    } else if stdin.is_terminal() {
-                        use std::os::fd::AsRawFd;
-                        // SAFETY: stdin fd; TCIFLUSH drops typed-ahead bytes before the paste prompt.
-                        if unsafe { libc::tcflush(stdin.as_raw_fd(), libc::TCIFLUSH) } != 0 {
+                        let redirect_uri = server.redirect_uri.clone();
+                        let url = auth::authorize_url_for(&client, &pkce, &redirect_uri);
+                        eprintln!(
+                            "Opening browser for {name} login. If it does not open, visit:\n{url}"
+                        );
+                        auth::open_browser(&url);
+                        let code = server
+                            .wait_for_code(&pkce.state, std::time::Duration::from_secs(300))
+                            .map_err(DevCodeError::Config)?;
+                        auth::login_oauth_with_redirect(
+                            &absolute,
+                            &name,
+                            &code,
+                            &pkce,
+                            &client,
+                            &redirect_uri,
+                        )
+                        .map_err(DevCodeError::Config)?;
+                    } else {
+                        let url = auth::authorize_url_for(&client, &pkce, &client.redirect_uri);
+                        eprintln!("Visit this URL, then paste the authorization code:\n{url}");
+                        let code = if *with_stdin {
+                            let mut code = String::new();
+                            stdin
+                                .lock()
+                                .read_line(&mut code)
+                                .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                            code.trim().to_string()
+                        } else if stdin.is_terminal() {
+                            use std::os::fd::AsRawFd;
+                            // SAFETY: stdin fd; TCIFLUSH drops typed-ahead bytes before the paste prompt.
+                            if unsafe { libc::tcflush(stdin.as_raw_fd(), libc::TCIFLUSH) } != 0 {
+                                return Err(DevCodeError::Config(
+                                    std::io::Error::last_os_error().to_string(),
+                                ));
+                            }
+                            let mut code = String::new();
+                            stdin
+                                .lock()
+                                .read_line(&mut code)
+                                .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                            code.trim().to_string()
+                        } else {
                             return Err(DevCodeError::Config(
-                                std::io::Error::last_os_error().to_string(),
+                                "use --with-stdin when no TTY is available".into(),
+                            ));
+                        };
+                        if code.is_empty() {
+                            return Err(DevCodeError::Config(
+                                "authorization code cannot be empty".into(),
                             ));
                         }
-                        let mut code = String::new();
-                        stdin
-                            .lock()
-                            .read_line(&mut code)
-                            .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                        code.trim().to_string()
-                    } else {
-                        return Err(DevCodeError::Config(
-                            "use --with-stdin when no TTY is available".into(),
-                        ));
-                    };
-                    if code.is_empty() {
-                        return Err(DevCodeError::Config(
-                            "authorization code cannot be empty".into(),
-                        ));
-                    }
-                    auth::login_gemini(&absolute, &code, auth::DEFAULT_TOKEN_URL, &pkce)
+                        auth::login_oauth_with_redirect(
+                            &absolute,
+                            &name,
+                            &code,
+                            &pkce,
+                            &client,
+                            &client.redirect_uri,
+                        )
                         .map_err(DevCodeError::Config)?;
+                    }
                 }
-                return Ok(vec![
-                    "saved google oauth tokens to oauth-gemini.json (active for gemini when no API key is set, or via `devcode auth switch gemini:oauth`)".into(),
-                ]);
+                let file = auth::oauth_file(&name);
+                let slot = auth::oauth_slot(&name);
+                return Ok(vec![format!(
+                    "saved {name} oauth tokens to {file} (active for {name} when no API key is set, or via `devcode auth switch {slot}`)"
+                )]);
             }
             let stdin = std::io::stdin();
             let key = if *with_stdin {
