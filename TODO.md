@@ -51,6 +51,7 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - Deferred work is defined in ATSE-1006-FUTURE; this section is current-scope only.
 
+2026-12-15 · P10a–d & DC-021 local completions: generalized PKCE/device-code OAuth (`OAuthClient`, `OAuthOverrides`, `oauth-<connector>.json`, `<connector>:oauth` slots, CLI `--client-id`/`--auth-url`/`--token-url`/`--device-url`) across `OpenAiCompat` and `Anthropic` (`Authorization: Bearer` + `oauth-2025-04-20` beta) via shared `credentials::resolve_provider_auth` (`src/auth.rs`, `src/cli.rs`, `src/credentials.rs`, `src/lib.rs`, `src/agent/{anthropic,openai_compat}.rs`, `tests/m21_oauth.rs`), and added `tests/m50_packaging.rs` verifying `install.sh` / `packaging/*.sh` syntax, `SHA256SUMS` generation, key pinning, and error rejection offline. External live OAuth client logins, Windows native keyring, `minisign` signing, and hosted release publication require host tools/external credentials.
 2026-12-15 · P10b/c/d & U15 local completions: added RFC 8628 device-code OAuth (`login_gemini_device`, `auth login gemini --device` in `src/auth.rs`, `src/cli.rs`, `src/lib.rs`, `tests/m21_oauth.rs`), per-account OS keyring slots (`slot:<name>` + `credentials-index` with legacy `credentials` blob migration in `src/credentials.rs`), and persisted optional `/vim` composer modal editing (`65ae03b`, U15 marked `[x]`). Unit/integration tests, fmt, Clippy and full suite pass offline; live device OAuth, non-Gemini OAuth, Windows keyring, and `DC-021` `minisign` signing/publication remain open.
 2026-12-15 · U13/U16 live & PTY verification: fixed active-session `/tree` resume losing manifest checkpoints (`SavedTurn.checkpoint` in `src/conversation.rs`, `src/lib.rs`) and wired `Esc` on an empty working composer to `Action::Cancel` matching `composer.rs` (`src/tui/app.rs`). Verified offline PTY (`/fork`, `/tree`, `Esc Esc` + file rollback, OSC 11, no Keychain prompt) and live NVIDIA NIM PTY (`/model` catalog & switching, multi-file Rust edits + `y` approvals + `cargo test` gate, mid-run steering, `0.21s` `Esc` cancel, `/compact`, `--continue`, `/usage` `1099 ms` TTFT).
 2026-12-15 · P10c (MVP §M12) · Aligned default credential storage with Codex and deferred interactive lookup (`src/credentials.rs`, `tests/m15_switching.rs`).
@@ -127,17 +128,17 @@ Landed baseline:
 
 - [ ] **P10a** Native Anthropic Messages adapter (bar: OpenCode/pi).
   - *Landed*: `src/agent/anthropic.rs`, preset `anthropic`, object `tool_choice` (omitted with empty `tools`), `interleaved-thinking` beta header, `/effort` -> `thinking.budget_tokens`; tests `m20_anthropic`.
-  - *Landed*: `complete()` requests SSE and assembles stream usage/tool results; HTTP 400 falls back to JSON, `tests/m20_anthropic.rs` and `tests/m24_anthropic_stream.rs`.
-  - *Missing*: Anthropic OAuth and live keyed dogfood.
+  - *Landed*: `complete()` requests SSE and assembles stream usage/tool results; HTTP 400 falls back to JSON, `tests/m20_anthropic.rs` and `tests/m24_anthropic_stream.rs`, plus OAuth Bearer token resolution (`anthropic:oauth`, `oauth-2025-04-20`).
+  - *Missing*: live keyed/OAuth dogfood (requires registered OAuth client id or API key).
 - [ ] **P10b** OAuth / device-code login for at least one provider (bar: Codex, gemini-cli).
-  - *Landed*: Google OAuth in `src/auth.rs` (`auth login gemini --oauth`, loopback callback, `NO_BROWSER=1` / `--with-stdin` paste-code, RFC 8628 `--device` flow), `oauth-gemini.json`, auto refresh on expiry and `401`, Code Assist backend `src/agent/code_assist.rs` (`gemini:oauth` slot or fallback); tests `m21_oauth`, `m25_code_assist`.
-  - *Missing*: non-Gemini OAuth (Codex, Anthropic), live Google OAuth/device dogfood.
+  - *Landed*: PKCE loopback/paste-code + RFC 8628 `--device` OAuth in `src/auth.rs` generalized across connectors (`oauth-<connector>.json`, `<connector>:oauth`, `--client-id`/URL overrides), auto refresh on expiry and `401`, Code Assist backend (`gemini:oauth`) and `Anthropic`/`OpenAiCompat` Bearer OAuth; tests `m21_oauth`, `m25_code_assist`.
+  - *Missing*: live OAuth/device dogfood across registered provider apps.
 - [ ] **P10c** OS keyring backend (bar: Codex, gemini-cli HybridTokenStorage).
   - *Landed*: MVP §M12 opt-in `DEVCODE_CREDENTIALS_STORE=auto` (service `devcode`, per-account `slot:<name>` entries + `credentials-index`, legacy `credentials` blob migration, falling back to `credentials.json`); unit tests use in-memory keyring mocks.
   - *Missing*: no Windows backend.
 - [ ] **P10d** Multi-credential + `auth switch` (bar: OpenCode).
-  - *Landed*: `nim` or `nim:alias` slots (with per-account keyring entries when `DEVCODE_CREDENTIALS_STORE=auto`); `UserSettings.active_slot`; `auth switch` selects a stored key without changing the provider; `/connect nim:work`.
-  - *Missing*: env still wins without a switch, OAuth only for exact `gemini`, no OpenCode multi-account map.
+  - *Landed*: `nim` or `nim:alias` / `<connector>:oauth` slots across API key and OAuth providers (with per-account keyring entries when `DEVCODE_CREDENTIALS_STORE=auto`); `UserSettings.active_slot`; `auth switch` selects a stored key or OAuth grant without changing the provider; `/connect nim:work`.
+  - *Missing*: env still wins without an explicit switch; OpenCode multi-account UI parity.
 - [x] **P10e** Env-vs-stored precedence.
   - *Decision (deliberate difference from pi/OpenCode)*: an explicit `auth switch` or `/connect nim:alias` beats the env var; with no switch, env beats stored (12-factor/CI).
   - `credentials::switched_key`; tests `m22_auth_switch`, `m12_provider`.
