@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 pub struct OpenAiCompat {
     config: ProviderConfig,
-    key: String,
+    auth: crate::credentials::ProviderAuth,
     client: ureq::Agent,
     last_request: Mutex<Option<Instant>>,
 }
@@ -29,9 +29,7 @@ impl OpenAiCompat {
                 "extra_body cannot override model, messages, tools, or stream".into(),
             ));
         }
-        let resolved =
-            crate::credentials::resolve_provider_auth(&config).map_err(ModelError::Other)?;
-        let key = resolved.secret;
+        let auth = crate::credentials::ProviderAuth::new(&config).map_err(ModelError::Other)?;
         if config.max_rpm == Some(0) {
             return Err(ModelError::Other(
                 "provider.max_rpm must be positive".into(),
@@ -39,7 +37,7 @@ impl OpenAiCompat {
         }
         Ok(Self {
             config,
-            key,
+            auth,
             last_request: Mutex::new(None),
             client: ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(10))
@@ -49,11 +47,7 @@ impl OpenAiCompat {
     }
 
     fn redact(&self, text: &str) -> String {
-        if self.key.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(&self.key, "[REDACTED]")
-        }
+        self.auth.redact(text)
     }
 }
 
@@ -176,6 +170,8 @@ impl OpenAiCompat {
             self.config.base_url.trim_end_matches('/')
         );
         let mut http_retries = HttpRetries::default();
+        let mut active_key = self.auth.current().map_err(ModelError::Other)?.secret;
+        let mut refreshed_401 = false;
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
@@ -183,7 +179,7 @@ impl OpenAiCompat {
             self.pace(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
-            let key = self.key.clone();
+            let key = active_key.clone();
             let payload = body.clone();
             let rx = spawn_http_json(cancel, move |tx| {
                 let mut call = client.post(&req_url);
@@ -194,6 +190,26 @@ impl OpenAiCompat {
             });
             match rx.recv()? {
                 Some(HttpEvent::Json(value)) => return parse_chat_completion(&value, req),
+                Some(HttpEvent::Status {
+                    code: 401,
+                    retry_after,
+                    body,
+                }) => {
+                    if !refreshed_401 {
+                        if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&active_key) {
+                            active_key = fresh.secret;
+                            refreshed_401 = true;
+                            continue;
+                        }
+                    }
+                    http_retries.pause(
+                        401,
+                        retry_after,
+                        ModelError::http(401, self.redact(&body)),
+                        retries,
+                        cancel,
+                    )?;
+                }
                 Some(HttpEvent::Status {
                     code,
                     retry_after,
@@ -304,6 +320,8 @@ impl OpenAiCompat {
             self.config.base_url.trim_end_matches('/')
         );
         let mut http_retries = HttpRetries::default();
+        let mut active_key = self.auth.current().map_err(ModelError::Other)?.secret;
+        let mut refreshed_401 = false;
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
@@ -311,7 +329,7 @@ impl OpenAiCompat {
             self.pace(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
-            let key = self.key.clone();
+            let key = active_key.clone();
             let payload = body.clone();
             let rx = spawn_http_json(cancel, move |tx| {
                 let mut call = client.post(&req_url);
@@ -326,6 +344,26 @@ impl OpenAiCompat {
                 }
                 Some(HttpEvent::Status { code: 400, .. }) => {
                     return self.complete_cancellable(req, cancel);
+                }
+                Some(HttpEvent::Status {
+                    code: 401,
+                    retry_after,
+                    body,
+                }) => {
+                    if !refreshed_401 {
+                        if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&active_key) {
+                            active_key = fresh.secret;
+                            refreshed_401 = true;
+                            continue;
+                        }
+                    }
+                    http_retries.pause(
+                        401,
+                        retry_after,
+                        ModelError::http(401, self.redact(&body)),
+                        true,
+                        cancel,
+                    )?;
                 }
                 Some(HttpEvent::Status {
                     code,
@@ -357,8 +395,8 @@ impl OpenAiCompat {
                         calls: BTreeMap::new(),
                         usage: Usage::default(),
                         finished: false,
-                        redact: RedactTail::new(&self.key),
-                        reasoning_redact: RedactTail::new(&self.key),
+                        redact: RedactTail::new(&active_key),
+                        reasoning_redact: RedactTail::new(&active_key),
                     };
                     let mut done = false;
                     let mut current = Some(first);
@@ -466,19 +504,34 @@ impl Model for OpenAiCompat {
 
     fn list_model_entries(&self) -> Result<Vec<crate::model_catalog::ModelEntry>, ModelError> {
         let url = format!("{}/models", self.config.base_url.trim_end_matches('/'));
-        let mut call = self.client.get(&url);
-        if !self.key.is_empty() {
-            call = call.set("Authorization", &format!("Bearer {}", self.key));
-        }
-        let value: Value = match call.call() {
-            Ok(response) => response
-                .into_json()
-                .map_err(|e| ModelError::FormatError(self.redact(&e.to_string())))?,
-            Err(ureq::Error::Status(code, response)) => {
-                let body = response.into_string().unwrap_or_default();
-                return Err(ModelError::http(code, self.redact(&body)));
+        let mut active_key = self.auth.current().map_err(ModelError::Other)?.secret;
+        let mut refreshed_401 = false;
+        let value: Value = loop {
+            let mut call = self.client.get(&url);
+            if !active_key.is_empty() {
+                call = call.set("Authorization", &format!("Bearer {active_key}"));
             }
-            Err(err) => return Err(ModelError::Network(self.redact(&err.to_string()))),
+            match call.call() {
+                Ok(response) => {
+                    break response
+                        .into_json()
+                        .map_err(|e| ModelError::FormatError(self.redact(&e.to_string())))?;
+                }
+                Err(ureq::Error::Status(401, response)) if !refreshed_401 => {
+                    if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&active_key) {
+                        active_key = fresh.secret;
+                        refreshed_401 = true;
+                        continue;
+                    }
+                    let body = response.into_string().unwrap_or_default();
+                    return Err(ModelError::http(401, self.redact(&body)));
+                }
+                Err(ureq::Error::Status(code, response)) => {
+                    let body = response.into_string().unwrap_or_default();
+                    return Err(ModelError::http(code, self.redact(&body)));
+                }
+                Err(err) => return Err(ModelError::Network(self.redact(&err.to_string()))),
+            }
         };
         let mut entries = model_entries(&value)?;
         entries.sort_by(|a, b| a.id.cmp(&b.id));

@@ -518,3 +518,227 @@ fn connections_marks_current_provider_not_stale_other_provider_slot() {
         "{gemini_lines:?}"
     );
 }
+
+#[test]
+fn reserved_oauth_slot_cannot_be_written_as_api_key_and_rejects_missing_oauth() {
+    let _guard = env_lock();
+    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+    let root = tempfile::tempdir().unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let dir = storage.path().join("config");
+    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
+
+    let login = auth(
+        root.path(),
+        &dir,
+        &["auth", "login", "nim:oauth", "--with-stdin"],
+        Some("should-be-rejected\n"),
+    );
+    assert!(!login.status.success());
+    let stderr = String::from_utf8_lossy(&login.stderr);
+    assert!(stderr.contains(":oauth"), "{stderr}");
+    assert!(!dir.join("credentials.json").exists());
+
+    let mut session = Session::new(
+        root.path().to_path_buf(),
+        Config {
+            provider: Some(provider("http://127.0.0.1:9")),
+            ..Default::default()
+        },
+        Profile::Ask,
+        Box::new(devcode::agent::ScriptedModel::new(vec![])),
+        devcode::agent::ToolRegistry::new(),
+    );
+    let mut read_called = false;
+    let err = session
+        .connect_with(Some("nim:oauth"), true, || {
+            read_called = true;
+            Ok("nope".into())
+        })
+        .unwrap_err();
+    assert!(!read_called, "must reject :oauth before reading secret");
+    assert!(err.to_string().contains(":oauth"), "{err}");
+
+    // Even if an external/old file contained `nim:oauth`, `auth switch` must require real OAuth.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("credentials.json"), r#"{"nim:oauth":"bogus"}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            dir.join("credentials.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+    let switch = auth(root.path(), &dir, &["auth", "switch", "nim:oauth"], None);
+    assert!(!switch.status.success());
+}
+
+#[test]
+fn anthropic_and_openai_compat_refresh_oauth_on_expiry_and_401() {
+    use devcode::auth::{load_oauth_for, save_oauth_for, StoredOAuth};
+
+    let _guard = env_lock();
+    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+    let storage = tempfile::tempdir().unwrap();
+    let dir = storage.path().join("config");
+    std::env::set_var("DEVCODE_CONFIG_DIR", &dir);
+
+    let (token_url, token_reqs) = scripted_server(vec![
+        // 1: Anthropic 401 refresh -> returns expires_in=10 (within 60s window for next call)
+        (
+            200,
+            r#"{"access_token":"ant-tok-401","refresh_token":"ant-ref-2","expires_in":10}"#.into(),
+        ),
+        // 2: Anthropic proactive expiry refresh on next request
+        (
+            200,
+            r#"{"access_token":"ant-tok-exp","refresh_token":"ant-ref-3","expires_in":3600}"#
+                .into(),
+        ),
+        // 3: OpenAiCompat 401 refresh -> returns expires_in=10 (within 60s window for next call)
+        (
+            200,
+            r#"{"access_token":"oai-tok-401","refresh_token":"oai-ref-2","expires_in":10}"#.into(),
+        ),
+        // 4: OpenAiCompat proactive expiry refresh on next request
+        (
+            200,
+            r#"{"access_token":"oai-tok-exp","refresh_token":"oai-ref-3","expires_in":3600}"#
+                .into(),
+        ),
+        // 5: OpenAiCompat list_models 401 refresh
+        (
+            200,
+            r#"{"access_token":"oai-tok-models","refresh_token":"oai-ref-4","expires_in":3600}"#
+                .into(),
+        ),
+    ]);
+
+    save_oauth_for(
+        &dir,
+        "anthropic",
+        &StoredOAuth {
+            access_token: "ant-tok-1".into(),
+            refresh_token: Some("ant-ref-1".into()),
+            expires_at: Some(u64::MAX / 2),
+            client_id: Some("ant-client".into()),
+            token_url: Some(token_url.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ant_url, ant_reqs) = scripted_server(vec![
+        (401, r#"{"error":"invalid_token"}"#.into()),
+        (
+            200,
+            r#"{"content":[{"type":"text","text":"ok-after-401"}],"usage":{"input_tokens":1,"output_tokens":1}}"#.into(),
+        ),
+        (
+            200,
+            r#"{"content":[{"type":"text","text":"ok-after-exp"}],"usage":{"input_tokens":1,"output_tokens":1}}"#.into(),
+        ),
+    ]);
+    let ant = Anthropic::new(ProviderConfig {
+        kind: ProviderKind::Anthropic,
+        connector: Some("anthropic".into()),
+        base_url: ant_url,
+        model: "claude-sonnet-4-5".into(),
+        api_key_env: String::new(),
+        context_window: 1000,
+        max_rpm: None,
+        extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
+    })
+    .unwrap();
+    let req = Request {
+        system_prompt: String::new(),
+        messages: vec![devcode::agent::Message::user("hi")],
+        tools: vec![],
+    };
+    assert_eq!(
+        ant.complete(&req).unwrap().text.as_deref(),
+        Some("ok-after-401")
+    );
+    // In-memory grant from the 401 refresh had expires_in=10; next turn refreshes before POST.
+    assert_eq!(
+        ant.complete(&req).unwrap().text.as_deref(),
+        Some("ok-after-exp")
+    );
+    {
+        let recorded = ant_reqs.lock().unwrap();
+        assert_eq!(recorded.len(), 3);
+        assert!(bearer(&recorded[0]).contains("authorization: bearer ant-tok-1"));
+        assert!(bearer(&recorded[1]).contains("authorization: bearer ant-tok-401"));
+        assert!(bearer(&recorded[2]).contains("authorization: bearer ant-tok-exp"));
+    }
+    assert_eq!(
+        load_oauth_for(&dir, "anthropic")
+            .unwrap()
+            .unwrap()
+            .access_token,
+        "ant-tok-exp"
+    );
+
+    // OpenAiCompat: 401 on complete, proactive expiry on next complete, 401 on list_models.
+    save_oauth_for(
+        &dir,
+        "openai",
+        &StoredOAuth {
+            access_token: "oai-tok-1".into(),
+            refresh_token: Some("oai-ref-1".into()),
+            expires_at: Some(u64::MAX / 2),
+            client_id: Some("oai-client".into()),
+            token_url: Some(token_url),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (oai_url, oai_reqs) = scripted_server(vec![
+        (401, r#"{"error":"expired"}"#.into()),
+        (
+            200,
+            r#"{"choices":[{"message":{"content":"oai-401-ok"}}]}"#.into(),
+        ),
+        (
+            200,
+            r#"{"choices":[{"message":{"content":"oai-exp-ok"}}]}"#.into(),
+        ),
+        (401, r#"{"error":"revoked"}"#.into()),
+        (200, r#"{"data":[{"id":"gpt-test"}]}"#.into()),
+    ]);
+    let oai = OpenAiCompat::new(ProviderConfig {
+        kind: ProviderKind::OpenaiCompat,
+        connector: Some("openai".into()),
+        base_url: oai_url,
+        model: "gpt-test".into(),
+        api_key_env: String::new(),
+        context_window: 1000,
+        max_rpm: None,
+        extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
+    })
+    .unwrap();
+    assert_eq!(
+        oai.complete(&req).unwrap().text.as_deref(),
+        Some("oai-401-ok")
+    );
+    assert_eq!(
+        oai.complete(&req).unwrap().text.as_deref(),
+        Some("oai-exp-ok")
+    );
+    assert_eq!(oai.list_models().unwrap(), vec!["gpt-test"]);
+    {
+        let recorded = oai_reqs.lock().unwrap();
+        assert_eq!(recorded.len(), 5);
+        assert!(bearer(&recorded[0]).contains("authorization: bearer oai-tok-1"));
+        assert!(bearer(&recorded[1]).contains("authorization: bearer oai-tok-401"));
+        assert!(bearer(&recorded[2]).contains("authorization: bearer oai-tok-exp"));
+        assert!(bearer(&recorded[3]).contains("authorization: bearer oai-tok-exp"));
+        assert!(bearer(&recorded[4]).contains("authorization: bearer oai-tok-models"));
+    }
+    assert_eq!(token_reqs.lock().unwrap().len(), 5);
+}

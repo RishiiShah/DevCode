@@ -2897,6 +2897,10 @@ impl App {
                 let connector =
                     arg.and_then(|name| name.split_once(':').map(|(base, _)| base).or(Some(name)));
                 if let Some(name) = arg {
+                    if let Err(msg) = crate::credentials::ensure_api_key_slot_allowed(name) {
+                        self.items.push(Item::Error(msg));
+                        return Vec::new();
+                    }
                     if name.contains(':') && crate::credentials::parse_slot(name).is_none() {
                         self.items.push(Item::Error(
                             "Account names use /connect PROVIDER:ACCOUNT (letters, numbers, _ or -).".into(),

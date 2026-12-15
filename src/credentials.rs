@@ -397,6 +397,29 @@ fn slot_keyring_account(slot: &str) -> String {
     format!("{KEYRING_SLOT_PREFIX}{slot}")
 }
 
+pub fn set_key(dir: &Path, name: &str, secret: &str) -> io::Result<()> {
+    set_key_in(dir, name, secret, store_mode()?, &OsKeyring)
+}
+
+pub fn remove_key(dir: &Path, name: &str) -> io::Result<bool> {
+    remove_key_in(dir, name, store_mode()?, &OsKeyring)
+}
+
+pub fn has_key(dir: &Path, name: &str) -> io::Result<bool> {
+    if is_oauth_slot(name) {
+        return Ok(false);
+    }
+    has_key_in(dir, name, store_mode()?, &OsKeyring)
+}
+
+fn validate_entries_slots(entries: &BTreeMap<String, String>) -> io::Result<()> {
+    for name in entries.keys() {
+        ensure_api_key_slot_allowed(name)
+            .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+    }
+    Ok(())
+}
+
 fn load_accounts_from(
     dir: &Path,
     mode: StoreMode,
@@ -426,19 +449,90 @@ fn load_accounts_from(
     }
 }
 
+fn get_key_in(
+    dir: &Path,
+    name: &str,
+    mode: StoreMode,
+    keyring: &impl AccountKeyring,
+) -> io::Result<Option<String>> {
+    if is_oauth_slot(name) {
+        return Ok(None);
+    }
+    match mode {
+        StoreMode::File => Ok(load_file(dir)?.get(name).filter(|v| !v.is_empty()).cloned()),
+        StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
+            Get::Found(raw) => {
+                let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
+                })?;
+                if !slots.iter().any(|slot| slot == name) {
+                    return Ok(None);
+                }
+                match keyring.get_account(&slot_keyring_account(name))? {
+                    Get::Found(secret) if !secret.is_empty() => Ok(Some(secret)),
+                    Get::Found(_) | Get::Missing | Get::Unavailable(_) => Ok(None),
+                }
+            }
+            Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
+                Get::Found(raw) => Ok(parse_entries(&raw)?
+                    .get(name)
+                    .filter(|v| !v.is_empty())
+                    .cloned()),
+                Get::Missing | Get::Unavailable(_) => {
+                    Ok(load_file(dir)?.get(name).filter(|v| !v.is_empty()).cloned())
+                }
+            },
+            Get::Unavailable(_) => Ok(load_file(dir)?.get(name).filter(|v| !v.is_empty()).cloned()),
+        },
+    }
+}
+
+fn has_key_in(
+    dir: &Path,
+    name: &str,
+    mode: StoreMode,
+    keyring: &impl AccountKeyring,
+) -> io::Result<bool> {
+    if matches!(mode, StoreMode::Auto) {
+        if let Get::Found(raw) = keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
+            let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
+            })?;
+            return Ok(slots.iter().any(|slot| slot == name));
+        }
+    }
+    Ok(load_accounts_from(dir, mode, keyring)?.contains_key(name))
+}
+
+fn parse_index_slots(raw: &str) -> io::Result<std::collections::BTreeSet<String>> {
+    serde_json::from_str(raw)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index"))
+}
+
 fn save_accounts_from(
     dir: &Path,
     entries: &BTreeMap<String, String>,
     mode: StoreMode,
     keyring: &impl AccountKeyring,
 ) -> io::Result<()> {
+    validate_entries_slots(entries)?;
     match mode {
         StoreMode::File => save_file(dir, entries),
         StoreMode::Auto => {
-            let old_slots: Vec<String> = match keyring.get_account(KEYRING_INDEX_ACCOUNT) {
-                Ok(Get::Found(raw)) => serde_json::from_str(&raw).unwrap_or_default(),
-                _ => Vec::new(),
-            };
+            let old_slots = match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
+                Get::Found(raw) => Some(parse_index_slots(&raw)?),
+                Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
+                    Get::Found(_) | Get::Missing => Some(std::collections::BTreeSet::new()),
+                    Get::Unavailable(err) => {
+                        return save_or_fallback_unavailable(dir, entries, keyring, err);
+                    }
+                },
+                Get::Unavailable(err) => {
+                    return save_or_fallback_unavailable(dir, entries, keyring, err);
+                }
+            }
+            .unwrap_or_default();
+
             for (slot, secret) in entries {
                 match keyring.set_account(&slot_keyring_account(slot), secret) {
                     Ok(()) => {}
@@ -446,17 +540,30 @@ fn save_accounts_from(
                     Err(err) => return Err(err),
                 }
             }
-            let slots: Vec<&str> = entries.keys().map(String::as_str).collect();
+
+            let mut next_slots: std::collections::BTreeSet<String> =
+                entries.keys().cloned().collect();
+            let mut delete_slots = Vec::new();
+            for old in old_slots {
+                if !entries.contains_key(&old) {
+                    match keyring.get_account(&slot_keyring_account(&old)) {
+                        Ok(Get::Found(_)) | Ok(Get::Missing) => delete_slots.push(old),
+                        Ok(Get::Unavailable(_)) | Err(_) => {
+                            next_slots.insert(old);
+                        }
+                    }
+                }
+            }
+
+            let slots: Vec<&str> = next_slots.iter().map(String::as_str).collect();
             let index_payload = serde_json::to_string(&slots).map_err(io::Error::other)?;
             match keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload) {
                 Ok(()) => {}
                 Err(err) if is_keyring_unavailable(&err) => return save_file(dir, entries),
                 Err(err) => return Err(err),
             }
-            for old in old_slots {
-                if !entries.contains_key(&old) {
-                    let _ = keyring.delete_account(&slot_keyring_account(&old));
-                }
+            for old in delete_slots {
+                let _ = keyring.delete_account(&slot_keyring_account(&old));
             }
             let _ = keyring.delete_account(KEYRING_ACCOUNT);
             match fs::remove_file(dir.join("credentials.json")) {
@@ -465,6 +572,118 @@ fn save_accounts_from(
                 Err(err) => Err(err),
             }
         }
+    }
+}
+
+fn save_or_fallback_unavailable(
+    dir: &Path,
+    entries: &BTreeMap<String, String>,
+    keyring: &impl AccountKeyring,
+    unavailable_err: io::Error,
+) -> io::Result<()> {
+    if let Some((slot, secret)) = entries.iter().next() {
+        match keyring.set_account(&slot_keyring_account(slot), secret) {
+            Ok(()) => return Err(unavailable_err),
+            Err(err) if is_keyring_unavailable(&err) => return save_file(dir, entries),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(unavailable_err)
+}
+
+fn set_key_in(
+    dir: &Path,
+    name: &str,
+    secret: &str,
+    mode: StoreMode,
+    keyring: &impl AccountKeyring,
+) -> io::Result<()> {
+    ensure_api_key_slot_allowed(name)
+        .map_err(|msg| io::Error::new(io::ErrorKind::InvalidInput, msg))?;
+    match mode {
+        StoreMode::File => {
+            let mut entries = load_file(dir)?;
+            entries.insert(name.to_owned(), secret.to_owned());
+            save_file(dir, &entries)
+        }
+        StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
+            Get::Found(raw) => {
+                let mut slots = parse_index_slots(&raw)?;
+                keyring.set_account(&slot_keyring_account(name), secret)?;
+                slots.insert(name.to_owned());
+                let list: Vec<&str> = slots.iter().map(String::as_str).collect();
+                let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
+                keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload)?;
+                let _ = keyring.delete_account(KEYRING_ACCOUNT);
+                match fs::remove_file(dir.join("credentials.json")) {
+                    Ok(()) => Ok(()),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(err) => Err(err),
+                }
+            }
+            Get::Missing => {
+                let mut entries = load_accounts_from(dir, StoreMode::Auto, keyring)?;
+                entries.insert(name.to_owned(), secret.to_owned());
+                save_accounts_from(dir, &entries, StoreMode::Auto, keyring)
+            }
+            Get::Unavailable(err) => match keyring.set_account(&slot_keyring_account(name), secret)
+            {
+                Ok(()) => Err(err),
+                Err(set_err) if is_keyring_unavailable(&set_err) => {
+                    let mut entries = load_file(dir)?;
+                    entries.insert(name.to_owned(), secret.to_owned());
+                    save_file(dir, &entries)
+                }
+                Err(set_err) => Err(set_err),
+            },
+        },
+    }
+}
+
+fn remove_key_in(
+    dir: &Path,
+    name: &str,
+    mode: StoreMode,
+    keyring: &impl AccountKeyring,
+) -> io::Result<bool> {
+    match mode {
+        StoreMode::File => {
+            let mut entries = load_file(dir)?;
+            let removed = entries.remove(name).is_some();
+            if removed {
+                save_file(dir, &entries)?;
+            }
+            Ok(removed)
+        }
+        StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
+            Get::Found(raw) => {
+                let mut slots = parse_index_slots(&raw)?;
+                if !slots.remove(name) {
+                    return Ok(false);
+                }
+                let list: Vec<&str> = slots.iter().map(String::as_str).collect();
+                let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
+                keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload)?;
+                keyring.delete_account(&slot_keyring_account(name))?;
+                Ok(true)
+            }
+            Get::Missing => {
+                let mut entries = load_accounts_from(dir, StoreMode::Auto, keyring)?;
+                let removed = entries.remove(name).is_some();
+                if removed {
+                    save_accounts_from(dir, &entries, StoreMode::Auto, keyring)?;
+                }
+                Ok(removed)
+            }
+            Get::Unavailable(_) => {
+                let mut entries = load_file(dir)?;
+                let removed = entries.remove(name).is_some();
+                if removed {
+                    save_file(dir, &entries)?;
+                }
+                Ok(removed)
+            }
+        },
     }
 }
 
@@ -533,6 +752,26 @@ pub fn parse_slot(name: &str) -> Option<(&str, &str)> {
     Some((base, alias))
 }
 
+/// True when `name` uses the reserved `:oauth` suffix (`<connector>:oauth` or `:oauth`).
+pub fn is_oauth_slot(name: &str) -> bool {
+    name.rsplit_once(':')
+        .is_some_and(|(_, alias)| alias.eq_ignore_ascii_case("oauth"))
+}
+
+/// Rejects API-key slot names using the reserved `:oauth` suffix.
+pub fn ensure_api_key_slot_allowed(name: &str) -> Result<(), String> {
+    if is_oauth_slot(name) {
+        let base = name.rsplit_once(':').map(|(b, _)| b).unwrap_or("");
+        if base.is_empty() {
+            return Err("slot suffix ':oauth' is reserved for OAuth logins".into());
+        }
+        return Err(format!(
+            "slot '{name}' uses reserved ':oauth' suffix; run `devcode auth login {base} --oauth` or choose another alias"
+        ));
+    }
+    Ok(())
+}
+
 /// Base connector for a stored key. `nim:work` is `nim`; a plain name is unchanged.
 pub fn connector_of(name: &str) -> &str {
     parse_slot(name).map(|(base, _)| base).unwrap_or(name)
@@ -584,10 +823,150 @@ pub struct ResolvedAuth {
     pub bearer_oauth: bool,
 }
 
+#[derive(Clone)]
+struct OAuthSource {
+    dir: PathBuf,
+    connector: String,
+    stored: crate::auth::StoredOAuth,
+}
+
+struct ProviderAuthState {
+    secret: String,
+    previous_secrets: Vec<String>,
+    oauth: Option<OAuthSource>,
+}
+
+/// Thread-safe provider credential holder with expiry and HTTP 401 OAuth refresh.
+pub struct ProviderAuth {
+    bearer_oauth: bool,
+    state: std::sync::Mutex<ProviderAuthState>,
+}
+
+impl ProviderAuth {
+    /// Resolves initial provider credentials and captures any backing OAuth source for refresh.
+    pub fn new(config: &crate::config::ProviderConfig) -> Result<Self, String> {
+        let (resolved, oauth) = resolve_provider_auth_with_source(config)?;
+        Ok(Self {
+            bearer_oauth: resolved.bearer_oauth,
+            state: std::sync::Mutex::new(ProviderAuthState {
+                secret: resolved.secret,
+                previous_secrets: Vec::new(),
+                oauth,
+            }),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(secret: impl Into<String>, bearer_oauth: bool) -> Self {
+        Self {
+            bearer_oauth,
+            state: std::sync::Mutex::new(ProviderAuthState {
+                secret: secret.into(),
+                previous_secrets: Vec::new(),
+                oauth: None,
+            }),
+        }
+    }
+
+    pub fn is_oauth(&self) -> bool {
+        self.bearer_oauth
+    }
+
+    /// Returns a non-expired credential, refreshing OAuth grants on expiry/near-expiry.
+    pub fn current(&self) -> Result<ResolvedAuth, String> {
+        let mut guard = self.state.lock().map_err(|e| e.to_string())?;
+        if let Some(source) = guard.oauth.as_mut() {
+            if crate::auth::is_expired_soon(source.stored.expires_at) {
+                let updated = match crate::auth::valid_oauth_for(&source.dir, &source.connector)? {
+                    Some(valid) => valid,
+                    None => crate::auth::force_refresh_oauth_for(
+                        &source.dir,
+                        &source.connector,
+                        &source.stored,
+                    )?,
+                };
+                if guard.secret != updated.access_token && !guard.secret.is_empty() {
+                    let old = guard.secret.clone();
+                    if !guard.previous_secrets.contains(&old) {
+                        guard.previous_secrets.push(old);
+                    }
+                }
+                guard.secret = updated.access_token.clone();
+                if let Some(source) = guard.oauth.as_mut() {
+                    source.stored = updated;
+                }
+            }
+        }
+        Ok(ResolvedAuth {
+            secret: guard.secret.clone(),
+            bearer_oauth: self.bearer_oauth,
+        })
+    }
+
+    /// Forces one OAuth refresh after HTTP 401 when `failed_secret` is still the active token.
+    pub fn refresh_on_unauthorized(
+        &self,
+        failed_secret: &str,
+    ) -> Result<Option<ResolvedAuth>, String> {
+        if !self.bearer_oauth {
+            return Ok(None);
+        }
+        let mut guard = self.state.lock().map_err(|e| e.to_string())?;
+        if guard.secret != failed_secret {
+            return Ok(Some(ResolvedAuth {
+                secret: guard.secret.clone(),
+                bearer_oauth: true,
+            }));
+        }
+        let Some(source) = guard.oauth.as_ref() else {
+            return Ok(None);
+        };
+        let updated =
+            crate::auth::force_refresh_oauth_for(&source.dir, &source.connector, &source.stored)?;
+        if !guard.secret.is_empty() && guard.secret != updated.access_token {
+            let old = guard.secret.clone();
+            if !guard.previous_secrets.contains(&old) {
+                guard.previous_secrets.push(old);
+            }
+        }
+        guard.secret = updated.access_token.clone();
+        if let Some(source) = guard.oauth.as_mut() {
+            source.stored = updated;
+        }
+        Ok(Some(ResolvedAuth {
+            secret: guard.secret.clone(),
+            bearer_oauth: true,
+        }))
+    }
+
+    pub fn redact(&self, text: &str) -> String {
+        let Ok(guard) = self.state.lock() else {
+            return text.to_owned();
+        };
+        let mut out = if guard.secret.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&guard.secret, "[REDACTED]")
+        };
+        for old in &guard.previous_secrets {
+            if !old.is_empty() {
+                out = out.replace(old, "[REDACTED]");
+            }
+        }
+        out
+    }
+}
+
 /// Resolves an API key or `<connector>:oauth` token for `config` (P10e + multi-provider OAuth).
 pub fn resolve_provider_auth(
     config: &crate::config::ProviderConfig,
 ) -> Result<ResolvedAuth, String> {
+    resolve_provider_auth_with_source(config).map(|(resolved, _)| resolved)
+}
+
+fn resolve_provider_auth_with_source(
+    config: &crate::config::ProviderConfig,
+) -> Result<(ResolvedAuth, Option<OAuthSource>), String> {
     if let Some(name) = config.connector.as_deref() {
         if let Ok(dir) = config_dir() {
             if let Ok(root) = std::env::current_dir() {
@@ -599,10 +978,17 @@ pub fn resolve_provider_auth(
                     let oauth = stored.ok_or_else(|| {
                         format!("run `devcode auth login {name} --oauth` to sign in with OAuth")
                     })?;
-                    return Ok(ResolvedAuth {
-                        secret: oauth.access_token,
-                        bearer_oauth: true,
-                    });
+                    return Ok((
+                        ResolvedAuth {
+                            secret: oauth.access_token.clone(),
+                            bearer_oauth: true,
+                        },
+                        Some(OAuthSource {
+                            dir,
+                            connector: name.to_owned(),
+                            stored: oauth,
+                        }),
+                    ));
                 }
             }
         }
@@ -622,16 +1008,22 @@ pub fn resolve_provider_auth(
             .unwrap_or(env_key)
     });
     if let Some(secret) = key {
-        return Ok(ResolvedAuth {
-            secret,
-            bearer_oauth: false,
-        });
+        return Ok((
+            ResolvedAuth {
+                secret,
+                bearer_oauth: false,
+            },
+            None,
+        ));
     }
     if config.connector.is_none() && config.api_key_env.is_empty() {
-        return Ok(ResolvedAuth {
-            secret: String::new(),
-            bearer_oauth: false,
-        });
+        return Ok((
+            ResolvedAuth {
+                secret: String::new(),
+                bearer_oauth: false,
+            },
+            None,
+        ));
     }
     if let Some(name) = &config.connector {
         let dir = config_dir().map_err(|e| e.to_string())?;
@@ -641,17 +1033,27 @@ pub fn resolve_provider_auth(
             .map_err(|e| e.to_string())?
             .filter(|k| !k.is_empty())
         {
-            return Ok(ResolvedAuth {
-                secret: stored,
-                bearer_oauth: false,
-            });
+            return Ok((
+                ResolvedAuth {
+                    secret: stored,
+                    bearer_oauth: false,
+                },
+                None,
+            ));
         }
         if crate::auth::has_oauth_for(&dir, name) {
             if let Some(oauth) = crate::auth::valid_oauth_for(&dir, name)? {
-                return Ok(ResolvedAuth {
-                    secret: oauth.access_token,
-                    bearer_oauth: true,
-                });
+                return Ok((
+                    ResolvedAuth {
+                        secret: oauth.access_token.clone(),
+                        bearer_oauth: true,
+                    },
+                    Some(OAuthSource {
+                        dir,
+                        connector: name.clone(),
+                        stored: oauth,
+                    }),
+                ));
             }
         }
         let label = selected_slot_name(&dir, name).map_err(|e| e.to_string())?;
@@ -680,10 +1082,7 @@ pub fn resolve_provider_auth(
 pub fn stored_key(dir: &Path, connector: &str) -> io::Result<Option<String>> {
     let active = read_active_slot(dir)?;
     let name = selected_key(active.as_deref(), connector);
-    Ok(load(dir)?
-        .get(name)
-        .filter(|value| !value.is_empty())
-        .cloned())
+    get_key_in(dir, name, store_mode()?, &OsKeyring)
 }
 
 /// Account rows for `/connections` and `auth list` (OpenCode-style source column).
@@ -734,9 +1133,6 @@ pub fn account_lines_with_oauth_slots(
         lines.push(format!("{}  {}{}", preset.name, source, mark));
     }
     for slot in oauth_slots {
-        if entries.contains_key(slot) {
-            continue;
-        }
         let mark = if active == Some(slot.as_str()) {
             " *"
         } else {
@@ -745,7 +1141,7 @@ pub fn account_lines_with_oauth_slots(
         lines.push(format!("{slot}  stored (oauth){mark}"));
     }
     for name in entries.keys() {
-        if seen.contains(name.as_str()) {
+        if seen.contains(name.as_str()) || is_oauth_slot(name) {
             continue;
         }
         let mark = if active == Some(name.as_str()) {
@@ -1192,5 +1588,147 @@ mod tests {
             load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap(),
             multi
         );
+    }
+
+    #[test]
+    fn unavailable_keyring_slots_are_preserved_during_updates() {
+        #[derive(Default)]
+        struct PartialKeyring {
+            data: Mutex<BTreeMap<String, String>>,
+            unavailable: Mutex<std::collections::BTreeSet<String>>,
+            deleted: Mutex<Vec<String>>,
+        }
+        impl AccountKeyring for PartialKeyring {
+            fn get_account(&self, account: &str) -> io::Result<Get> {
+                if self.unavailable.lock().unwrap().contains(account) {
+                    return Ok(Get::Unavailable(keyring_unavailable("slot locked")));
+                }
+                Ok(match self.data.lock().unwrap().get(account).cloned() {
+                    Some(v) => Get::Found(v),
+                    None => Get::Missing,
+                })
+            }
+            fn set_account(&self, account: &str, value: &str) -> io::Result<()> {
+                self.data
+                    .lock()
+                    .unwrap()
+                    .insert(account.to_string(), value.to_string());
+                Ok(())
+            }
+            fn delete_account(&self, account: &str) -> io::Result<()> {
+                self.deleted.lock().unwrap().push(account.to_string());
+                self.data.lock().unwrap().remove(account);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let kr = PartialKeyring::default();
+        let mut initial = BTreeMap::new();
+        initial.insert("nim".into(), "nim-secret".into());
+        initial.insert("openai".into(), "openai-secret".into());
+        save_accounts_from(dir.path(), &initial, StoreMode::Auto, &kr).unwrap();
+
+        // Mark `slot:openai` unavailable before performing credential updates.
+        kr.unavailable.lock().unwrap().insert("slot:openai".into());
+
+        // Single-slot upsert leaves `openai` in the index and never deletes `slot:openai`.
+        set_key_in(dir.path(), "anthropic", "ant-secret", StoreMode::Auto, &kr).unwrap();
+        let index: Vec<String> =
+            serde_json::from_str(kr.data.lock().unwrap().get(KEYRING_INDEX_ACCOUNT).unwrap())
+                .unwrap();
+        assert_eq!(index, vec!["anthropic", "nim", "openai"]);
+
+        // Single-slot removal removes only `nim` and preserves `openai`.
+        assert!(remove_key_in(dir.path(), "nim", StoreMode::Auto, &kr).unwrap());
+        let index: Vec<String> =
+            serde_json::from_str(kr.data.lock().unwrap().get(KEYRING_INDEX_ACCOUNT).unwrap())
+                .unwrap();
+        assert_eq!(index, vec!["anthropic", "openai"]);
+        assert!(!kr
+            .deleted
+            .lock()
+            .unwrap()
+            .contains(&"slot:openai".to_string()));
+
+        // Bulk load+save (where load omits the unavailable slot) must ALSO preserve `openai`.
+        let mut loaded = load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            loaded.get("anthropic").map(String::as_str),
+            Some("ant-secret")
+        );
+        loaded.insert("deepseek".into(), "ds-secret".into());
+        save_accounts_from(dir.path(), &loaded, StoreMode::Auto, &kr).unwrap();
+        let index: Vec<String> =
+            serde_json::from_str(kr.data.lock().unwrap().get(KEYRING_INDEX_ACCOUNT).unwrap())
+                .unwrap();
+        assert_eq!(index, vec!["anthropic", "deepseek", "openai"]);
+        assert!(!kr
+            .deleted
+            .lock()
+            .unwrap()
+            .contains(&"slot:openai".to_string()));
+
+        // When the index itself is unavailable while slot writes succeed, refuse to clobber it.
+        kr.unavailable
+            .lock()
+            .unwrap()
+            .insert(KEYRING_INDEX_ACCOUNT.into());
+        let err = set_key_in(dir.path(), "xai", "xai-secret", StoreMode::Auto, &kr).unwrap_err();
+        assert!(is_keyring_unavailable(&err), "{err}");
+        let index: Vec<String> =
+            serde_json::from_str(kr.data.lock().unwrap().get(KEYRING_INDEX_ACCOUNT).unwrap())
+                .unwrap();
+        assert_eq!(index, vec!["anthropic", "deepseek", "openai"]);
+
+        // Once unlocked, all stored keyring entries load intact.
+        kr.unavailable.lock().unwrap().clear();
+        let recovered = load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap();
+        assert_eq!(
+            recovered.get("openai").map(String::as_str),
+            Some("openai-secret")
+        );
+    }
+
+    #[test]
+    fn oauth_suffix_is_reserved_against_api_key_collisions() {
+        std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+        assert!(ensure_api_key_slot_allowed("nim:oauth").is_err());
+        assert!(ensure_api_key_slot_allowed("gemini:OAuth").is_err());
+        assert!(ensure_api_key_slot_allowed(":oauth").is_err());
+        assert!(ensure_api_key_slot_allowed("nim:work").is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut entries = BTreeMap::new();
+        entries.insert("nim:oauth".into(), "colliding-key".into());
+        assert_eq!(
+            save_file(dir.path(), &entries).err().map(|e| e.kind()),
+            None
+        );
+        let err = save(dir.path(), &entries).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let err = set_key(dir.path(), "nim:oauth", "colliding-key").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        // Even with a legacy colliding entry on disk, `stored_key` ignores `:oauth` slots
+        // and does not fall through to the plain `nim` key when `nim:oauth` is selected.
+        entries.insert("nim".into(), "plain-key".into());
+        save_file(dir.path(), &entries).unwrap();
+        crate::settings::save_user_settings(
+            dir.path(),
+            &crate::settings::UserSettings {
+                active_slot: Some("nim:oauth".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(stored_key(dir.path(), "nim").unwrap(), None);
+
+        // Listing never hides OAuth rows behind stale `:oauth` entries.
+        let lines =
+            account_lines_with_oauth_slots(&entries, Some("nim:oauth"), &["nim:oauth".to_string()]);
+        assert!(lines.iter().any(|l| l == "nim:oauth  stored (oauth) *"));
+        assert!(!lines.iter().any(|l| l == "nim:oauth  stored *"));
     }
 }

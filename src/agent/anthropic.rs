@@ -14,8 +14,7 @@ use std::time::{Duration, Instant};
 
 pub struct Anthropic {
     config: ProviderConfig,
-    key: String,
-    bearer_oauth: bool,
+    auth: crate::credentials::ProviderAuth,
     client: ureq::Agent,
     last_request: Mutex<Option<Instant>>,
 }
@@ -115,8 +114,7 @@ impl Anthropic {
                 "extra_body cannot override model, messages, tools, stream, or system".into(),
             ));
         }
-        let resolved =
-            crate::credentials::resolve_provider_auth(&config).map_err(ModelError::Other)?;
+        let auth = crate::credentials::ProviderAuth::new(&config).map_err(ModelError::Other)?;
         if config.max_rpm == Some(0) {
             return Err(ModelError::Other(
                 "provider.max_rpm must be positive".into(),
@@ -124,8 +122,7 @@ impl Anthropic {
         }
         Ok(Self {
             config,
-            key: resolved.secret,
-            bearer_oauth: resolved.bearer_oauth,
+            auth,
             last_request: Mutex::new(None),
             client: ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(10))
@@ -135,11 +132,7 @@ impl Anthropic {
     }
 
     fn redact(&self, text: &str) -> String {
-        if self.key.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(&self.key, "[REDACTED]")
-        }
+        self.auth.redact(text)
     }
 
     fn pace(&self, cancel: Option<&CancelToken>) -> Result<(), ModelError> {
@@ -488,13 +481,18 @@ impl Anthropic {
         })
     }
 
-    fn apply_headers(&self, call: ureq::Request, beta: Option<&str>) -> ureq::Request {
-        apply_anthropic_headers(call, &self.key, self.bearer_oauth, beta)
+    fn apply_headers(
+        &self,
+        call: ureq::Request,
+        auth: &crate::credentials::ResolvedAuth,
+        beta: Option<&str>,
+    ) -> ureq::Request {
+        apply_anthropic_headers(call, &auth.secret, auth.bearer_oauth, beta)
     }
 
     fn effective_beta(&self, with_thinking: bool) -> Option<String> {
         let mut parts: Vec<String> = self.beta_header(with_thinking).into_iter().collect();
-        if self.bearer_oauth {
+        if self.auth.is_oauth() {
             parts.push("oauth-2025-04-20".into());
         }
         if parts.is_empty() {
@@ -514,6 +512,8 @@ impl Anthropic {
         let body = self.request_body(req, max_tokens)?;
         let beta = self.effective_beta(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
+        let mut resolved = self.auth.current().map_err(ModelError::Other)?;
+        let mut refreshed_401 = false;
         let mut http_retries = HttpRetries::default();
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -522,8 +522,8 @@ impl Anthropic {
             self.pace(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
-            let key = self.key.clone();
-            let bearer_oauth = self.bearer_oauth;
+            let key = resolved.secret.clone();
+            let bearer_oauth = resolved.bearer_oauth;
             let beta_val = beta.clone();
             let payload = body.clone();
             let rx = spawn_http_json(cancel, move |tx| {
@@ -537,6 +537,27 @@ impl Anthropic {
             });
             match rx.recv()? {
                 Some(HttpEvent::Json(value)) => return Self::parse_response(&value, req),
+                Some(HttpEvent::Status {
+                    code: 401,
+                    retry_after,
+                    body: err_body,
+                }) => {
+                    if !refreshed_401 {
+                        if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&resolved.secret)
+                        {
+                            resolved = fresh;
+                            refreshed_401 = true;
+                            continue;
+                        }
+                    }
+                    http_retries.pause(
+                        401,
+                        retry_after,
+                        ModelError::http(401, self.redact(&err_body)),
+                        retries,
+                        cancel,
+                    )?;
+                }
                 Some(HttpEvent::Status {
                     code,
                     retry_after,
@@ -576,6 +597,8 @@ impl Anthropic {
         body["stream"] = json!(true);
         let beta = self.effective_beta(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
+        let mut resolved = self.auth.current().map_err(ModelError::Other)?;
+        let mut refreshed_401 = false;
         let mut http_retries = HttpRetries::default();
         loop {
             if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -584,8 +607,8 @@ impl Anthropic {
             self.pace(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
-            let key = self.key.clone();
-            let bearer_oauth = self.bearer_oauth;
+            let key = resolved.secret.clone();
+            let bearer_oauth = resolved.bearer_oauth;
             let beta_val = beta.clone();
             let payload = body.clone();
             let rx = spawn_http_json(cancel, move |tx| {
@@ -602,6 +625,27 @@ impl Anthropic {
                 // Status is known before any success-body byte. One non-streaming attempt.
                 Some(HttpEvent::Status { code: 400, .. }) => {
                     return self.complete_inner(req, None, true, cancel);
+                }
+                Some(HttpEvent::Status {
+                    code: 401,
+                    retry_after,
+                    body: err_body,
+                }) => {
+                    if !refreshed_401 {
+                        if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&resolved.secret)
+                        {
+                            resolved = fresh;
+                            refreshed_401 = true;
+                            continue;
+                        }
+                    }
+                    http_retries.pause(
+                        401,
+                        retry_after,
+                        ModelError::http(401, self.redact(&err_body)),
+                        true,
+                        cancel,
+                    )?;
                 }
                 Some(HttpEvent::Status {
                     code,
@@ -627,7 +671,7 @@ impl Anthropic {
                 }
                 Some(first) => {
                     let mut parser = SseParser::new();
-                    let mut state = StreamState::new(&self.key);
+                    let mut state = StreamState::new(&resolved.secret);
                     let mut done = false;
                     let mut current = Some(first);
                     while let Some(ev) = current {
@@ -1007,17 +1051,32 @@ impl Model for Anthropic {
 
     fn list_models(&self) -> Result<Vec<String>, ModelError> {
         let url = format!("{}/models", api_root(&self.config.base_url));
-        let beta = self.beta_header(false);
-        let call = self.apply_headers(self.client.get(&url), beta.as_deref());
-        let value: Value = match call.call() {
-            Ok(response) => response
-                .into_json()
-                .map_err(|e| ModelError::FormatError(self.redact(&e.to_string())))?,
-            Err(ureq::Error::Status(code, response)) => {
-                let body = response.into_string().unwrap_or_default();
-                return Err(ModelError::http(code, self.redact(&body)));
+        let beta = self.effective_beta(false);
+        let mut resolved = self.auth.current().map_err(ModelError::Other)?;
+        let mut refreshed_401 = false;
+        let value: Value = loop {
+            let call = self.apply_headers(self.client.get(&url), &resolved, beta.as_deref());
+            match call.call() {
+                Ok(response) => {
+                    break response
+                        .into_json()
+                        .map_err(|e| ModelError::FormatError(self.redact(&e.to_string())))?;
+                }
+                Err(ureq::Error::Status(401, response)) if !refreshed_401 => {
+                    if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&resolved.secret) {
+                        resolved = fresh;
+                        refreshed_401 = true;
+                        continue;
+                    }
+                    let body = response.into_string().unwrap_or_default();
+                    return Err(ModelError::http(401, self.redact(&body)));
+                }
+                Err(ureq::Error::Status(code, response)) => {
+                    let body = response.into_string().unwrap_or_default();
+                    return Err(ModelError::http(code, self.redact(&body)));
+                }
+                Err(err) => return Err(ModelError::Network(self.redact(&err.to_string()))),
             }
-            Err(err) => return Err(ModelError::Network(self.redact(&err.to_string()))),
         };
         let mut ids: Vec<String> = value
             .get("data")
@@ -1110,17 +1169,18 @@ mod tests {
     fn oauth_bearer_mode_sets_authorization_and_oauth_beta() {
         let model = Anthropic {
             config: crate::config::provider_from_preset("anthropic").unwrap(),
-            key: "oauth-tok-abc".into(),
-            bearer_oauth: true,
+            auth: crate::credentials::ProviderAuth::for_test("oauth-tok-abc", true),
             client: ureq::Agent::new(),
             last_request: Mutex::new(None),
         };
+        let resolved = model.auth.current().unwrap();
         assert_eq!(
             model.effective_beta(true).as_deref(),
             Some("interleaved-thinking-2025-05-14,oauth-2025-04-20")
         );
         let req = model.apply_headers(
             model.client.post("http://127.0.0.1:9/v1/messages"),
+            &resolved,
             model.effective_beta(false).as_deref(),
         );
         assert_eq!(req.header("authorization"), Some("Bearer oauth-tok-abc"));

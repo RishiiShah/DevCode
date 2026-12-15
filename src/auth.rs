@@ -370,7 +370,9 @@ pub fn exchange_code_for_client(
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = ureq::post(token_url).send_form(&form);
+    let response = ureq::post(token_url)
+        .set("Accept", "application/json")
+        .send_form(&form);
     parse_token_response(response)
 }
 
@@ -392,8 +394,18 @@ pub fn refresh_access_token_for_client(
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = ureq::post(token_url).send_form(&form);
+    let response = ureq::post(token_url)
+        .set("Accept", "application/json")
+        .send_form(&form);
     parse_token_response(response)
+}
+
+fn parse_u64_field(value: &serde_json::Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(|v| {
+        v.as_u64()
+            .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
+            .or_else(|| v.as_str()?.trim().parse().ok())
+    })
 }
 
 fn parse_token_response(
@@ -416,11 +428,7 @@ fn parse_token_response(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let expires_in = value.get("expires_in").and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_i64().and_then(|n| u64::try_from(n).ok()))
-            .or_else(|| v.as_str()?.parse().ok())
-    });
+    let expires_in = parse_u64_field(&value, "expires_in");
     Ok(GoogleTokens {
         access_token,
         refresh_token,
@@ -556,17 +564,27 @@ fn to_stored(
     }
 }
 
+pub(crate) fn is_expired_soon(expires_at: Option<u64>) -> bool {
+    expires_at.is_some_and(|exp| now_secs().saturating_add(60) >= exp)
+}
+
 /// Returns a non-expired OAuth grant for `connector`, refreshing when expired/near-expiry.
 pub fn valid_oauth_for(dir: &Path, connector: &str) -> Result<Option<StoredOAuth>, String> {
     let Some(stored) = load_oauth_for(dir, connector).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let still_valid = stored
-        .expires_at
-        .is_none_or(|exp| now_secs().saturating_add(60) < exp);
-    if still_valid {
+    if !is_expired_soon(stored.expires_at) {
         return Ok(Some(stored));
     }
+    force_refresh_oauth_for(dir, connector, &stored).map(Some)
+}
+
+/// Refreshes the stored OAuth grant for `connector` unconditionally using its `refresh_token`.
+pub fn force_refresh_oauth_for(
+    dir: &Path,
+    connector: &str,
+    stored: &StoredOAuth,
+) -> Result<StoredOAuth, String> {
     let refresh = stored.refresh_token.as_deref().ok_or_else(|| {
         format!("{connector} OAuth token expired; run `devcode auth login {connector} --oauth`")
     })?;
@@ -608,7 +626,7 @@ pub fn valid_oauth_for(dir: &Path, connector: &str) -> Result<Option<StoredOAuth
         token_url: stored.token_url.clone(),
     };
     save_oauth_for(dir, connector, &updated).map_err(|e| e.to_string())?;
-    Ok(Some(updated))
+    Ok(updated)
 }
 
 /// Returns a non-expired Gemini OAuth grant, refreshing via `refresh_token` if expired/near-expiry.
@@ -716,6 +734,136 @@ pub fn login_gemini_with_redirect(
     login_oauth_with_redirect(dir, "gemini", code, pkce, &client, redirect_uri)
 }
 
+fn is_openai_device_auth_url(url: &str) -> bool {
+    url.trim_end_matches('/').ends_with("/deviceauth/usercode")
+}
+
+fn url_origin(url: &str) -> Result<String, String> {
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| format!("invalid URL '{url}'"))?;
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() {
+        return Err(format!("URL missing host: '{url}'"));
+    }
+    Ok(format!("{scheme}://{host}"))
+}
+
+fn request_openai_device_code(
+    device_auth_url: &str,
+    client_id: &str,
+) -> Result<DeviceCodePrompt, String> {
+    let origin = url_origin(device_auth_url)?;
+    let response = ureq::post(device_auth_url)
+        .set("Accept", "application/json")
+        .send_json(serde_json::json!({ "client_id": client_id }));
+    let response = match response {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => return Err(http_error(code, r)),
+        Err(err) => return Err(err.to_string()),
+    };
+    let value: serde_json::Value = response
+        .into_json()
+        .map_err(|e| format!("device authorization response: {e}"))?;
+    let device_code = value
+        .get("device_auth_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "device authorization response missing device_auth_id".to_string())?
+        .to_owned();
+    let user_code = value
+        .get("user_code")
+        .or_else(|| value.get("usercode"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "device authorization response missing user_code".to_string())?
+        .to_owned();
+    let interval = parse_u64_field(&value, "interval").unwrap_or(5).max(1);
+    let expires_in = parse_u64_field(&value, "expires_in").unwrap_or(900);
+    Ok(DeviceCodePrompt {
+        device_code,
+        user_code,
+        verification_uri: format!("{origin}/codex/device"),
+        verification_uri_complete: None,
+        expires_in,
+        interval,
+    })
+}
+
+fn poll_openai_device_token(
+    device_auth_url: &str,
+    prompt: &DeviceCodePrompt,
+    client: &OAuthClient,
+    initial_interval: Duration,
+    timeout: Duration,
+) -> Result<GoogleTokens, String> {
+    let origin = url_origin(device_auth_url)?;
+    let prefix = device_auth_url
+        .trim_end_matches('/')
+        .strip_suffix("/usercode")
+        .ok_or_else(|| format!("unexpected OpenAI device URL: {device_auth_url}"))?;
+    let poll_url = format!("{prefix}/token");
+    let redirect_uri = format!("{origin}/deviceauth/callback");
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !initial_interval.is_zero() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("device authorization timed out".into());
+            }
+            std::thread::sleep(initial_interval.min(remaining));
+        }
+        let response = ureq::post(&poll_url)
+            .set("Accept", "application/json")
+            .send_json(serde_json::json!({
+                "device_auth_id": prompt.device_code,
+                "user_code": prompt.user_code,
+            }));
+        match response {
+            Ok(resp) => {
+                let value: serde_json::Value = resp
+                    .into_json()
+                    .map_err(|e| format!("device authorization token response: {e}"))?;
+                let authorization_code = value
+                    .get("authorization_code")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "device authorization token response missing authorization_code".to_string()
+                    })?;
+                let code_verifier = value
+                    .get("code_verifier")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        "device authorization token response missing code_verifier".to_string()
+                    })?;
+                let code_challenge = value
+                    .get("code_challenge")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                let pkce = Pkce {
+                    verifier: code_verifier.to_owned(),
+                    challenge: code_challenge,
+                    state: String::new(),
+                };
+                return exchange_code_for_client(
+                    &client.token_url,
+                    &client.client_id,
+                    client.client_secret.as_deref(),
+                    authorization_code,
+                    &pkce,
+                    &redirect_uri,
+                );
+            }
+            Err(ureq::Error::Status(403 | 404, _)) => continue,
+            Err(ureq::Error::Status(code, resp)) => return Err(http_error(code, resp)),
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+}
+
 /// Starts an RFC 8628 device authorization session with `device_auth_url`.
 pub fn request_device_code(
     device_auth_url: &str,
@@ -723,8 +871,13 @@ pub fn request_device_code(
     scopes: &[&str],
 ) -> Result<DeviceCodePrompt, String> {
     let scope = scopes.join(" ");
+    let mut form = vec![("client_id", client_id)];
+    if !scope.is_empty() {
+        form.push(("scope", scope.as_str()));
+    }
     let response = ureq::post(device_auth_url)
-        .send_form(&[("client_id", client_id), ("scope", scope.as_str())]);
+        .set("Accept", "application/json")
+        .send_form(&form);
     let response = match response {
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => return Err(http_error(code, r)),
@@ -757,11 +910,8 @@ pub fn request_device_code(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let expires_in = value
-        .get("expires_in")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(600);
-    let interval = value.get("interval").and_then(|v| v.as_u64()).unwrap_or(5);
+    let expires_in = parse_u64_field(&value, "expires_in").unwrap_or(600);
+    let interval = parse_u64_field(&value, "interval").unwrap_or(5);
     Ok(DeviceCodePrompt {
         device_code,
         user_code,
@@ -799,7 +949,10 @@ pub fn poll_device_token(
         if let Some(secret) = client_secret {
             form.push(("client_secret", secret));
         }
-        match ureq::post(token_url).send_form(&form) {
+        match ureq::post(token_url)
+            .set("Accept", "application/json")
+            .send_form(&form)
+        {
             Ok(resp) => return parse_token_response(Ok(resp)),
             Err(ureq::Error::Status(code, resp)) => {
                 let body = resp.into_string().unwrap_or_default();
@@ -838,7 +991,7 @@ pub fn poll_device_token(
     }
 }
 
-/// Runs RFC 8628 device authorization for any `connector` and saves `oauth-<connector>.json`.
+/// Runs RFC 8628 or OpenAI device authorization for `connector` and saves `oauth-<connector>.json`.
 pub fn login_oauth_device(
     dir: &Path,
     connector: &str,
@@ -849,20 +1002,29 @@ pub fn login_oauth_device(
     let device_auth_url = client.device_auth_url.as_deref().ok_or_else(|| {
         format!("device authorization URL missing for '{connector}'; pass --device-url URL")
     })?;
-    let scopes: Vec<&str> = client.scopes.iter().map(String::as_str).collect();
-    let prompt = request_device_code(device_auth_url, &client.client_id, &scopes)?;
+    let openai_flow = is_openai_device_auth_url(device_auth_url);
+    let prompt = if openai_flow {
+        request_openai_device_code(device_auth_url, &client.client_id)?
+    } else {
+        let scopes: Vec<&str> = client.scopes.iter().map(String::as_str).collect();
+        request_device_code(device_auth_url, &client.client_id, &scopes)?
+    };
     notify_prompt(&prompt);
     let interval =
         poll_interval_override.unwrap_or_else(|| Duration::from_secs(prompt.interval.max(1)));
-    let timeout = Duration::from_secs(prompt.expires_in.clamp(1, 600));
-    let tokens = poll_device_token(
-        &client.token_url,
-        &client.client_id,
-        client.client_secret.as_deref(),
-        &prompt.device_code,
-        interval,
-        timeout,
-    )?;
+    let timeout = Duration::from_secs(prompt.expires_in.clamp(1, 900));
+    let tokens = if openai_flow {
+        poll_openai_device_token(device_auth_url, &prompt, client, interval, timeout)?
+    } else {
+        poll_device_token(
+            &client.token_url,
+            &client.client_id,
+            client.client_secret.as_deref(),
+            &prompt.device_code,
+            interval,
+            timeout,
+        )?
+    };
     let existing_project = load_oauth_for(dir, connector)
         .ok()
         .flatten()

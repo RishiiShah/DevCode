@@ -1806,16 +1806,14 @@ impl Session {
                     .map_err(|e| DevCodeError::Config(e.to_string()))?
             }
         };
+        credentials::ensure_api_key_slot_allowed(&name).map_err(DevCodeError::Config)?;
         let named_slot = credentials::parse_slot(&name).is_some();
         let connector = credentials::connector_of(&name).to_owned();
-        let mut entries =
-            credentials::load(&dir).map_err(|e| DevCodeError::Config(e.to_string()))?;
         let key = read()?;
         if key.is_empty() {
             return Err(DevCodeError::Config("API key cannot be empty".into()));
         }
-        entries.insert(name.clone(), key);
-        credentials::save(&dir, &entries).map_err(|e| DevCodeError::Config(e.to_string()))?;
+        credentials::set_key(&dir, &name, &key).map_err(|e| DevCodeError::Config(e.to_string()))?;
         provider.connector = Some(connector.clone());
         // Match /provider: remember this account as the user default (best-effort).
         // Slot selection follows that write so persist_provider cannot drop it.
@@ -1988,10 +1986,10 @@ fn auth(
             "credentials directory must be outside the workspace".into(),
         ));
     }
-    let mut entries =
-        credentials::load(&absolute).map_err(|e| DevCodeError::Config(e.to_string()))?;
     match action {
         cli::AuthCommand::List => {
+            let entries =
+                credentials::load(&absolute).map_err(|e| DevCodeError::Config(e.to_string()))?;
             let settings = crate::settings::load_user_settings(&absolute)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
             let configured = resolve_config(root, cli)
@@ -2007,9 +2005,14 @@ fn auth(
             ))
         }
         cli::AuthCommand::Switch { name } => {
-            let oauth_connector = name.strip_suffix(":oauth");
-            let has_oauth = oauth_connector.is_some_and(|c| auth::has_oauth_for(&absolute, c));
-            if !entries.contains_key(name) && !has_oauth {
+            let ok = if credentials::is_oauth_slot(name) {
+                name.strip_suffix(":oauth")
+                    .is_some_and(|c| auth::has_oauth_for(&absolute, c))
+            } else {
+                credentials::has_key(&absolute, name)
+                    .map_err(|e| DevCodeError::Config(e.to_string()))?
+            };
+            if !ok {
                 return Err(DevCodeError::Config(format!(
                     "no stored credential for {name}"
                 )));
@@ -2019,11 +2022,8 @@ fn auth(
             Ok(vec![format!("active {name}")])
         }
         cli::AuthCommand::Logout { name } => {
-            let removed = entries.remove(name).is_some();
-            if removed {
-                credentials::save(&absolute, &entries)
-                    .map_err(|e| DevCodeError::Config(e.to_string()))?;
-            }
+            credentials::remove_key(&absolute, name)
+                .map_err(|e| DevCodeError::Config(e.to_string()))?;
             if let Some(connector) = name.strip_suffix(":oauth") {
                 auth::delete_oauth_for(&absolute, connector)
                     .map_err(|e| DevCodeError::Config(e.to_string()))?;
@@ -2164,6 +2164,7 @@ fn auth(
                     "saved {name} oauth tokens to {file} (active for {name} when no API key is set, or via `devcode auth switch {slot}`)"
                 )]);
             }
+            credentials::ensure_api_key_slot_allowed(&name).map_err(DevCodeError::Config)?;
             let stdin = std::io::stdin();
             let key = if *with_stdin {
                 let mut key = String::new();
@@ -2182,8 +2183,7 @@ fn auth(
             if key.is_empty() {
                 return Err(DevCodeError::Config("API key cannot be empty".into()));
             }
-            entries.insert(name, key);
-            credentials::save(&absolute, &entries)
+            credentials::set_key(&absolute, &name, &key)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
             Ok(Vec::new())
         }

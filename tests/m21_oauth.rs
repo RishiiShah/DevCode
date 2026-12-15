@@ -380,3 +380,119 @@ fn non_gemini_oauth_saves_per_provider_slots_refreshes_and_lists() {
     delete_oauth_for(dir.path(), "anthropic").unwrap();
     assert!(!has_oauth_for(dir.path(), "anthropic"));
 }
+
+#[test]
+fn openai_device_flow_uses_deviceauth_json_and_exchanges_code() {
+    use devcode::auth::{load_oauth_for, login_oauth_device, OAuthClient, OAuthOverrides};
+
+    let (base, reqs) = scripted_server(vec![
+        (
+            200,
+            serde_json::json!({
+                "device_auth_id": "da-openai-1",
+                "usercode": "OAI-9876",
+                "interval": "1"
+            })
+            .to_string(),
+        ),
+        (403, r#"{"error":"authorization_pending"}"#.into()),
+        (
+            200,
+            serde_json::json!({
+                "authorization_code": "auth-code-oai",
+                "code_verifier": "verifier-oai",
+                "code_challenge": "challenge-oai"
+            })
+            .to_string(),
+        ),
+        (
+            200,
+            r#"{"access_token":"oai-dev-tok","refresh_token":"oai-dev-ref","expires_in":3600}"#
+                .into(),
+        ),
+    ]);
+    let client = OAuthClient::for_connector(
+        "openai",
+        &OAuthOverrides {
+            client_id: Some("oai-client-id".into()),
+            device_auth_url: Some(format!("{base}/api/accounts/deviceauth/usercode")),
+            token_url: Some(format!("{base}/oauth/token")),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut prompt_uri = String::new();
+    let prompt = login_oauth_device(
+        dir.path(),
+        "openai",
+        &client,
+        |p| prompt_uri = p.verification_uri.clone(),
+        Some(Duration::ZERO),
+    )
+    .unwrap();
+    assert_eq!(prompt.user_code, "OAI-9876");
+    assert_eq!(prompt_uri, format!("{base}/codex/device"));
+
+    let saved = load_oauth_for(dir.path(), "openai").unwrap().unwrap();
+    assert_eq!(saved.access_token, "oai-dev-tok");
+    assert_eq!(saved.refresh_token.as_deref(), Some("oai-dev-ref"));
+
+    let captured = reqs.lock().unwrap();
+    assert_eq!(captured.len(), 4);
+    let usercode_req = String::from_utf8_lossy(&captured[0]);
+    assert!(
+        usercode_req.starts_with("POST /api/accounts/deviceauth/usercode "),
+        "{usercode_req}"
+    );
+    assert!(usercode_req.contains(r#""client_id":"oai-client-id""#));
+    let poll_req = String::from_utf8_lossy(&captured[1]);
+    assert!(
+        poll_req.starts_with("POST /api/accounts/deviceauth/token "),
+        "{poll_req}"
+    );
+    assert!(poll_req.contains(r#""device_auth_id":"da-openai-1""#));
+    assert!(poll_req.contains(r#""user_code":"OAI-9876""#));
+    let exchange_req = String::from_utf8_lossy(&captured[3]);
+    assert!(
+        exchange_req.starts_with("POST /oauth/token "),
+        "{exchange_req}"
+    );
+    assert!(exchange_req.contains("code=auth-code-oai"));
+    assert!(exchange_req.contains("code_verifier=verifier-oai"));
+    assert!(exchange_req.contains("deviceauth%2Fcallback"));
+}
+
+#[test]
+fn google_verification_url_and_string_interval_supported() {
+    use devcode::auth::login_gemini_device;
+
+    let (device_url, _) = scripted_server(vec![(
+        200,
+        serde_json::json!({
+            "device_code": "google-dev-1",
+            "user_code": "GOOG-1111",
+            "verification_url": "https://www.google.com/device",
+            "expires_in": "300",
+            "interval": "1"
+        })
+        .to_string(),
+    )]);
+    let (token_url, _) = scripted_server(vec![(
+        200,
+        r#"{"access_token":"ya29.goog-str","refresh_token":"ref-goog","expires_in":3600}"#.into(),
+    )]);
+    let dir = tempfile::tempdir().unwrap();
+    let prompt = login_gemini_device(
+        dir.path(),
+        &device_url,
+        &token_url,
+        |_| {},
+        Some(Duration::ZERO),
+    )
+    .unwrap();
+    assert_eq!(prompt.verification_uri, "https://www.google.com/device");
+    assert_eq!(prompt.interval, 1);
+    assert_eq!(prompt.expires_in, 300);
+}
