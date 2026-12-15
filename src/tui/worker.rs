@@ -39,6 +39,8 @@ pub enum Cmd {
     Compact,
     /// Save the status line items (`/statusline`).
     SaveStatusline(Vec<String>),
+    /// Persist optional Vim composer mode (`/vim`).
+    SetVim(bool),
     /// Saved conversations for `/resume`.
     ListConversations,
     /// Continue a saved conversation; empty means the latest.
@@ -463,6 +465,11 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
         }
         Cmd::SaveStatusline(items) => {
             if let Err(e) = session.save_statusline(items) {
+                let _ = events.send(Ev::Failed(e.to_string()));
+            }
+        }
+        Cmd::SetVim(enabled) => {
+            if let Err(e) = session.save_vim_mode(enabled) {
                 let _ = events.send(Ev::Failed(e.to_string()));
             }
         }

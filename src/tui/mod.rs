@@ -85,6 +85,7 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
     if let Some(items) = session.statusline() {
         app.statusline = items;
     }
+    app.vim_mode = session.vim_mode();
     app.models = session.cached_models();
     let _worker = worker::spawn(session, cli.clone(), cmd_rx, ev_tx);
     // `--continue` takes the latest conversation, `--resume ID` that one, bare `--resume` a picker.

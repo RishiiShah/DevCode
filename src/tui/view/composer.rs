@@ -140,11 +140,31 @@ pub(super) fn draw_input(frame: &mut Frame, area: Rect, app: &App, (draft, curso
             .left_aligned(),
         );
     }
-    if app.can_expand_paste() && app.modal.is_none() {
-        block = block.title_bottom(
-            Line::styled(" Paste again to expand ", Style::new().fg(theme::accent()))
-                .right_aligned(),
-        );
+    if app.modal.is_none() {
+        let mut bottom_notes: Vec<Span<'static>> = Vec::new();
+        if app.vim_mode {
+            let (tag, color) = if app.vim_insert {
+                ("[INSERT]", theme::fg_dim())
+            } else {
+                ("[NORMAL]", theme::warning())
+            };
+            bottom_notes.push(Span::styled(tag, Style::new().fg(color).bold()));
+        }
+        if app.can_expand_paste() {
+            if !bottom_notes.is_empty() {
+                bottom_notes.push(Span::raw(" · "));
+            }
+            bottom_notes.push(Span::styled(
+                "Paste again to expand",
+                Style::new().fg(theme::accent()),
+            ));
+        }
+        if !bottom_notes.is_empty() {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(bottom_notes);
+            spans.push(Span::raw(" "));
+            block = block.title_bottom(Line::from(spans).right_aligned());
+        }
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);

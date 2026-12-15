@@ -1501,6 +1501,19 @@ impl Session {
         settings::save_user_settings(&dir, &user).map_err(|e| DevCodeError::Config(e.to_string()))
     }
 
+    /// Whether optional Vim composer editing is enabled (`/vim`).
+    pub fn vim_mode(&self) -> bool {
+        credentials::config_dir()
+            .ok()
+            .and_then(|dir| settings::load_user_settings(&dir).ok())
+            .is_some_and(|s| s.vim_mode)
+    }
+
+    pub fn save_vim_mode(&self, enabled: bool) -> Result<(), DevCodeError> {
+        let dir = credentials::config_dir().map_err(|e| DevCodeError::Config(e.to_string()))?;
+        settings::set_vim_mode(&dir, enabled).map_err(|e| DevCodeError::Config(e.to_string()))
+    }
+
     pub fn provider_label(&self) -> String {
         match &self.config.provider {
             Some(p) => {

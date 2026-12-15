@@ -164,9 +164,9 @@ Landed baseline:
 - [x] **U14** Syntax highlighting and themes (bar: Codex, OpenCode, Mistral Vibe).
   - *Landed*: full semantic Codex, Claude, OpenCode, light/dark and legacy palettes; custom JSON themes in `<config-dir>/themes/` (`src/tui/theme.rs`, `src/tui/theme_config.rs`, `docs/themes.md`); asterisk emphasis, inline links and wrapped task lists.
   - *Landed*: MVP §M9.2 syntax highlighting, `/theme`, OSC 11 + `COLORFGBG` background auto-detection, and light `syntect` palette (`InspiredGitHub`). Physical terminal appearance unchecked (U13).
-- [ ] **U15** Composer `@` mentions, `!` shell mode, and editor ergonomics (bar: Codex, OpenCode, Pi, Gemini CLI).
+- [x] **U15** Composer `@` mentions, `!` shell mode, and editor ergonomics (bar: Codex, OpenCode, Pi, Gemini CLI).
   - *Landed*: `@` fuzzy file-mention popup, `Ctrl-R` prompt history, multiline paste; Ctrl-G `VISUAL`/`EDITOR` draft launch locally checked (ARCH §7.8, RES-018).
-  - *Landed*: guarded `!COMMAND`, compact text paste previews (MVP §M9.2), and `Ctrl-V` clipboard image attachments across OpenAI-compat, Anthropic, and Code Assist (`src/tui/clipboard.rs`). Optional Vim mode remains open.
+  - *Landed*: guarded `!COMMAND`, compact text paste previews (MVP §M9.2), `Ctrl-V` clipboard image attachments across OpenAI-compat, Anthropic, and Code Assist (`src/tui/clipboard.rs`), and optional persisted `/vim` composer modal editing (`[INSERT]` / `[NORMAL]`).
 - [x] **U16a** Conversations saved per prompt to `<state>/conversations/`; `devcode -c`, `--resume [ID]`, `/resume` picker replays the transcript (ARCH §4.3; `src/conversation.rs`, `tests/m28_resume.rs`).
   - Harness state moved out of the workspace after `rm -rf` deleted `.devcode/blobs` (`tests/m27_snapshots.rs`).
 - [x] **U16** Session and compaction UI (bar: OpenCode, Pi, Codex, Cline; `RES-005`).

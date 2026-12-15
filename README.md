@@ -67,7 +67,7 @@ Provider APIs include OpenAI-compatible chat completions, native Anthropic Messa
 - `/theme` selects complete Codex, Claude, OpenCode, light/dark, and legacy palettes for this session. Add custom semantic palettes under `<config-dir>/themes/`; see [custom themes](docs/themes.md). Fenced code and diffs use bundled syntax highlighting.
 - `!COMMAND` runs a guarded local command in idle Build mode. Output stays in the terminal and out of model history. Command effects can still change workspace files.
 - Double-click a word or triple-click a displayed line to copy it. `Ctrl-V` attaches a clipboard image (PNG/JPEG/GIF/WebP) to the next prompt for multimodal models.
-- `/tree` browses and switches across branched conversations; `Esc Esc` (double-`Esc` on an empty idle composer) or `/rewind [TURN]` restores an earlier prompt with conversation-only, conversation+files, or fork options.
+- `/tree` browses and switches across branched conversations; `Esc Esc` (double-`Esc` on an empty idle composer) or `/rewind [TURN]` restores an earlier prompt with conversation-only, conversation+files, or fork options. `/vim [on|off]` enables optional Vim composer keybindings (`[INSERT]` / `[NORMAL]`).
 - `devcode --no-alt-screen` draws in an inline viewport. OSC 11 (with `COLORFGBG` fallback) selects the light theme on light terminals, transcript URLs/links emit OSC 8 hyperlinks, and `DEVCODE_NOTIFY` (`bell`, `osc9`, `osc777`, or `auto`) enables completion and approval alerts.
 
 ## Shell and process controls

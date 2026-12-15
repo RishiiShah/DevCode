@@ -19,6 +19,9 @@ pub struct UserSettings {
     /// Items on the TUI status line (`/statusline`). Absent means the default set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statusline: Option<Vec<String>>,
+    /// Optional Vim modal keybindings for the TUI composer (`/vim`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vim_mode: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub approved_processes: std::collections::BTreeMap<PathBuf, Vec<String>>,
 }
@@ -118,6 +121,12 @@ pub fn persist_provider(dir: &Path, provider: &ProviderConfig) -> Result<(), Set
 pub fn set_active_slot(dir: &Path, slot: Option<&str>) -> Result<(), SettingsError> {
     let mut settings = load_user_settings(dir)?;
     settings.active_slot = slot.map(str::to_owned);
+    save_user_settings(dir, &settings)
+}
+
+pub fn set_vim_mode(dir: &Path, enabled: bool) -> Result<(), SettingsError> {
+    let mut settings = load_user_settings(dir)?;
+    settings.vim_mode = enabled;
     save_user_settings(dir, &settings)
 }
 
