@@ -102,7 +102,11 @@ devcode auth login gemini --oauth # Google browser/loopback OAuth (or NO_BROWSER
 devcode auth list | logout NAME
 ```
 
-Key order: an explicit `auth switch` / `/connect NAME:alias` wins, then the env var named by `api_key_env`, then the stored default key. Local installs default to `DEVCODE_CREDENTIALS_STORE=auto`, which tries the OS keyring first and falls back to private files (0600). Successful keyring saves remove the corresponding fallback file. CI and custom `DEVCODE_CONFIG_DIR` locations default to file storage. Set `DEVCODE_CREDENTIALS_STORE=file` to keep file storage explicitly.
+DevCode defaults to private plaintext files (mode `0600`) in its config directory. API keys use `credentials.json` and Gemini OAuth uses `oauth-gemini.json`. Interactive startup uses the cached model catalog.
+
+If your login was stored only in Keychain, use `/connect` or `devcode auth login NAME` once to save it in the new default store. Existing Keychain entries stay untouched. To keep using them, launch with `DEVCODE_CREDENTIALS_STORE=auto devcode`. This mode tries the OS keyring first and removes the matching fallback file after a successful keyring save.
+
+An explicit `auth switch` or `/connect NAME:alias` wins over the environment variable named by `api_key_env`, followed by the stored default key.
 
 ## Install
 

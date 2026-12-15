@@ -23,37 +23,19 @@ enum StoreMode {
     Auto,
 }
 
-fn default_store(ci: bool, isolated_config: bool) -> StoreMode {
-    if ci || isolated_config {
-        StoreMode::File
-    } else {
-        StoreMode::Auto
-    }
-}
-
-fn is_isolated_config(dir: &Path) -> bool {
-    if std::env::var_os("DEVCODE_CONFIG_DIR").is_some_and(|dir| !dir.is_empty()) {
-        return true;
-    }
-    config_dir().ok().as_deref() != Some(dir)
-}
-
-fn store_mode_for(dir: &Path) -> io::Result<StoreMode> {
+fn store_mode() -> io::Result<StoreMode> {
     match std::env::var("DEVCODE_CREDENTIALS_STORE") {
-        Err(std::env::VarError::NotPresent) => Ok(default_store(
-            cfg!(test) || std::env::var_os("CI").is_some(),
-            is_isolated_config(dir),
-        )),
+        Err(std::env::VarError::NotPresent) => parse_store_mode(None),
         Err(std::env::VarError::NotUnicode(_)) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "DEVCODE_CREDENTIALS_STORE is not valid Unicode",
         )),
-        Ok(value) => parse_store_mode(&value),
+        Ok(value) => parse_store_mode(Some(&value)),
     }
 }
 
-fn parse_store_mode(value: &str) -> io::Result<StoreMode> {
-    match value {
+fn parse_store_mode(value: Option<&str>) -> io::Result<StoreMode> {
+    match value.unwrap_or("file") {
         "file" => Ok(StoreMode::File),
         "auto" => Ok(StoreMode::Auto),
         _ => Err(io::Error::new(
@@ -120,11 +102,11 @@ fn is_keyring_unavailable(err: &io::Error) -> bool {
 }
 
 pub fn load(dir: &Path) -> io::Result<BTreeMap<String, String>> {
-    load_from(dir, store_mode_for(dir)?, &OsKeyring)
+    load_from(dir, store_mode()?, &OsKeyring)
 }
 
 pub fn save(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
-    save_from(dir, entries, store_mode_for(dir)?, &OsKeyring)
+    save_from(dir, entries, store_mode()?, &OsKeyring)
 }
 
 /// Loads an auxiliary secret blob (e.g. OAuth tokens) respecting `DEVCODE_CREDENTIALS_STORE`.
@@ -133,7 +115,7 @@ pub(crate) fn load_aux_secret(
     keyring_account: &str,
     filename: &str,
 ) -> io::Result<Option<String>> {
-    if matches!(store_mode_for(dir)?, StoreMode::Auto) {
+    if matches!(store_mode()?, StoreMode::Auto) {
         let entry = match keyring::Entry::new(KEYRING_SERVICE, keyring_account) {
             Ok(e) => match e.get_password() {
                 Ok(secret) => Get::Found(secret),
@@ -174,7 +156,7 @@ pub(crate) fn save_aux_secret(
     filename: &str,
     payload: &str,
 ) -> io::Result<()> {
-    if matches!(store_mode_for(dir)?, StoreMode::Auto) {
+    if matches!(store_mode()?, StoreMode::Auto) {
         let res = keyring::Entry::new(KEYRING_SERVICE, keyring_account)
             .map_err(set_error)
             .and_then(|e| e.set_password(payload).map_err(set_error));
@@ -225,7 +207,7 @@ pub(crate) fn delete_aux_secret(
     keyring_account: &str,
     filename: &str,
 ) -> io::Result<()> {
-    if matches!(store_mode_for(dir)?, StoreMode::Auto) {
+    if matches!(store_mode()?, StoreMode::Auto) {
         let res = keyring::Entry::new(KEYRING_SERVICE, keyring_account)
             .and_then(|entry| entry.delete_credential());
         if let Err(err) = res {
@@ -753,7 +735,7 @@ mod tests {
         assert!(!found.to_string().contains(secret));
         assert!(!format!("{found:?}").contains(secret));
 
-        let mode_err = parse_store_mode(secret).unwrap_err();
+        let mode_err = parse_store_mode(Some(secret)).unwrap_err();
         assert!(!mode_err.to_string().contains(secret));
 
         let bytes = format!("\u{fffd}{secret}").into_bytes();
@@ -895,19 +877,17 @@ mod tests {
     }
 
     #[test]
-    fn store_mode_accepts_only_file_or_auto() {
-        assert!(matches!(default_store(false, false), StoreMode::Auto));
-        assert!(matches!(default_store(true, false), StoreMode::File));
-        assert!(matches!(default_store(false, true), StoreMode::File));
-        let temp = tempfile::tempdir().unwrap();
-        assert!(is_isolated_config(temp.path()));
-        if let Ok(active) = config_dir() {
-            let expected = std::env::var_os("DEVCODE_CONFIG_DIR").is_some_and(|v| !v.is_empty());
-            assert_eq!(is_isolated_config(&active), expected);
-        }
-        assert!(matches!(parse_store_mode("file").unwrap(), StoreMode::File));
-        assert!(matches!(parse_store_mode("auto").unwrap(), StoreMode::Auto));
-        assert!(parse_store_mode("").is_err());
-        assert!(parse_store_mode("keyring").is_err());
+    fn store_mode_defaults_to_file_and_requires_explicit_keyring_opt_in() {
+        assert!(matches!(parse_store_mode(None).unwrap(), StoreMode::File));
+        assert!(matches!(
+            parse_store_mode(Some("file")).unwrap(),
+            StoreMode::File
+        ));
+        assert!(matches!(
+            parse_store_mode(Some("auto")).unwrap(),
+            StoreMode::Auto
+        ));
+        assert!(parse_store_mode(Some("")).is_err());
+        assert!(parse_store_mode(Some("keyring")).is_err());
     }
 }

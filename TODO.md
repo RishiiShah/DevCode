@@ -51,6 +51,8 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - Deferred work is defined in ATSE-1006-FUTURE; this section is current-scope only.
 
+2026-12-15 · P10c (MVP §M12) · Aligned default credential storage with Codex and deferred interactive lookup (`src/credentials.rs`, `tests/m15_switching.rs`).
+
 2026-12-15 · U16 `/tree` and `/rewind` fixes: aligned per-turn checkpoints and task snapshots across resume and mid-run steering, persisted `SavedTurn` boundaries and pre-turn task snapshots (`src/conversation.rs`, `src/lib.rs`) with atomic persistence-first rewind ordering (`restore_raw` rollback guard on failure), preserved branch lineage on manual `/compact` and `/tasks` writes, and indexed `/tree`/`/resume` selection by filtered row index (`src/agent/{mod,loop_runner}.rs`, `src/discipline/tasks.rs`, `src/tui/{app,fuzzy}.rs`, `tests/m42_sessions.rs`). Unit/integration tests, fmt, Clippy and full suite pass offline; interactive TTY verification remains open (U13).
 2026-12-14 · U16 `/tree` and `/rewind`: added `parent_id`/`branched_at_turn` conversation lineage and indented `/tree` picker, turn prompt checkpoints, double-`Esc` / `/rewind` modal with conversation-only, conversation-and-files (manifest rollback + `prune_manifests_from`), and fork modes (`src/conversation.rs`, `src/lib.rs`, `src/manifest/{mod,rollback}.rs`, `src/tui/{app,worker,view/modals}.rs`, `tests/m42_sessions.rs`). Unit/integration tests, fmt, Clippy and full suite run offline.
 2026-12-14 · U15 clipboard images: `Ctrl-V` (and empty bracketed pastes) attach bounded clipboard PNG/JPEG/GIF/WebP images on macOS (`osascript`) and Linux (`wl-paste`/`xclip`), previewed in the composer border, persisted in conversations, gated on `multimodal` capability, compacted cleanly, and encoded across OpenAI-compat (`image_url`), Anthropic (`image`), and Code Assist (`inlineData`) (`src/tui/{clipboard,app,worker,mod,view/composer}.rs`, `src/agent/{model,openai_compat,anthropic,code_assist,loop_runner}.rs`, `src/discipline/compaction.rs`, `src/lib.rs`). Unit tests, fmt, Clippy and full suite pass; physical clipboard paste and live vision endpoints unchecked.
@@ -129,7 +131,7 @@ Landed baseline:
   - *Landed*: Google OAuth in `src/auth.rs` (`auth login gemini --oauth`, loopback callback, `NO_BROWSER=1` / `--with-stdin` paste-code), `oauth-gemini.json`, auto refresh on expiry and `401`, Code Assist backend `src/agent/code_assist.rs` (`gemini:oauth` slot or fallback); tests `m21_oauth`, `m25_code_assist`.
   - *Missing*: device-code flow, non-Gemini OAuth (Codex, Anthropic), live Google OAuth dogfood.
 - [ ] **P10c** OS keyring backend (bar: Codex, gemini-cli HybridTokenStorage).
-  - *Landed*: MVP §M12 default `DEVCODE_CREDENTIALS_STORE=auto` (service `devcode`, account `credentials`), falling back to `credentials.json`; unit tests use an in-memory blob.
+  - *Landed*: MVP §M12 opt-in `DEVCODE_CREDENTIALS_STORE=auto` (service `devcode`, account `credentials`), falling back to `credentials.json`; unit tests use an in-memory blob.
   - *Missing*: no Windows backend or per-account keyring entries.
 - [ ] **P10d** Multi-credential + `auth switch` (bar: OpenCode).
   - *Landed*: `nim` or `nim:alias` slots; `UserSettings.active_slot`; `auth switch` selects a stored key without changing the provider; `/connect nim:work`.

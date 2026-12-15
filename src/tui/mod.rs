@@ -58,7 +58,6 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
         events: ev_tx.clone(),
     };
     let startup_note = session.startup_note();
-    let prefetch = session.has_provider() && startup_note.is_none();
     let theme_load = theme_config::load_user_themes();
     let custom_themes = theme_load
         .themes
@@ -86,11 +85,8 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
     if let Some(items) = session.statusline() {
         app.statusline = items;
     }
+    app.models = session.cached_models();
     let _worker = worker::spawn(session, cli.clone(), cmd_rx, ev_tx);
-    // Same as peers: load the model catalog as soon as a provider is configured.
-    if prefetch {
-        let _ = cmd_tx.send(Cmd::ListModels);
-    }
     // `--continue` takes the latest conversation, `--resume ID` that one, bare `--resume` a picker.
     match cli.resume.as_deref() {
         Some("") => {

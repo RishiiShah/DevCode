@@ -115,3 +115,12 @@ fn switching_provider_model_and_effort() {
     assert_eq!(p.model, "my-custom-model");
     assert_eq!(p.api_key_env, "GEMINI_API_KEY");
 }
+
+#[test]
+fn startup_uses_the_existing_model_without_rebuilding_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = provider("nim", "https://example.invalid");
+    config.model.clear(); // Rebuilding would fail before any credential lookup.
+    let session = session(temp.path(), Some(config));
+    assert_eq!(session.startup_note(), None);
+}

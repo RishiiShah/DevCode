@@ -59,7 +59,7 @@ pub struct Session {
     trusted_verification: config::VerificationConfig,
     root: std::path::PathBuf,
     tools: agent::ToolRegistry,
-    model: Box<dyn agent::Model>,
+    model: std::sync::OnceLock<Result<Box<dyn agent::Model>, UnavailableModel>>,
     pub trace: bool,
     pub progress: Option<agent::ProgressSink>,
     pub cancel: agent::CancelToken,
@@ -305,6 +305,17 @@ impl Session {
         model: Box<dyn agent::Model>,
         tools: agent::ToolRegistry,
     ) -> Self {
+        let mut session = Self::deferred(root, config, profile, tools);
+        session.model = Ok(model).into();
+        session
+    }
+
+    fn deferred(
+        root: std::path::PathBuf,
+        config: Config,
+        profile: Profile,
+        tools: agent::ToolRegistry,
+    ) -> Self {
         if let Some(context) = &tools.context {
             let mut ctx = context.lock().unwrap_or_else(|e| e.into_inner());
             ctx.processes.approved = credentials::config_dir()
@@ -320,7 +331,7 @@ impl Session {
             trusted_verification,
             root,
             tools,
-            model,
+            model: Default::default(),
             trace: false,
             progress: None,
             cancel,
@@ -431,9 +442,14 @@ impl Session {
         };
         let mut active_config = self.config.clone();
         active_config.verification = self.trusted_verification.clone();
+        let local = UnavailableModel("local tool inventory".into());
         let result = agent::run_agent_with_config(
             self.profile,
-            self.model.as_ref(),
+            if agent::capabilities::requested(prompt) {
+                &local
+            } else {
+                self.model()
+            },
             &self.tools,
             prompt,
             &limits,
@@ -1333,7 +1349,7 @@ impl Session {
                 agent::Role::User => {
                     body.push_str(&format!(
                         "## User\n\n{}",
-                        self.model.redact_sensitive(&message.content)
+                        self.model().redact_sensitive(&message.content)
                     ));
                     if !message.images.is_empty() {
                         body.push_str(&format!("\n\n[attached {} image(s)]", message.images.len()));
@@ -1343,7 +1359,7 @@ impl Session {
                 agent::Role::Assistant => {
                     body.push_str(&format!(
                         "## Assistant\n\n{}\n",
-                        self.model.redact_sensitive(&message.content)
+                        self.model().redact_sensitive(&message.content)
                     ));
                     for call in &message.tool_calls {
                         body.push_str(&format!("\n- Tool call: `{}`\n", call.name));
@@ -1353,13 +1369,13 @@ impl Session {
                 agent::Role::Tool => {
                     body.push_str(&format!(
                         "## Tool result\n\n{}\n",
-                        self.model.redact_sensitive(&message.content)
+                        self.model().redact_sensitive(&message.content)
                     ));
                     if let Some(result) = self.tool_results.get(result_index) {
                         if let Some(diff) = &result.diff {
                             body.push_str(&format!(
                                 "\n```diff\n{}```\n",
-                                self.model.redact_sensitive(diff)
+                                self.model().redact_sensitive(diff)
                             ));
                         }
                     }
@@ -1395,7 +1411,8 @@ impl Session {
     }
     /// Re-reads `.devcode.json` and rebuilds the model; keeps tools and approval state.
     pub fn reload(&mut self, cli: &Cli) -> Result<(), DevCodeError> {
-        let (mut config, model) = load_provider(&self.root, cli)?;
+        let mut config =
+            resolve_config(&self.root, cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
         let agent_edited_config =
             agent::session::session_state(&self.tools)
                 .ok()
@@ -1412,27 +1429,42 @@ impl Session {
         // A running session must not lose isolation after a project config edit.
         config.sandbox = self.config.sandbox.clone();
         self.config = config;
-        self.model = model;
+        self.model.take();
         Ok(())
     }
     pub fn has_provider(&self) -> bool {
         self.config.provider.is_some()
     }
-    /// First-run note when a provider is configured but no API key is available.
-    pub fn startup_note(&self) -> Option<String> {
-        let provider = self.config.provider.as_ref()?;
-        if build_model(provider.clone()).is_ok() {
-            return None;
+    fn model(&self) -> &dyn agent::Model {
+        match self.model.get_or_init(|| {
+            configured_model(&self.config).map_err(|e| UnavailableModel(e.to_string()))
+        }) {
+            Ok(model) => model.as_ref(),
+            Err(error) => error,
         }
-        let connector = provider.connector.as_deref().unwrap_or("nim");
-        let name = credentials::config_dir()
-            .ok()
-            .and_then(|dir| credentials::selected_slot_name(&dir, connector).ok())
-            .unwrap_or_else(|| connector.to_owned());
-        Some(format!(
-            "No API key for {name}. Run /connect to add one, or /provider to choose another provider."
-        ))
     }
+
+    /// Inspect only an attempted connection. Opening the TUI must not unlock Keychain.
+    pub fn startup_note(&self) -> Option<String> {
+        self.model.get()?.as_ref().err().map(|e| e.0.clone())
+    }
+
+    pub(crate) fn cached_models(&self) -> Vec<String> {
+        let Some(provider) = &self.config.provider else {
+            return Vec::new();
+        };
+        credentials::config_dir()
+            .ok()
+            .and_then(|dir| model_catalog::load(&dir, provider))
+            .map(|cache| {
+                model_catalog::chat_models(cache.entries)
+                    .into_iter()
+                    .map(|e| e.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Startup note for an old in-tree `.devcode/` directory (S2). Reported, never deleted.
     pub fn legacy_state_note(&self) -> Option<String> {
         state::legacy_state_note(&self.root, &state::dir(&self.root))
@@ -1490,17 +1522,10 @@ impl Session {
     /// Rebuilds the model for `provider` and stores it. A missing key does not block the switch;
     /// the warning comes back so the UI can say how to fix it.
     fn apply_provider(&mut self, provider: config::ProviderConfig) -> Option<String> {
-        let (model, warning): (Box<dyn agent::Model>, Option<String>) =
-            match build_model(provider.clone()) {
-                Ok(model) => (model, None),
-                Err(e) => {
-                    let text = e.to_string();
-                    (Box::new(UnavailableModel(text.clone())), Some(text))
-                }
-            };
-        self.model = model;
         self.config.provider = Some(provider);
-        warning
+        self.model.take();
+        self.model();
+        self.startup_note()
     }
     /// Effort values the current model accepts (empty: none selectable).
     pub fn effort_levels(&self) -> Vec<String> {
@@ -1515,7 +1540,7 @@ impl Session {
             Ok(dir) => self.list_models_in(&dir),
             Err(_) => {
                 let entries = self
-                    .model
+                    .model()
                     .list_model_entries()
                     .map_err(|e| DevCodeError::Config(e.to_string()))?;
                 Ok(model_catalog::chat_models(entries)
@@ -1529,7 +1554,7 @@ impl Session {
     /// Lists chat/coding models using cache persistence in `dir` and falling back to cached
     /// catalog entries when the provider endpoint fails during an outage.
     pub fn list_models_in(&self, dir: &std::path::Path) -> Result<Vec<String>, DevCodeError> {
-        match self.model.list_model_entries() {
+        match self.model().list_model_entries() {
             Ok(entries) => {
                 if let Some(provider) = &self.config.provider {
                     let _ = model_catalog::save(dir, provider, entries.clone());
@@ -1649,7 +1674,7 @@ impl Session {
         let context = self.tools.context.as_ref().ok_or("shell unavailable")?;
         context.lock().map_err(|e| e.to_string())?.sandbox = self.config.sandbox.clone();
         let clean = |text: String| {
-            self.model
+            self.model()
                 .redact_sensitive(&text)
                 .chars()
                 .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
@@ -1794,7 +1819,7 @@ impl Session {
                     .map_err(|e| DevCodeError::Config(e.to_string()))?;
             }
         }
-        self.model = build_model(provider.clone())?;
+        self.model = Ok(build_model(provider.clone())?).into();
         self.config.provider = Some(provider);
         Ok(())
     }
@@ -1812,29 +1837,23 @@ where
 {
     let root = std::env::current_dir().map_err(|e| DevCodeError::Config(e.to_string()))?;
     let _ = manifest::gc(&root);
-    let (config, model) = load_provider(&root, cli)?;
+    let config = resolve_config(&root, cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
     let tools = tools::registry_with_context(tools::MutationContext::new(
         root.clone(),
         tools::new_session_id(),
         prompt,
     ));
-    let mut session = Session::new(root, config, cli.profile, model, tools);
+    let mut session = Session::deferred(root, config, cli.profile, tools);
     session.trace = cli.trace;
     Ok(session)
 }
 
-fn load_provider(
-    root: &std::path::Path,
-    cli: &Cli,
-) -> Result<(Config, Box<dyn agent::Model>), DevCodeError> {
-    let config = resolve_config(root, cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
-    let model = config
+fn configured_model(config: &Config) -> Result<Box<dyn agent::Model>, DevCodeError> {
+    config
         .provider
         .clone()
         .ok_or_else(|| DevCodeError::Config("provider.model is missing from configuration".into()))
         .and_then(build_model)
-        .unwrap_or_else(|err| Box::new(UnavailableModel(err.to_string())));
-    Ok((config, model))
 }
 
 pub enum RunOutput {
@@ -1895,26 +1914,6 @@ pub fn run_with_runtime(
     // Housekeeping at session start: expired checkpoints must not accumulate forever (NFR-7).
     let _ = manifest::gc(&root);
     let config = resolve_config(&root, &cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
-    let model: Box<dyn agent::Model> = if cli
-        .prompt
-        .as_deref()
-        .is_some_and(agent::capabilities::requested)
-    {
-        Box::new(UnavailableModel("local tool inventory".into()))
-    } else {
-        match config
-            .provider
-            .clone()
-            .ok_or_else(|| {
-                DevCodeError::Config("provider.model is missing from configuration".into())
-            })
-            .and_then(build_model)
-        {
-            Ok(model) => model,
-            Err(err) if cli.prompt.is_none() => Box::new(UnavailableModel(err.to_string())),
-            Err(err) => return Err(err),
-        }
-    };
     let mut approval_prompt = approval::terminal_prompt(cli.yes);
     if cli.output == Some(cli::OutputFormat::Jsonl) {
         approval_prompt.is_tty = false;
@@ -1925,8 +1924,13 @@ pub fn run_with_runtime(
         context.cancel = cancel;
     }
     let tools = tools::registry_with_context(context);
-    let mut session = Session::new(root, config, cli.profile, model, tools);
+    let mut session = Session::deferred(root, config, cli.profile, tools);
     session.trace = cli.trace;
+    if let Some(prompt) = &cli.prompt {
+        if !agent::capabilities::requested(prompt) {
+            session.model = Ok(configured_model(&session.config)?).into();
+        }
+    }
     session.progress = progress;
     if cli.continue_last || cli.resume.is_some() {
         // Plain mode has no picker, so a bare `--resume` takes the latest, like `--continue`.
@@ -2128,6 +2132,9 @@ fn auth(
 
 struct UnavailableModel(String);
 impl agent::Model for UnavailableModel {
+    fn list_models(&self) -> Result<Vec<String>, agent::ModelError> {
+        Err(agent::ModelError::Other(self.0.clone()))
+    }
     fn complete(&self, _: &agent::Request) -> Result<agent::Response, agent::ModelError> {
         Err(agent::ModelError::Other(self.0.clone()))
     }
@@ -2195,6 +2202,29 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
 
 #[cfg(test)]
 mod stream_enabled_tests {
+    #[test]
+    fn interactive_startup_and_tools_do_not_initialize_provider() {
+        use super::*;
+        let root = tempfile::tempdir().unwrap();
+        let mut provider = provider_from_preset("nim").unwrap();
+        provider.model.clear(); // Fail locally if the provider ever gets initialized.
+        let config = Config {
+            provider: Some(provider),
+            ..Default::default()
+        };
+        let mut session = Session::deferred(
+            root.path().to_owned(),
+            config,
+            Profile::Ask,
+            tools::registry(root.path().to_owned(), false),
+        );
+        assert!(session.startup_note().is_none());
+        session.prompt("/tools").unwrap();
+        assert!(session.model.get().is_none());
+        assert!(session.model().list_models().is_err());
+        assert!(session.startup_note().unwrap().contains("provider.model"));
+    }
+
     #[test]
     fn local_shell_respects_permissions_timeout_and_history() {
         use super::*;

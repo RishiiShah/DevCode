@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1005-MVP
-REVISION       : 0.2.11
+REVISION       : 0.2.12
 STATUS         : Working plan (implementers: agents; verifier: maintainer).
                  Tasks M0-M13 landed; status lives in TODO.md, not here.
 OWNS           : Per-task deliverables and acceptance (M1-M13), implementer
@@ -310,7 +310,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Agent exposure: the lexical guard denies the credentials path pattern (`devcode/credentials`, `DEVCODE_CONFIG_DIR`). This is an advisory rail, not isolation; M2.1 also leaves host files readable.
 - TTY no-echo needs termios: `unsafe` lives in `src/guard/tty.rs` with a soundness comment; no new crate.
 - Acceptance (tests set `DEVCODE_CONFIG_DIR` to a temp dir, never the real home): stdin login stores the key at 0600/0700; `list` shows no key characters; second `logout` succeeds; group-readable file refused; env beats stored, unset env uses stored, neither fails with the two-way message; the key appears nowhere across login, list, a scripted run, and a 401 whose body echoes the key; `cat` of the credentials path denied by the guard; key as an argument rejected.
-- Superseded in part (still partial vs peers; TODO.md P10): OAuth is now Gemini only, keyring defaults to `auto` outside CI and isolated `DEVCODE_CONFIG_DIR` profiles (explicit store selection wins), named slots `nim:alias` plus `auth switch` exist. Still non-goals: Windows ACLs, encryption at rest.
+- Superseded in part (still partial vs peers; TODO.md P10): OAuth is now Gemini only. API keys and OAuth tokens default to private files. Only explicit `DEVCODE_CREDENTIALS_STORE=auto` enables OS keyring access with private-file fallback. Existing keyring entries remain in place on upgrade. Named slots `nim:alias` plus `auth switch` exist. Still non-goals: Windows ACLs, encryption at rest.
 
 ### M13. Safer login input and `/connect`
 
