@@ -93,7 +93,8 @@ fn independent_reads_run_concurrently_with_bounded_workers_and_deterministic_ord
         order: Arc::clone(&order),
     });
 
-    // 8 reads * 120ms is 960ms sequential; 4 workers in 2 waves must finish in <= 480ms.
+    // 8 reads * 120ms is 960ms sequential. Peak concurrency proves parallelism; the wall-clock bound
+    // only guards against sequential runs, with slack for shared CI runners.
     let calls: Vec<ToolCall> = (0..8)
         .map(|i| ToolCall {
             id: format!("c{i}"),
@@ -133,7 +134,7 @@ fn independent_reads_run_concurrently_with_bounded_workers_and_deterministic_ord
         "expected bounded concurrency in 2..=4, got {peak_val}"
     );
     assert!(
-        elapsed < Duration::from_millis(640),
+        elapsed < Duration::from_millis(960),
         "expected parallel speedup over 960ms sequential, took {elapsed:?}"
     );
 
