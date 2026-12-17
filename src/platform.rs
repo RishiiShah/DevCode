@@ -131,6 +131,12 @@ pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     }
 }
 
+/// Relative path for tool output: always forward slashes, so the model sees one form.
+pub fn rel_display(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 /// Raw path bytes. Windows paths are UTF-16, so they pass through lossy UTF-8.
 pub fn os_bytes(s: &OsStr) -> Cow<'_, [u8]> {
     #[cfg(unix)]

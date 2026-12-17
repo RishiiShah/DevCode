@@ -1,3 +1,4 @@
+#![cfg_attr(not(unix), allow(unused_imports))]
 use devcode::approval::{
     apply_guarded_file_edit, check_shell_command, execute_guarded_command, ApprovalPrompt,
     CommandCheck,
@@ -346,6 +347,7 @@ fn test_approval_flow_piped_stdin_once_always_reject() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn test_scripted_run_reconcile_and_rollback() {
     let temp = tempfile::tempdir().unwrap();
@@ -432,6 +434,7 @@ fn test_scripted_run_reconcile_and_rollback() {
     assert_eq!(restored_content, "original 12345\n");
 }
 
+#[cfg(unix)]
 #[test]
 fn test_cli_rollback_subcommand_execution() {
     let temp = tempfile::tempdir().unwrap();

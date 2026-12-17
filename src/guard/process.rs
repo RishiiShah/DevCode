@@ -194,7 +194,11 @@ pub(crate) fn run_command(
         thread::sleep(Duration::from_millis(10));
     };
 
-    let _ = reader_handle.join();
+    // On Windows a descendant that outlived its leader can keep the pipe open and no group
+    // kill reaches it, so a blocked reader is left to end with that process.
+    if cfg!(unix) || reader_handle.is_finished() {
+        let _ = reader_handle.join();
+    }
 
     let collected_output = {
         let mut empty = BoundedCollector::new(out_cap);

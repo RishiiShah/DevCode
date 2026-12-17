@@ -29,6 +29,7 @@ ureq = { version = "2.10", features = ["json"] }
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+getrandom = "0.3"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

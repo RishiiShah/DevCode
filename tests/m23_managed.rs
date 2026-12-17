@@ -168,6 +168,7 @@ fn stop_reconciles_file_changes_made_while_running() {
     assert!(devcode::state::dir(dir.path()).join("manifests").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn status_reports_actual_exit_after_natural_exit() {
     let dir = tempfile::tempdir().unwrap();

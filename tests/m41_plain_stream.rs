@@ -26,6 +26,7 @@ fn direct_plain_cli_flushes_text_before_response_finishes_once() {
 fn plain_repl_streams_each_turn_without_duplicate_text() {
     plain_scenario(Scenario::Repl);
 }
+#[cfg(unix)]
 #[test]
 fn sigint_cancels_stalled_plain_stream_and_returns_130() {
     plain_scenario(Scenario::Cancel);

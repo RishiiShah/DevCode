@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -222,9 +222,11 @@ pub struct StoredOAuth {
 }
 
 fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
-    let mut file = std::fs::File::open("/dev/urandom")?;
     let mut bytes = vec![0; n];
-    file.read_exact(&mut bytes)?;
+    #[cfg(unix)]
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    #[cfg(windows)]
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes)
 }
 

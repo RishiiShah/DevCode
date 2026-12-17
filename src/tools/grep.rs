@@ -312,7 +312,12 @@ fn grep_ranked(
             }
             return Ok(output);
         }
-        let entry_line = format!("{}:{}: {}\n", m.rel_path.display(), m.line_num, m.line);
+        let entry_line = format!(
+            "{}:{}: {}\n",
+            crate::platform::rel_display(&m.rel_path),
+            m.line_num,
+            m.line
+        );
         let next = offset + shown;
         let footer = format!(
             "\n[output truncated after {shown} matches (of {total}); pass offset={next} to paginate]\n"
@@ -368,7 +373,7 @@ pub fn discover_dependencies(
         if is_import {
             let resolved = resolve_local_import(root, target_dir, t);
             let suffix = resolved
-                .map(|p| format!(" -> {}", p.display()))
+                .map(|p| format!(" -> {}", crate::platform::rel_display(&p)))
                 .unwrap_or_default();
             forward.push(format!("  L{}: {}{}", idx + 1, t, suffix));
             if forward.len() >= 40 {
@@ -420,7 +425,12 @@ pub fn discover_dependencies(
                         || t.contains("require(")
                         || t.starts_with("#include ");
                     if importish && re.is_match(t) {
-                        reverse.push(format!("  {}:{}: {}", rel_path.display(), idx + 1, t));
+                        reverse.push(format!(
+                            "  {}:{}: {}",
+                            crate::platform::rel_display(rel_path),
+                            idx + 1,
+                            t
+                        ));
                         break;
                     }
                 }
@@ -430,7 +440,7 @@ pub fn discover_dependencies(
 
     let mut out = format!(
         "Target: {}\nForward imports ({}):\n",
-        rel_target.display(),
+        crate::platform::rel_display(&rel_target),
         forward.len()
     );
     if forward.is_empty() {

@@ -565,6 +565,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dbus-secret-service-keyring-store",
+ "getrandom 0.3.4",
  "globset",
  "httpdate",
  "ignore",
