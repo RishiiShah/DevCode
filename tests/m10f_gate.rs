@@ -185,7 +185,7 @@ impl BufRead for SlowReader {
         self.0.consume(n)
     }
     fn read_line(&mut self, s: &mut String) -> io::Result<usize> {
-        std::thread::sleep(Duration::from_millis(120));
+        std::thread::sleep(Duration::from_millis(400));
         self.0.read_line(s)
     }
 }
