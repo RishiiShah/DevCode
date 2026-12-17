@@ -463,9 +463,7 @@ fn start(
     let mut f = File::create(&before_path).map_err(execution_error)?;
     serde_json::to_writer(&mut f, &before).map_err(execution_error)?;
     f.sync_all().map_err(execution_error)?;
-    File::open(&dir)
-        .and_then(|directory| directory.sync_all())
-        .map_err(execution_error)?;
+    crate::conversation::sync_directory(&dir).map_err(execution_error)?;
     drop(before_lock);
 
     let out = File::create(&log_path).map_err(execution_error)?;

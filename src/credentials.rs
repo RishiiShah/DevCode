@@ -194,7 +194,7 @@ pub(crate) fn save_aux_secret(
         }
         file.sync_all()?;
         fs::rename(&temp, dir.join(filename))?;
-        fs::File::open(dir)?.sync_all()
+        crate::conversation::sync_directory(dir)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -269,7 +269,7 @@ fn save_file(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
         file.write_all(b"\n")?;
         file.sync_all()?;
         fs::rename(&temp, dir.join("credentials.json"))?;
-        fs::File::open(dir)?.sync_all()
+        crate::conversation::sync_directory(dir)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);

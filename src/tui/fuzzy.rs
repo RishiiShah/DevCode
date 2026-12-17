@@ -88,11 +88,10 @@ pub fn file_candidates(root: &std::path::Path) -> Vec<String> {
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
         .filter_map(|entry| {
-            entry
-                .path()
-                .strip_prefix(root)
-                .ok()
-                .map(|path| path.to_string_lossy().into_owned())
+            entry.path().strip_prefix(root).ok().map(|path| {
+                path.to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/")
+            })
         })
         .collect();
     files.sort();

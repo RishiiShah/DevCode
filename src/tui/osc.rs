@@ -343,7 +343,15 @@ pub fn sanitize_osc8_url(raw: &str) -> Option<String> {
 
 fn encode_file_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
+    // file URLs use forward slashes and a leading slash before the drive letter.
+    #[cfg(windows)]
+    let raw: std::borrow::Cow<str> =
+        std::borrow::Cow::Owned(raw.trim_start_matches(r"\\?\").replace('\\', "/"));
     let mut out = String::from("file://");
+    #[cfg(windows)]
+    if !raw.starts_with('/') {
+        out.push('/');
+    }
     for byte in raw.as_bytes() {
         match *byte {
             b' ' | b'%' | b'#' | b'?' => {

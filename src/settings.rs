@@ -102,7 +102,7 @@ pub fn save_user_settings(dir: &Path, settings: &UserSettings) -> Result<(), Set
         writeln!(file, "{text}")?;
         file.sync_all()?;
         fs::rename(&temp, &path)?;
-        fs::File::open(dir)?.sync_all()
+        crate::conversation::sync_directory(dir)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
