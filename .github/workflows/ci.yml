@@ -9,11 +9,8 @@ on:
 jobs:
   check:
     name: Check & Test
-    # Windows is not yet supported; its failure must not block macOS or Linux results.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
-      # Windows is expected to fail until native support lands; never cancel the
-      # meaningful macOS/Linux jobs because of it.
+      # Report every platform's result instead of cancelling the others on first failure.
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]

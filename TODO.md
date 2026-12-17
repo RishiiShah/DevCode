@@ -200,7 +200,7 @@ P6/P7 (scripted dogfood and the harder Gemini build) are **evidence**, not peer-
 
 - [x] Sandbox checked on macOS and Linux (MVP §M2.1, RES-018). Landlock remains F8.
 - [ ] Local signed installer verified. Production key pinning, hosted attestations and publication remain (ARCH §6.3, `packaging/README.md`).
-- [ ] Windows native: not started (A1).
+- [x] Windows native (A1): builds, clippy and `cargo test --no-fail-fast` pass in the blocking `windows-latest` CI job (`src/platform.rs`). Unix-only tests are `cfg(unix)`. Open: Job Object for orphaned descendants, `sh` needed for managed processes, Windows clipboard images, real-machine run.
 - [ ] `debug` / `security` profiles: not started (A2).
 - [x] Ignore `__pycache__` in command-change counting (RES-013 #3; landed via DC-005 `ToolKind::GeneratedArtifact`, `tests/m32_gate_integrity.rs`).
 - [x] Offline request-size comparison with six peers (DC-023, RES-018). Live provider billing unmeasured.
