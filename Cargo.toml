@@ -28,6 +28,9 @@ ureq = { version = "2.10", features = ["json"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { package = "keyring-core", version = "1.1" }
 dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
