@@ -1,7 +1,7 @@
+use crate::platform::{create_private, is_private, open_nofollow, set_mode};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +10,10 @@ pub fn config_dir() -> io::Result<PathBuf> {
         return Ok(PathBuf::from(dir));
     }
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(dir).join("devcode"));
+    }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(dir).join("devcode"));
     }
     let home = std::env::var_os("HOME")
@@ -130,13 +134,13 @@ pub(crate) fn load_aux_secret(
     }
     let path = dir.join(filename);
     let mut opts = OpenOptions::new();
-    opts.read(true).custom_flags(libc::O_NOFOLLOW);
+    open_nofollow(opts.read(true));
     let mut file = match opts.open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+    if !is_private(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -175,18 +179,15 @@ pub(crate) fn save_aux_secret(
         }
     }
     fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    set_mode(dir, 0o700)?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let temp = dir.join(format!(".{filename}-{}-{nonce}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut file =
+            create_private(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
         file.write_all(payload.as_bytes())?;
         if !payload.ends_with('\n') {
             file.write_all(b"\n")?;
@@ -234,13 +235,13 @@ pub(crate) fn has_aux_secret(dir: &Path, keyring_account: &str, filename: &str) 
 fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
     let path = dir.join("credentials.json");
     let mut opts = OpenOptions::new();
-    opts.read(true).custom_flags(libc::O_NOFOLLOW);
+    open_nofollow(opts.read(true));
     let file = match opts.open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(e),
     };
-    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+    if !is_private(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -255,18 +256,15 @@ fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
 
 fn save_file(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    set_mode(dir, 0o700)?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let temp = dir.join(format!(".credentials-{}-{nonce}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut file =
+            create_private(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
         serde_json::to_writer(&mut file, entries).map_err(io::Error::other)?;
         file.write_all(b"\n")?;
         file.sync_all()?;

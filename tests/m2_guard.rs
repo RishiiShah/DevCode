@@ -2,6 +2,7 @@ use devcode::guard::{
     canonicalize, check_write_path, run_bounded, strip_env, GuardError, DEFAULT_OUT_CAP,
 };
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 #[test]
@@ -22,6 +23,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 #[test]
 fn test_symlink_pointing_outside_root_denied() {
     let temp_root = tempfile::tempdir().unwrap();

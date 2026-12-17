@@ -10,6 +10,7 @@ pub mod gate;
 pub mod guard;
 pub mod manifest;
 pub mod model_catalog;
+pub(crate) mod platform;
 pub mod profile;
 mod settings;
 pub mod state;
@@ -2102,13 +2103,8 @@ fn auth(
                                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
                             code.trim().to_string()
                         } else if stdin.is_terminal() {
-                            use std::os::fd::AsRawFd;
-                            // SAFETY: stdin fd; TCIFLUSH drops typed-ahead bytes before the paste prompt.
-                            if unsafe { libc::tcflush(stdin.as_raw_fd(), libc::TCIFLUSH) } != 0 {
-                                return Err(DevCodeError::Config(
-                                    std::io::Error::last_os_error().to_string(),
-                                ));
-                            }
+                            guard::tty::discard_pending_input()
+                                .map_err(|e| DevCodeError::Config(e.to_string()))?;
                             let mut code = String::new();
                             stdin
                                 .lock()

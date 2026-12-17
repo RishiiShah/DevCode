@@ -1,10 +1,7 @@
 use crate::guard::env::strip_env;
 use crate::guard::GuardError;
 use std::collections::VecDeque;
-use std::fs::File;
 use std::io::Read;
-use std::os::unix::io::FromRawFd;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,49 +128,11 @@ pub(crate) fn run_command(
     out_cap: usize,
     cancel: Option<&crate::agent::CancelToken>,
 ) -> Result<RunResult, GuardError> {
-    let (read_fd, write_fd, write_fd_err) = {
-        let mut fds = [0i32; 2];
-        // SAFETY: `fds` is a stack-allocated array of two c_int values, valid for writes by libc::pipe.
-        let pipe_res = unsafe { libc::pipe(fds.as_mut_ptr()) };
-        if pipe_res != 0 {
-            return Err(GuardError::Io(std::io::Error::last_os_error()));
-        }
-        let read_fd = fds[0];
-        let write_fd = fds[1];
-
-        // SAFETY: `write_fd` is a valid open file descriptor created by libc::pipe above.
-        let write_fd_err = unsafe { libc::dup(write_fd) };
-        if write_fd_err < 0 {
-            // SAFETY: Both read_fd and write_fd are open file descriptors that must be closed on error.
-            unsafe {
-                libc::close(read_fd);
-                libc::close(write_fd);
-            }
-            return Err(GuardError::Io(std::io::Error::last_os_error()));
-        }
-
-        (read_fd, write_fd, write_fd_err)
-    };
-
-    // SAFETY: `read_fd` is a valid open file descriptor transferred to File.
-    let mut reader_file = unsafe { File::from_raw_fd(read_fd) };
-    // SAFETY: read_fd is open and owned by reader_file.
-    if unsafe { libc::fcntl(read_fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-        // SAFETY: these descriptors have not yet been transferred to Stdio.
-        unsafe {
-            libc::close(write_fd);
-            libc::close(write_fd_err);
-        }
-        return Err(GuardError::Io(std::io::Error::last_os_error()));
-    }
+    let (mut reader_file, stdout_stdio, stderr_stdio) = output_pipe()?;
 
     // The Command object is scoped and dropped immediately after spawn,
     // which closes the parent's write ends so reader thread receives EOF when child dies.
     let mut child = {
-        // SAFETY: `write_fd` and `write_fd_err` are valid open file descriptors transferred to Stdio.
-        let stdout_stdio = unsafe { Stdio::from_raw_fd(write_fd) };
-        let stderr_stdio = unsafe { Stdio::from_raw_fd(write_fd_err) };
-
         cmd.stdout(stdout_stdio).stderr(stderr_stdio);
         let child = cmd.spawn().map_err(GuardError::Spawn)?;
         drop(cmd);
@@ -226,46 +185,7 @@ pub(crate) fn run_command(
 
         if start.elapsed() >= timeout || cancel.is_some_and(|c| c.is_cancelled()) {
             timed_out = true;
-            let pid = child.id() as libc::pid_t;
-
-            // SAFETY: `pid` is the positive PID of the child process spawned with
-            // CommandExt::process_group(0), making `pid` the process group ID (PGID).
-            unsafe {
-                libc::killpg(pid, libc::SIGTERM);
-            }
-
-            let grace_deadline = Instant::now() + Duration::from_millis(50);
-            let mut exited_status = child_status;
-            while Instant::now() < grace_deadline {
-                if exited_status.is_some() {
-                    break;
-                }
-                if let Some(s) = child.try_wait().map_err(GuardError::Io)? {
-                    exited_status = Some(s);
-                    break;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
-
-            // SAFETY: kill remaining members even if the shell already exited.
-            unsafe {
-                libc::killpg(pid, libc::SIGKILL);
-            }
-            let final_status = if let Some(s) = exited_status {
-                s
-            } else {
-                child.wait().map_err(GuardError::Io)?
-            };
-
-            let group_deadline = Instant::now() + Duration::from_millis(150);
-            while Instant::now() < group_deadline {
-                // SAFETY: `pid` is the positive PGID being queried for existence.
-                let ret = unsafe { libc::killpg(pid, 0) };
-                if ret != 0 {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(5));
-            }
+            let final_status = terminate_group(&mut child, child_status)?;
 
             stop_reader.store(true, Ordering::Relaxed);
             break final_status;
@@ -297,6 +217,115 @@ pub(crate) fn run_command(
     })
 }
 
+/// Output pipe shared by stdout and stderr. The reader never blocks, so a descendant that keeps the
+/// pipe open cannot hang the caller after the group is killed.
+#[cfg(unix)]
+fn output_pipe() -> Result<(std::fs::File, Stdio, Stdio), GuardError> {
+    use std::os::unix::io::FromRawFd;
+    let mut fds = [0i32; 2];
+    // SAFETY: `fds` is a stack-allocated array of two c_int values, valid for writes by libc::pipe.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(GuardError::Io(std::io::Error::last_os_error()));
+    }
+    let (read_fd, write_fd) = (fds[0], fds[1]);
+    // SAFETY: `write_fd` is a valid open file descriptor created by libc::pipe above.
+    let write_fd_err = unsafe { libc::dup(write_fd) };
+    if write_fd_err < 0 {
+        // SAFETY: Both are open file descriptors that must be closed on error.
+        unsafe {
+            libc::close(read_fd);
+            libc::close(write_fd);
+        }
+        return Err(GuardError::Io(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `read_fd` is a valid open file descriptor transferred to File.
+    let reader_file = unsafe { std::fs::File::from_raw_fd(read_fd) };
+    // SAFETY: read_fd is open and owned by reader_file.
+    if unsafe { libc::fcntl(read_fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+        // SAFETY: these descriptors have not yet been transferred to Stdio.
+        unsafe {
+            libc::close(write_fd);
+            libc::close(write_fd_err);
+        }
+        return Err(GuardError::Io(std::io::Error::last_os_error()));
+    }
+    // SAFETY: `write_fd` and `write_fd_err` are valid open descriptors transferred to Stdio.
+    let (out, err) = unsafe {
+        (
+            Stdio::from_raw_fd(write_fd),
+            Stdio::from_raw_fd(write_fd_err),
+        )
+    };
+    Ok((reader_file, out, err))
+}
+
+#[cfg(windows)]
+fn output_pipe() -> Result<(std::io::PipeReader, Stdio, Stdio), GuardError> {
+    let (reader, writer) = std::io::pipe().map_err(GuardError::Io)?;
+    let writer_err = writer.try_clone().map_err(GuardError::Io)?;
+    Ok((reader, Stdio::from(writer), Stdio::from(writer_err)))
+}
+
+/// Stops the child and its descendants, then reaps the child. Returns its exit status.
+#[cfg(unix)]
+fn terminate_group(
+    child: &mut std::process::Child,
+    mut exited: Option<std::process::ExitStatus>,
+) -> Result<std::process::ExitStatus, GuardError> {
+    let pid = child.id() as libc::pid_t;
+
+    // SAFETY: `pid` is the positive PID of the child spawned with
+    // CommandExt::process_group(0), making `pid` the process group ID (PGID).
+    unsafe {
+        libc::killpg(pid, libc::SIGTERM);
+    }
+
+    let grace_deadline = Instant::now() + Duration::from_millis(50);
+    while Instant::now() < grace_deadline {
+        if exited.is_some() {
+            break;
+        }
+        if let Some(s) = child.try_wait().map_err(GuardError::Io)? {
+            exited = Some(s);
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    // SAFETY: kill remaining members even if the shell already exited.
+    unsafe {
+        libc::killpg(pid, libc::SIGKILL);
+    }
+    let final_status = if let Some(s) = exited {
+        s
+    } else {
+        child.wait().map_err(GuardError::Io)?
+    };
+
+    let group_deadline = Instant::now() + Duration::from_millis(150);
+    while Instant::now() < group_deadline {
+        // SAFETY: `pid` is the positive PGID being queried for existence.
+        let ret = unsafe { libc::killpg(pid, 0) };
+        if ret != 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(final_status)
+}
+
+#[cfg(windows)]
+fn terminate_group(
+    child: &mut std::process::Child,
+    exited: Option<std::process::ExitStatus>,
+) -> Result<std::process::ExitStatus, GuardError> {
+    crate::platform::kill_tree(child.id());
+    match exited {
+        Some(status) => Ok(status),
+        None => child.wait().map_err(GuardError::Io),
+    }
+}
+
 impl crate::SandboxConfig {
     pub(crate) fn command(&self, cwd: &Path, program: &str) -> std::io::Result<Command> {
         let mut cmd = if self.workspace_write || self.linux_unshare_network {
@@ -316,8 +345,8 @@ impl crate::SandboxConfig {
             .env_clear()
             .envs(strip_env(std::env::vars()))
             .env("PIP_REQUIRE_VIRTUALENV", "1")
-            .stdin(Stdio::null())
-            .process_group(0);
+            .stdin(Stdio::null());
+        crate::platform::isolate_group(&mut cmd);
         Ok(cmd)
     }
 
@@ -417,6 +446,7 @@ mod isolation_tests {
         assert!(command.is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     #[cfg_attr(
         not(target_os = "macos"),

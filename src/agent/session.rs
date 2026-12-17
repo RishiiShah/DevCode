@@ -223,7 +223,6 @@ impl Model for RateLimitedModel {
 /// Hashes tracked and non-ignored workspace paths without reading .env files.
 pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
     let mut paths = Vec::new();
     let mut index_state = Vec::new();
     if root.join(".git").exists() {
@@ -261,9 +260,8 @@ pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
             })
             .flat_map(|row| row.iter().copied().chain(std::iter::once(0)))
             .collect();
-        use std::os::unix::ffi::OsStrExt;
         for path in result.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            paths.push(PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+            paths.push(PathBuf::from(crate::platform::os_from_bytes(path)));
         }
     } else {
         let mut builder = ignore::WalkBuilder::new(root);
@@ -290,19 +288,18 @@ pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
         {
             continue;
         }
-        use std::os::unix::ffi::OsStrExt;
-        let name = path.as_os_str().as_bytes();
+        let name = crate::platform::os_bytes(path.as_os_str());
         digest.update((name.len() as u64).to_le_bytes());
-        digest.update(name);
+        digest.update(&name);
         let full = root.join(&path);
         match std::fs::symlink_metadata(&full) {
             Ok(meta) => {
-                digest.update(meta.permissions().mode().to_le_bytes());
+                digest.update(crate::platform::mode(&meta).to_le_bytes());
                 if meta.file_type().is_symlink() {
                     digest.update(b"link");
                     let target =
                         std::fs::read_link(full).map_err(|e| ModelError::Other(e.to_string()))?;
-                    digest.update(target.as_os_str().as_bytes());
+                    digest.update(crate::platform::os_bytes(target.as_os_str()));
                 } else if meta.is_file() {
                     digest.update(b"file");
                     let data = std::fs::read(full).map_err(|e| ModelError::Other(e.to_string()))?;

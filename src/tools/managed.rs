@@ -92,17 +92,35 @@ impl Managed {
         self.closed.is_none() && matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn group_alive(&self) -> bool {
+    #[cfg(unix)]
+    fn group_alive(&mut self) -> bool {
         // SAFETY: pgid is the positive pid of a child spawned with process_group(0).
         unsafe { libc::killpg(self.pgid, 0) == 0 }
+    }
+
+    // Windows has no process groups: taskkill /T ends the tree, so the leader exiting is the signal.
+    #[cfg(windows)]
+    fn group_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    #[cfg(unix)]
+    fn signal_group(&self, kill: bool) {
+        let signal = if kill { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: see group_alive.
+        unsafe { libc::killpg(self.pgid, signal) };
+    }
+
+    #[cfg(windows)]
+    fn signal_group(&self, _kill: bool) {
+        crate::platform::kill_tree(self.pgid as u32);
     }
 
     /// Signals the group and waits until the leader is reaped and the group is empty.
     fn kill_group(&mut self) -> Result<Option<i32>, String> {
         let mut code = self.closed.flatten();
-        for signal in [libc::SIGTERM, libc::SIGKILL] {
-            // SAFETY: see group_alive.
-            unsafe { libc::killpg(self.pgid, signal) };
+        for kill in [false, true] {
+            self.signal_group(kill);
             let deadline = Instant::now() + GROUP_EXIT_WAIT;
             loop {
                 if let Ok(Some(status)) = self.child.try_wait() {

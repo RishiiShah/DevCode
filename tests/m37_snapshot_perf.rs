@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
@@ -129,6 +130,7 @@ fn incremental_snapshot_detects_same_size_same_mtime_edit_and_missing_blob() {
     let _ = snap_c;
 }
 
+#[cfg(unix)]
 #[test]
 fn snapshot_preserves_permissions_and_symlinks_under_parallel_capture() {
     let tmp = tempfile::tempdir().unwrap();

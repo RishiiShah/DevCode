@@ -3,7 +3,6 @@ use crate::manifest::ManifestError;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -56,7 +55,7 @@ pub fn record_path(root: &Path, rel_path: &Path) -> Result<PathRecord, ManifestE
         Err(e) => return Err(ManifestError::Io(e)),
     };
 
-    let mode = meta.permissions().mode();
+    let mode = crate::platform::mode(&meta);
 
     if meta.file_type().is_symlink() {
         let target = fs::read_link(&full_path).map_err(ManifestError::Io)?;

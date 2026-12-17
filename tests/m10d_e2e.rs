@@ -1,3 +1,4 @@
+#![cfg_attr(not(unix), allow(unused_imports))]
 use devcode::agent::session::session_state;
 use devcode::agent::{
     run_agent_with_config, ExitReason, LoopLimits, Response, ScriptedModel, ToolCall, ToolRegistry,
@@ -12,6 +13,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Cursor, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -53,6 +55,7 @@ fn repo() -> tempfile::TempDir {
     fs::write(root.join("tests/a.rs"), "old test\n").unwrap();
     git(root, &["add", "src/a.rs", "dirty", "tests/a.rs"]);
     fs::write(root.join("src/a.rs"), "partially staged\n").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(root.join("src/a.rs"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(root.join("dirty"), "dirty\n").unwrap();
     fs::write(root.join("untracked"), "untracked\n").unwrap();
@@ -113,6 +116,7 @@ fn run(
     )
     .unwrap()
 }
+#[cfg(unix)]
 #[test]
 fn scoped_edit_gate_and_cli_rollback_preserve_git_state() {
     let dir = repo();

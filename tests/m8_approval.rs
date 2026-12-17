@@ -122,6 +122,7 @@ fn find_delete_is_reconciled_and_rolled_back() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn shell_symlink_deletion_restores_original_target() {
     let temp = tempfile::tempdir().unwrap();

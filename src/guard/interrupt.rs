@@ -30,7 +30,9 @@ impl InterruptGuard {
         // the single-owner guard restores the previous handler before releasing ownership.
         let previous =
             unsafe { libc::signal(libc::SIGINT, interrupt as *const () as libc::sighandler_t) };
-        if previous == libc::SIG_ERR {
+        #[allow(clippy::unnecessary_cast)] // SIG_ERR is c_int on Windows, sighandler_t on unix.
+        let failed = previous == libc::SIG_ERR as libc::sighandler_t;
+        if failed {
             INSTALLED.store(false, Ordering::SeqCst);
             return Err(std::io::Error::last_os_error());
         }

@@ -1,5 +1,7 @@
+#![cfg_attr(not(unix), allow(unused_imports))]
 use devcode::credentials::{account_lines, load, save};
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 fn force_file_store() {
@@ -81,18 +83,21 @@ fn login_list_logout_and_reject_argument() {
     );
     assert!(!String::from_utf8_lossy(&login.stdout).contains(secret));
     assert!(!String::from_utf8_lossy(&login.stderr).contains(secret));
-    assert_eq!(
-        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        std::fs::metadata(dir.join("credentials.json"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(dir.join("credentials.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
     let listed = auth(root.path(), &dir, &["auth", "list"], None);
     assert!(listed.status.success());
     let output = String::from_utf8(listed.stdout).unwrap();
@@ -142,6 +147,7 @@ fn reject_credentials_inside_workspace() {
     assert!(!output.status.success());
     assert!(!root.path().join("credentials").exists());
 }
+#[cfg(unix)]
 #[test]
 fn inaccessible_file_reports_fix_via_cli() {
     force_file_store();

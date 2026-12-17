@@ -85,6 +85,12 @@ pub fn read_image() -> Result<Option<ClipboardImage>, String> {
     }
 }
 
+#[cfg(not(unix))]
+fn read_macos_clipboard_image() -> Result<Option<ClipboardImage>, String> {
+    Ok(None)
+}
+
+#[cfg(unix)]
 fn read_macos_clipboard_image() -> Result<Option<ClipboardImage>, String> {
     use std::os::unix::fs::OpenOptionsExt;
     static NEXT_CLIP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -159,9 +165,7 @@ fn run_command_with_timeout(
     timeout: Duration,
     max_stdout: usize,
 ) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
-    use std::os::unix::process::CommandExt;
-    let mut child = cmd
-        .process_group(0)
+    let mut child = crate::platform::isolate_group(&mut cmd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -192,8 +196,13 @@ fn run_command_with_timeout(
         std::thread::sleep(Duration::from_millis(10));
     };
     if status.is_err() {
+        #[cfg(unix)]
         // SAFETY: process_group(0) made this child the leader of its own group.
-        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        unsafe {
+            libc::killpg(child.id() as libc::pid_t, libc::SIGKILL)
+        };
+        #[cfg(windows)]
+        crate::platform::kill_tree(child.id());
         let _ = child.wait();
     }
     let status = status?;

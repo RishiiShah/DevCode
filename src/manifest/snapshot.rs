@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -68,7 +67,7 @@ struct PendingFile {
 }
 
 fn metadata_ctime_ns(meta: &fs::Metadata) -> i128 {
-    (meta.ctime() as i128) * 1_000_000_000 + (meta.ctime_nsec() as i128)
+    crate::platform::ctime_ns(meta)
 }
 
 type WorkerSlot = Mutex<Option<Result<(PathBuf, FileFingerprint), ManifestError>>>;
@@ -175,7 +174,7 @@ pub fn snapshot_guard_set(
         }
 
         let size = meta.len();
-        let mode = meta.permissions().mode();
+        let mode = crate::platform::mode(&meta);
         let mtime_ns = meta
             .modified()
             .ok()
@@ -183,7 +182,7 @@ pub fn snapshot_guard_set(
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let ctime_ns = metadata_ctime_ns(&meta);
-        let inode = meta.ino();
+        let inode = crate::platform::inode(&meta);
 
         if size > MAX_PER_FILE_BYTES {
             if previous.is_some_and(|p| p.files.contains_key(rel_path)) {
