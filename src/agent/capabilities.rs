@@ -1,6 +1,5 @@
 use super::model::ToolSchema;
 use crate::config::Config;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::LazyLock;
 
 // Match standalone inventory requests only. Mixed requests still need the model.
@@ -27,9 +26,16 @@ fn detected(path: &std::ffi::OsStr) -> String {
     .into_iter()
     .filter(|name| {
         dirs.iter().any(|dir| {
-            dir.join(name)
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            let candidates: &[String] = if cfg!(windows) {
+                &[format!("{name}.exe"), format!("{name}.cmd")]
+            } else {
+                &[name.to_string()]
+            };
+            candidates.iter().any(|file| {
+                dir.join(file)
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && crate::platform::is_executable(&m))
+            })
         })
     })
     .collect::<Vec<_>>()
@@ -56,14 +62,16 @@ pub(crate) fn access(config: Option<&Config>, schemas: &[ToolSchema]) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn inventory_excludes_directories_and_nonexecutables() {
         let root = tempfile::tempdir().unwrap();
         let git = root.path().join("git");
         std::fs::write(&git, "fixture").unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::platform::set_mode(&git, 0o755).unwrap();
         std::fs::write(root.path().join("rg"), "").unwrap();
         std::fs::create_dir(root.path().join("curl")).unwrap();
         assert_eq!(detected(root.path().as_os_str()), "git");

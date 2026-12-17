@@ -1,4 +1,5 @@
-use std::io::{self, BufRead, BufReader, Read, Write};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -220,34 +221,12 @@ pub struct StoredOAuth {
     pub token_url: Option<String>,
 }
 
-fn base64url_nopad(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::new();
-    let (chunks, rest) = bytes.as_chunks::<3>();
-    for chunk in chunks {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        out.push(TABLE[(n & 63) as usize] as char);
-    }
-    if rest.len() == 1 {
-        let n = u32::from(rest[0]) << 16;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-    } else if rest.len() == 2 {
-        let n = (u32::from(rest[0]) << 16) | (u32::from(rest[1]) << 8);
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(TABLE[((n >> 6) & 63) as usize] as char);
-    }
-    out
-}
-
 fn random_bytes(n: usize) -> io::Result<Vec<u8>> {
-    let mut file = std::fs::File::open("/dev/urandom")?;
     let mut bytes = vec![0; n];
-    file.read_exact(&mut bytes)?;
+    #[cfg(unix)]
+    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut bytes)?;
+    #[cfg(windows)]
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes)
 }
 
@@ -280,9 +259,9 @@ fn urlencode(value: &str) -> String {
 }
 
 pub fn generate_pkce() -> io::Result<Pkce> {
-    let verifier = base64url_nopad(&random_bytes(32)?);
+    let verifier = URL_SAFE_NO_PAD.encode(random_bytes(32)?);
     let digest = Sha256::digest(verifier.as_bytes());
-    let challenge = base64url_nopad(&digest);
+    let challenge = URL_SAFE_NO_PAD.encode(digest);
     let state = hex_encode(&random_bytes(32)?);
     Ok(Pkce {
         verifier,
@@ -506,22 +485,33 @@ pub fn save_oauth(dir: &Path, stored: &StoredOAuth) -> io::Result<()> {
     save_oauth_for(dir, "gemini", stored)
 }
 
-fn to_stored(
-    tokens: &GoogleTokens,
-    project_id: Option<String>,
-    client_id: Option<String>,
-    token_url: Option<String>,
-) -> StoredOAuth {
-    StoredOAuth {
-        access_token: tokens.access_token.clone(),
-        refresh_token: tokens.refresh_token.clone(),
-        expires_at: tokens
+impl StoredOAuth {
+    fn with_tokens(mut self, tokens: GoogleTokens) -> Self {
+        self.access_token = tokens.access_token;
+        self.refresh_token = tokens.refresh_token.or(self.refresh_token);
+        self.expires_at = tokens
             .expires_in
-            .map(|secs| now_secs().saturating_add(secs)),
-        project_id,
-        client_id,
-        token_url,
+            .map(|secs| now_secs().saturating_add(secs));
+        self
     }
+}
+
+fn save_login(
+    dir: &Path,
+    connector: &str,
+    client: &OAuthClient,
+    tokens: GoogleTokens,
+) -> Result<(), String> {
+    let stored = StoredOAuth {
+        project_id: load_oauth_for(dir, connector)
+            .ok()
+            .flatten()
+            .and_then(|s| s.project_id),
+        client_id: Some(client.client_id.clone()),
+        token_url: Some(client.token_url.clone()),
+        ..StoredOAuth::default()
+    };
+    save_oauth_for(dir, connector, &stored.with_tokens(tokens)).map_err(|e| e.to_string())
 }
 
 pub(crate) fn is_expired_soon(expires_at: Option<u64>) -> bool {
@@ -572,18 +562,7 @@ pub fn force_refresh_oauth_for(
         })?;
     let client_secret = defaults.as_ref().and_then(|c| c.client_secret.as_deref());
     let tokens = refresh_access_token_for_client(token_url, client_id, client_secret, refresh)?;
-    let updated = StoredOAuth {
-        access_token: tokens.access_token,
-        refresh_token: tokens
-            .refresh_token
-            .or_else(|| stored.refresh_token.clone()),
-        expires_at: tokens
-            .expires_in
-            .map(|secs| now_secs().saturating_add(secs)),
-        project_id: stored.project_id.clone(),
-        client_id: stored.client_id.clone(),
-        token_url: stored.token_url.clone(),
-    };
+    let updated = stored.clone().with_tokens(tokens);
     save_oauth_for(dir, connector, &updated).map_err(|e| e.to_string())?;
     Ok(updated)
 }
@@ -592,10 +571,7 @@ pub fn valid_gemini_oauth(dir: &Path, token_url: &str) -> Result<Option<StoredOA
     let Some(stored) = load_oauth(dir).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let still_valid = stored
-        .expires_at
-        .is_none_or(|exp| now_secs().saturating_add(60) < exp);
-    if still_valid {
+    if !is_expired_soon(stored.expires_at) {
         return Ok(Some(stored));
     }
     force_refresh_gemini_oauth(dir, token_url, &stored).map(Some)
@@ -612,18 +588,7 @@ pub fn force_refresh_gemini_oauth(
     })?;
     let tokens =
         refresh_access_token_for_client(token_url, CLIENT_ID, Some(CLIENT_SECRET), refresh)?;
-    let updated = StoredOAuth {
-        access_token: tokens.access_token,
-        refresh_token: tokens
-            .refresh_token
-            .or_else(|| stored.refresh_token.clone()),
-        expires_at: tokens
-            .expires_in
-            .map(|secs| now_secs().saturating_add(secs)),
-        project_id: stored.project_id.clone(),
-        client_id: stored.client_id.clone(),
-        token_url: stored.token_url.clone(),
-    };
+    let updated = stored.clone().with_tokens(tokens);
     save_oauth(dir, &updated).map_err(|e| e.to_string())?;
     Ok(updated)
 }
@@ -653,22 +618,7 @@ pub fn login_oauth_with_redirect(
         pkce,
         redirect_uri,
     )?;
-    let existing_project = load_oauth_for(dir, connector)
-        .ok()
-        .flatten()
-        .and_then(|s| s.project_id);
-    save_oauth_for(
-        dir,
-        connector,
-        &to_stored(
-            &tokens,
-            existing_project,
-            Some(client.client_id.clone()),
-            Some(client.token_url.clone()),
-        ),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    save_login(dir, connector, client, tokens)
 }
 
 /// Exchange a paste-code and write `oauth-gemini.json`. Never touches `credentials.json`.
@@ -982,21 +932,7 @@ pub fn login_oauth_device(
             timeout,
         )?
     };
-    let existing_project = load_oauth_for(dir, connector)
-        .ok()
-        .flatten()
-        .and_then(|s| s.project_id);
-    save_oauth_for(
-        dir,
-        connector,
-        &to_stored(
-            &tokens,
-            existing_project,
-            Some(client.client_id.clone()),
-            Some(client.token_url.clone()),
-        ),
-    )
-    .map_err(|e| e.to_string())?;
+    save_login(dir, connector, client, tokens)?;
     Ok(prompt)
 }
 

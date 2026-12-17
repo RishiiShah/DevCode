@@ -36,6 +36,6 @@ Create `<config-dir>/themes/<file>.json`. The config directory defaults to `$XDG
 }
 ```
 
-Run `/theme` and select `rose-pine`. Invalid files produce a TUI diagnostic; valid sibling themes remain available. Reads are limited to 16 KiB per file, symlinks are skipped, and built-in names are reserved.
+Run `/theme` and select `rose-pine`. Invalid files produce a TUI diagnostic; valid sibling themes remain available. The loader reads at most 16 KiB per file. It skips symlinks and reserves built-in names.
 
 Rust consumers can use `devcode::tui::theme_config::{load_user_themes, load_user_themes_from}` and register palettes through `devcode::tui::theme::register_custom_themes`.

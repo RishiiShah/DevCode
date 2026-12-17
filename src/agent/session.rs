@@ -116,17 +116,66 @@ pub fn artifact_count(log: &ToolLog) -> usize {
         .len()
 }
 
-pub struct RateLimitedModel {
-    model: Box<dyn Model>,
+pub(super) struct RequestPacer {
     interval: Duration,
     last: Mutex<Option<Instant>>,
+}
+
+impl RequestPacer {
+    pub(super) fn from_rpm(rpm: Option<u32>) -> Result<Self, ModelError> {
+        let interval = match rpm {
+            None => Duration::ZERO,
+            Some(0) => {
+                return Err(ModelError::Other(
+                    "provider.max_rpm must be positive".into(),
+                ))
+            }
+            Some(n) => Duration::from_secs_f64(60.0 / f64::from(n)),
+        };
+        Ok(Self::new(interval))
+    }
+
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn wait(&self, cancel: Option<&CancelToken>) -> Result<(), ModelError> {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(ModelError::Cancelled);
+        }
+        if self.interval.is_zero() {
+            return Ok(());
+        }
+        loop {
+            let mut last = self
+                .last
+                .lock()
+                .map_err(|e| ModelError::Other(e.to_string()))?;
+            let remaining = last
+                .map(|t| self.interval.saturating_sub(t.elapsed()))
+                .unwrap_or_default();
+            if remaining.is_zero() {
+                *last = Some(Instant::now());
+                return Ok(());
+            }
+            drop(last);
+            sleep_cancellable(cancel, remaining)?;
+        }
+    }
+}
+
+pub struct RateLimitedModel {
+    model: Box<dyn Model>,
+    pacer: RequestPacer,
 }
 impl RateLimitedModel {
     pub fn new(model: Box<dyn Model>, interval: Duration) -> Self {
         Self {
             model,
-            interval,
-            last: Mutex::new(None),
+            pacer: RequestPacer::new(interval),
         }
     }
 }
@@ -145,18 +194,7 @@ impl Model for RateLimitedModel {
         request: &Request,
         cancel: Option<&CancelToken>,
     ) -> Result<Response, ModelError> {
-        let wait = {
-            let mut last = self
-                .last
-                .lock()
-                .map_err(|e| ModelError::Other(e.to_string()))?;
-            let wait = last
-                .map(|previous| self.interval.saturating_sub(previous.elapsed()))
-                .unwrap_or(Duration::ZERO);
-            *last = Some(Instant::now());
-            wait
-        };
-        sleep_cancellable(cancel, wait)?;
+        self.pacer.wait(cancel)?;
         self.model.complete_cancellable(request, cancel)
     }
     fn complete_stream(
@@ -176,18 +214,7 @@ impl Model for RateLimitedModel {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
-        let wait = {
-            let mut last = self
-                .last
-                .lock()
-                .map_err(|e| ModelError::Other(e.to_string()))?;
-            let wait = last
-                .map(|previous| self.interval.saturating_sub(previous.elapsed()))
-                .unwrap_or(Duration::ZERO);
-            *last = Some(Instant::now());
-            wait
-        };
-        sleep_cancellable(cancel, wait)?;
+        self.pacer.wait(cancel)?;
         self.model
             .complete_stream_cancellable(request, cancel, on_chunk)
     }
@@ -196,7 +223,6 @@ impl Model for RateLimitedModel {
 /// Hashes tracked and non-ignored workspace paths without reading .env files.
 pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
     let mut paths = Vec::new();
     let mut index_state = Vec::new();
     if root.join(".git").exists() {
@@ -234,9 +260,8 @@ pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
             })
             .flat_map(|row| row.iter().copied().chain(std::iter::once(0)))
             .collect();
-        use std::os::unix::ffi::OsStrExt;
         for path in result.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
-            paths.push(PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+            paths.push(PathBuf::from(crate::platform::os_from_bytes(path)));
         }
     } else {
         let mut builder = ignore::WalkBuilder::new(root);
@@ -263,19 +288,18 @@ pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
         {
             continue;
         }
-        use std::os::unix::ffi::OsStrExt;
-        let name = path.as_os_str().as_bytes();
+        let name = crate::platform::os_bytes(path.as_os_str());
         digest.update((name.len() as u64).to_le_bytes());
-        digest.update(name);
+        digest.update(&name);
         let full = root.join(&path);
         match std::fs::symlink_metadata(&full) {
             Ok(meta) => {
-                digest.update(meta.permissions().mode().to_le_bytes());
+                digest.update(crate::platform::mode(&meta).to_le_bytes());
                 if meta.file_type().is_symlink() {
                     digest.update(b"link");
                     let target =
                         std::fs::read_link(full).map_err(|e| ModelError::Other(e.to_string()))?;
-                    digest.update(target.as_os_str().as_bytes());
+                    digest.update(crate::platform::os_bytes(target.as_os_str()));
                 } else if meta.is_file() {
                     digest.update(b"file");
                     let data = std::fs::read(full).map_err(|e| ModelError::Other(e.to_string()))?;

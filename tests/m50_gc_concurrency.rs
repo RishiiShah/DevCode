@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use devcode::manifest::gc::{gc_dir, RETENTION_SECS};
 use devcode::manifest::record::capture;
 use sha2::{Digest, Sha256};

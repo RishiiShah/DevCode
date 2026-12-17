@@ -4,6 +4,7 @@ use devcode::manifest::snapshot::{reconcile, snapshot_guard_set, MAX_GUARD_SET_F
 use devcode::manifest::ManifestError;
 use sha2::{Digest, Sha256};
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -188,6 +189,7 @@ fn test_gate1_in_repo_with_no_commits() {
     assert!(!root.join("file2.txt").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn test_gate4_external_edit_conflict_and_injected_failures() {
     // Permission-based failure injection is unobservable to root, which bypasses mode bits.

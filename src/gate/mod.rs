@@ -55,7 +55,7 @@ impl fmt::Display for VerificationSummary {
             let paths = self
                 .agent_test_paths
                 .iter()
-                .map(|p| p.to_string_lossy())
+                .map(|p| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
                 .collect::<Vec<_>>()
                 .join(", ");
             writeln!(
@@ -76,7 +76,7 @@ impl fmt::Display for VerificationSummary {
             let artifacts = self
                 .generated_artifacts
                 .iter()
-                .map(|p| p.to_string_lossy())
+                .map(|p| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
                 .collect::<Vec<_>>()
                 .join(", ");
             writeln!(

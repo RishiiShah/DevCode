@@ -1,7 +1,7 @@
+use crate::platform::{create_private, is_private, open_nofollow, set_mode};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,6 +10,10 @@ pub fn config_dir() -> io::Result<PathBuf> {
         return Ok(PathBuf::from(dir));
     }
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(dir).join("devcode"));
+    }
+    #[cfg(windows)]
+    if let Some(dir) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(dir).join("devcode"));
     }
     let home = std::env::var_os("HOME")
@@ -117,7 +121,7 @@ pub(crate) fn load_aux_secret(
     filename: &str,
 ) -> io::Result<Option<String>> {
     if matches!(store_mode()?, StoreMode::Auto) {
-        let entry = match keyring::Entry::new(KEYRING_SERVICE, keyring_account) {
+        let entry = match keyring_entry(keyring_account) {
             Ok(e) => match e.get_password() {
                 Ok(secret) => Get::Found(secret),
                 Err(err) => get_from_classified(classify(err))?,
@@ -130,13 +134,13 @@ pub(crate) fn load_aux_secret(
     }
     let path = dir.join(filename);
     let mut opts = OpenOptions::new();
-    opts.read(true).custom_flags(libc::O_NOFOLLOW);
+    open_nofollow(opts.read(true));
     let mut file = match opts.open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+    if !is_private(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -158,7 +162,7 @@ pub(crate) fn save_aux_secret(
     payload: &str,
 ) -> io::Result<()> {
     if matches!(store_mode()?, StoreMode::Auto) {
-        let res = keyring::Entry::new(KEYRING_SERVICE, keyring_account)
+        let res = keyring_entry(keyring_account)
             .map_err(set_error)
             .and_then(|e| e.set_password(payload).map_err(set_error));
         match res {
@@ -175,25 +179,22 @@ pub(crate) fn save_aux_secret(
         }
     }
     fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    set_mode(dir, 0o700)?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let temp = dir.join(format!(".{filename}-{}-{nonce}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut file =
+            create_private(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
         file.write_all(payload.as_bytes())?;
         if !payload.ends_with('\n') {
             file.write_all(b"\n")?;
         }
         file.sync_all()?;
         fs::rename(&temp, dir.join(filename))?;
-        fs::File::open(dir)?.sync_all()
+        crate::conversation::sync_directory(dir)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -209,8 +210,7 @@ pub(crate) fn delete_aux_secret(
     filename: &str,
 ) -> io::Result<()> {
     if matches!(store_mode()?, StoreMode::Auto) {
-        let res = keyring::Entry::new(KEYRING_SERVICE, keyring_account)
-            .and_then(|entry| entry.delete_credential());
+        let res = keyring_entry(keyring_account).and_then(|entry| entry.delete_credential());
         if let Err(err) = res {
             match classify(err) {
                 Classified::Missing | Classified::Unavailable(_) => {}
@@ -235,13 +235,13 @@ pub(crate) fn has_aux_secret(dir: &Path, keyring_account: &str, filename: &str) 
 fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
     let path = dir.join("credentials.json");
     let mut opts = OpenOptions::new();
-    opts.read(true).custom_flags(libc::O_NOFOLLOW);
+    open_nofollow(opts.read(true));
     let file = match opts.open(&path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(e),
     };
-    if file.metadata()?.permissions().mode() & 0o077 != 0 {
+    if !is_private(&file.metadata()?) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
@@ -256,23 +256,20 @@ fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
 
 fn save_file(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    set_mode(dir, 0o700)?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let temp = dir.join(format!(".credentials-{}-{nonce}.tmp", std::process::id()));
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&temp)?;
+        let mut file =
+            create_private(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
         serde_json::to_writer(&mut file, entries).map_err(io::Error::other)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         fs::rename(&temp, dir.join("credentials.json"))?;
-        fs::File::open(dir)?.sync_all()
+        crate::conversation::sync_directory(dir)
     })();
     if result.is_err() {
         let _ = fs::remove_file(temp);
@@ -349,6 +346,17 @@ const KEYRING_INDEX_ACCOUNT: &str = "credentials-index";
 const KEYRING_PROBE_ACCOUNT: &str = "credentials-probe";
 const KEYRING_SLOT_PREFIX: &str = "slot:";
 
+fn keyring_entry(account: &str) -> keyring::Result<keyring::Entry> {
+    #[cfg(target_os = "linux")]
+    {
+        let store: std::sync::Arc<keyring::CredentialStore> =
+            dbus_secret_service_keyring_store::Store::new()?;
+        keyring::Entry::new_in_store(&store, KEYRING_SERVICE, account)
+    }
+    #[cfg(not(target_os = "linux"))]
+    keyring::Entry::new(KEYRING_SERVICE, account)
+}
+
 struct OsKeyring;
 
 trait AccountKeyring {
@@ -359,7 +367,7 @@ trait AccountKeyring {
 
 impl AccountKeyring for OsKeyring {
     fn get_account(&self, account: &str) -> io::Result<Get> {
-        let entry = match keyring::Entry::new(KEYRING_SERVICE, account) {
+        let entry = match keyring_entry(account) {
             Ok(entry) => entry,
             Err(err) => return get_from_classified(classify(err)),
         };
@@ -370,12 +378,12 @@ impl AccountKeyring for OsKeyring {
     }
 
     fn set_account(&self, account: &str, value: &str) -> io::Result<()> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, account).map_err(set_error)?;
+        let entry = keyring_entry(account).map_err(set_error)?;
         entry.set_password(value).map_err(set_error)
     }
 
     fn delete_account(&self, account: &str) -> io::Result<()> {
-        let entry = match keyring::Entry::new(KEYRING_SERVICE, account) {
+        let entry = match keyring_entry(account) {
             Ok(entry) => entry,
             Err(err) => {
                 return match classify(err) {
@@ -1570,7 +1578,6 @@ mod tests {
             Some("legacy-secret")
         );
 
-        // Saving stores per-account `slot:*` entries and clears the shared legacy blob.
         let mut multi = BTreeMap::new();
         multi.insert("nim".into(), "nim-default-k".into());
         multi.insert("nim:work".into(), "nim-work-k".into());
@@ -1642,7 +1649,6 @@ mod tests {
 
         kr.unavailable.lock().unwrap().insert("slot:openai".into());
 
-        // Single-slot upsert leaves `openai` in the index and never deletes `slot:openai`.
         set_key_in(dir.path(), "anthropic", "ant-secret", StoreMode::Auto, &kr).unwrap();
         let index: Vec<String> =
             serde_json::from_str(kr.data.lock().unwrap().get(KEYRING_INDEX_ACCOUNT).unwrap())
@@ -1770,7 +1776,6 @@ mod tests {
         .unwrap();
         assert_eq!(stored_key(dir.path(), "nim").unwrap(), None);
 
-        // Listing never hides OAuth rows behind stale `:oauth` entries.
         let lines =
             account_lines_with_oauth_slots(&entries, Some("nim:oauth"), &["nim:oauth".to_string()]);
         assert!(lines.iter().any(|l| l == "nim:oauth  stored (oauth) *"));

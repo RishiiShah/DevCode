@@ -284,7 +284,7 @@ pub fn save_at(
     let result = (|| {
         std::fs::write(&temp, format!("{text}\n"))?;
         std::fs::rename(&temp, &path)?;
-        std::fs::File::open(dir)?.sync_all()
+        crate::conversation::sync_directory(dir)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);

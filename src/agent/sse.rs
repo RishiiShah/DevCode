@@ -5,6 +5,14 @@
 use super::model::{cancel_channel, CancelToken, GateSender, ModelError};
 use std::io::Read;
 
+pub(super) fn provider_client() -> ureq::Agent {
+    use std::time::Duration;
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(120))
+        .build()
+}
+
 pub(crate) enum HttpEvent {
     Bytes(Vec<u8>),
     Eof,

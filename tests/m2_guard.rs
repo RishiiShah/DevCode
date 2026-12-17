@@ -2,6 +2,7 @@ use devcode::guard::{
     canonicalize, check_write_path, run_bounded, strip_env, GuardError, DEFAULT_OUT_CAP,
 };
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 #[test]
@@ -22,6 +23,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 #[test]
 fn test_symlink_pointing_outside_root_denied() {
     let temp_root = tempfile::tempdir().unwrap();
@@ -129,6 +131,9 @@ fn test_strip_env_removes_patterns_and_keeps_path_home() {
         ("API_KEY", "plain-api-key"),
         ("SLACK_TOKEN", "xoxb-12345"),
         ("TOKEN", "plain-token"),
+        ("DEVCODE_OAUTH_CLIENT_SECRET", "fixture"),
+        ("DB_PASSWORD", "fixture"),
+        ("SERVICE_PRIVATE_KEY", "fixture"),
         ("SSH_AUTH_SOCK", "/tmp/ssh.sock"),
         ("SSH_AGENT_PID", "12345"),
         ("PATH", "/usr/bin:/bin"),

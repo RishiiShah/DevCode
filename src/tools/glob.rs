@@ -127,7 +127,7 @@ impl Tool for GlobTool {
         let mut out = String::new();
         let mut shown = 0usize;
         for p in paths.into_iter().skip(offset).take(max_items) {
-            let line = format!("{}\n", p.display());
+            let line = format!("{}\n", crate::platform::rel_display(&p));
             let next = offset + shown + 1;
             let footer = format!(
                 "\n[showing {}..{} of {total} files; pass offset={next} to paginate]",

@@ -11,8 +11,8 @@ use ratatui::{
     style::{Color, Modifier},
 };
 use std::io::{self, IsTerminal, Write};
-use std::os::fd::AsRawFd;
 use std::path::{Component, Path};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr;
 
@@ -28,6 +28,7 @@ fn is_light_rgb(r: u8, g: u8, b: u8) -> bool {
     weighted >= 1_275_000
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_hex_channel(hex: &str) -> Option<u8> {
     if hex.is_empty() || hex.len() > 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -37,6 +38,7 @@ fn parse_hex_channel(hex: &str) -> Option<u8> {
     Some(((val * 255 + max / 2) / max) as u8)
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn find_osc11_span(bytes: &[u8]) -> Option<(usize, usize, Option<TerminalBackground>)> {
     let start = bytes.windows(5).position(|w| w == b"\x1b]11;")?;
     let rest = &bytes[start + 5..];
@@ -70,6 +72,7 @@ fn find_osc11_span(bytes: &[u8]) -> Option<(usize, usize, Option<TerminalBackgro
     Some((start, start + 5 + end_rel + term_len, bg))
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn strip_osc11_reply(bytes: &[u8]) -> (Option<TerminalBackground>, Vec<u8>) {
     let Some((start, end, bg)) = find_osc11_span(bytes) else {
         return (None, bytes.to_vec());
@@ -254,12 +257,25 @@ fn probe_osc11_tty() -> (Option<TerminalBackground>, Vec<u8>) {
     if std::env::var("TERM").ok().as_deref() == Some("dumb") {
         return (None, Vec::new());
     }
+    if cfg!(not(unix)) {
+        return (None, Vec::new());
+    }
     if stdout.write_all(b"\x1b]11;?\x07").is_err() || stdout.flush().is_err() {
         return (None, Vec::new());
     }
-    read_osc11_reply(stdin.as_raw_fd(), Duration::from_millis(60))
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        read_osc11_reply(stdin.as_raw_fd(), Duration::from_millis(60))
+    }
+    #[cfg(not(unix))]
+    {
+        // No poll(2) on a Windows console handle: skip the probe and rely on COLORFGBG.
+        (None, Vec::new())
+    }
 }
 
+#[cfg(unix)]
 fn read_osc11_reply(fd: i32, timeout: Duration) -> (Option<TerminalBackground>, Vec<u8>) {
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(64);
@@ -327,7 +343,15 @@ pub fn sanitize_osc8_url(raw: &str) -> Option<String> {
 
 fn encode_file_url(path: &Path) -> String {
     let raw = path.to_string_lossy();
+    // file URLs use forward slashes and a leading slash before the drive letter.
+    #[cfg(windows)]
+    let raw: std::borrow::Cow<str> =
+        std::borrow::Cow::Owned(raw.trim_start_matches(r"\\?\").replace('\\', "/"));
     let mut out = String::from("file://");
+    #[cfg(windows)]
+    if !raw.starts_with('/') {
+        out.push('/');
+    }
     for byte in raw.as_bytes() {
         match *byte {
             b' ' | b'%' | b'#' | b'?' => {

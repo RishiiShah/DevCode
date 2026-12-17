@@ -1,9 +1,9 @@
 use crate::manifest::blob::read_blob;
 use crate::manifest::record::{load_manifest, FileType, StepManifest};
 use crate::manifest::ManifestError;
+use crate::platform::{set_mode, symlink};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Extracts a pre-command snapshot without overwriting the working tree.
@@ -79,8 +79,7 @@ pub fn recover_snapshot(root: &Path, session: &str, step: usize) -> Result<PathB
                     .as_ref()
                     .ok_or_else(|| ManifestError::Io(std::io::Error::other("missing blob")))?;
                 fs::write(&target, read_blob(root, hash)?).map_err(ManifestError::Io)?;
-                fs::set_permissions(&target, fs::Permissions::from_mode(record.mode))
-                    .map_err(ManifestError::Io)?;
+                set_mode(&target, record.mode).map_err(ManifestError::Io)?;
             }
             FileType::Symlink => {
                 let link = record.symlink_target.as_ref().ok_or_else(|| {
@@ -156,8 +155,6 @@ fn rollback_locked(
         manifests.push(m);
     }
 
-    // Preflight every touched path against recorded post-state.
-    // If any mismatch or incomplete record is detected, abort without changes!
     let mut expected = std::collections::HashMap::new();
     for m in &manifests {
         let post_records = match &m.post_state {
@@ -306,8 +303,7 @@ fn rollback_locked(
                             });
                         }
                         if let Some(mode) = pre.mode {
-                            let _ =
-                                fs::set_permissions(&full_path, fs::Permissions::from_mode(mode));
+                            let _ = set_mode(&full_path, mode);
                         }
                         restored_paths.push(pre.path.clone());
                     }
@@ -346,8 +342,7 @@ fn rollback_locked(
                             });
                         }
                         if let Some(mode) = pre.mode {
-                            let _ =
-                                fs::set_permissions(&full_path, fs::Permissions::from_mode(mode));
+                            let _ = set_mode(&full_path, mode);
                         }
                         restored_paths.push(pre.path.clone());
                     }

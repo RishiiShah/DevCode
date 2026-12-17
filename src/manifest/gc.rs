@@ -206,9 +206,7 @@ fn gc_dir_with_mode(
         }
         // Persist reference removal before reclaiming the corresponding blobs.
         for dir in changed_dirs {
-            fs::File::open(dir)
-                .and_then(|dir| dir.sync_all())
-                .map_err(ManifestError::Io)?;
+            crate::conversation::sync_directory(&dir).map_err(ManifestError::Io)?;
         }
         #[cfg(test)]
         if std::env::var_os("DEVCODE_TEST_GC_CRASH_DIR").as_deref() == Some(state_dir.as_os_str()) {

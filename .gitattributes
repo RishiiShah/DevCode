@@ -1,0 +1,2 @@
+# Fixture sources are edited by exact multi-line match; keep LF on Windows checkouts.
+tests/fixtures/** text eol=lf

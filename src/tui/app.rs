@@ -2093,7 +2093,6 @@ impl App {
             return vec![Action::Quit];
         }
         if !self.is_working() {
-            // Like Claude Code and Codex: Ctrl-C clears a draft, and quitting takes a second press.
             let draft = self.input.trim().to_string();
             if !draft.is_empty() {
                 if self.history.last() != Some(&draft) {
@@ -2739,7 +2738,6 @@ impl App {
             }
             return actions;
         }
-        // A message typed during a run reaches the model at its next step (as Codex steers).
         if self.is_working() {
             if !images.is_empty() {
                 self.pending_images = images;
@@ -3118,7 +3116,6 @@ impl App {
                     ));
                     return Vec::new();
                 }
-                // The worker knows the model, so it says which levels exist.
                 self.modal = Some(picker(PickKind::Effort, Vec::new(), true));
                 vec![Action::Send(Cmd::ListEfforts)]
             }
@@ -4293,7 +4290,6 @@ mod tests {
         a.on_event(Ev::Progress(ProgressEvent::Assistant {
             text: "Checking the file.".into(),
         }));
-        // Format error: the loop retries with a new model call.
         a.on_event(Ev::Progress(ProgressEvent::Thinking { step: 1 }));
         a.on_event(Ev::Progress(ProgressEvent::Assistant {
             text: "Try".into(),

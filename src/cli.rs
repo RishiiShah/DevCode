@@ -25,6 +25,10 @@ fn parse_provider_preset(name: &str) -> Result<String, String> {
     long_about = None
 )]
 pub struct Cli {
+    /// Start in this project directory
+    #[arg(short = 'C', long = "cd", value_name = "DIR")]
+    pub directory: Option<std::path::PathBuf>,
+
     #[arg(long, value_enum, default_value_t = Profile::Build)]
     pub profile: Profile,
 
@@ -63,6 +67,7 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
 
+    /// Run one prompt and exit. Use - to read a multiline prompt from stdin (1 MiB max)
     #[arg(value_name = "PROMPT")]
     pub prompt: Option<String>,
 }

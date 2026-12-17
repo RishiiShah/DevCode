@@ -281,7 +281,6 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                         ));
                     }
                 }
-                // If not targeting protected path, mv is still a destructive pattern
                 return CommandCheck::Ask("mv: destructive command pattern".to_string());
             }
             "rm" => {

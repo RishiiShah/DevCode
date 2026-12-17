@@ -555,3 +555,47 @@ fn rewind_persistence_failure_leaves_files_and_manifests_intact() {
     assert_eq!(rw.rolled_back_files, 1);
     assert_eq!(read(root, "note.txt"), "v0\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn saved_chat_and_archive_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let messages = [Message::user("private")];
+    conversation::save(root.path(), "chat", "title", &messages).unwrap();
+    let archive = conversation::save_archive(root.path(), "chat", &messages).unwrap();
+    for path in [conversation::path(root.path(), "chat").unwrap(), archive] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reading_legacy_chats_repairs_permissions_without_following_links() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let messages = [Message::user("private")];
+    conversation::save(root.path(), "chat", "title", &messages).unwrap();
+    let chat = conversation::path(root.path(), "chat").unwrap();
+    let archive = conversation::save_archive(root.path(), "chat", &messages).unwrap();
+    for path in [&chat, &archive] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    conversation::load(root.path(), "chat").unwrap();
+    conversation::load_archive(root.path(), "chat").unwrap();
+    for path in [&chat, &archive] {
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let target = root.path().join("outside");
+    std::fs::rename(&chat, &target).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&target, &chat).unwrap();
+    assert!(conversation::load(root.path(), "chat").is_err());
+    std::fs::remove_file(&chat).unwrap();
+    std::fs::hard_link(&target, &chat).unwrap();
+    assert!(conversation::load(root.path(), "chat").is_err());
+    assert_eq!(
+        target.metadata().unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}

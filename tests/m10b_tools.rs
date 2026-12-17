@@ -8,6 +8,7 @@ use devcode::tools::{registry_with_context, MutationContext};
 use serde_json::json;
 use std::fs;
 use std::io::Cursor;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tempfile::TempDir;
@@ -78,12 +79,14 @@ fn write_file_rollback() {
     let dir = TempDir::new().unwrap();
     let root = dir.path();
     fs::write(root.join("a"), b"old").unwrap();
+    #[cfg(unix)]
     fs::set_permissions(root.join("a"), fs::Permissions::from_mode(0o751)).unwrap();
     let tools = registry(root, true);
     call(&tools, "write_file", json!({"path":"a","content":"new"})).unwrap();
     call(&tools, "write_file", json!({"path":"b","content":"new"})).unwrap();
     rollback(root, "test", Some(1)).unwrap();
     assert_eq!(fs::read(root.join("a")).unwrap(), b"old");
+    #[cfg(unix)]
     assert_eq!(
         fs::metadata(root.join("a")).unwrap().permissions().mode() & 0o777,
         0o751

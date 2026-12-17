@@ -172,9 +172,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     serde_json::to_writer(&mut recovery, &snap_before)
         .map_err(|e| ExecutionError::Io(std::io::Error::other(e)))?;
     recovery.sync_all().map_err(ExecutionError::Io)?;
-    fs::File::open(&recovery_dir)
-        .and_then(|d| d.sync_all())
-        .map_err(ExecutionError::Io)?;
+    crate::conversation::sync_directory(&recovery_dir).map_err(ExecutionError::Io)?;
     drop(before_lock);
 
     let timeout = Duration::from_secs(sandbox.timeout_seconds);

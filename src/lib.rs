@@ -10,6 +10,7 @@ pub mod gate;
 pub mod guard;
 pub mod manifest;
 pub mod model_catalog;
+pub(crate) mod platform;
 pub mod profile;
 mod settings;
 pub mod state;
@@ -1905,7 +1906,6 @@ pub fn run_with_runtime(
         .map_err(|e| DevCodeError::Config(e.to_string()))?;
         return Ok(RunOutput::Auth(vec![report.summary()]));
     }
-    // Housekeeping at session start: expired checkpoints must not accumulate forever (NFR-7).
     let _ = manifest::gc(&root);
     let config = resolve_config(&root, &cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
     let mut approval_prompt = approval::terminal_prompt(cli.yes);
@@ -2103,13 +2103,8 @@ fn auth(
                                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
                             code.trim().to_string()
                         } else if stdin.is_terminal() {
-                            use std::os::fd::AsRawFd;
-                            // SAFETY: stdin fd; TCIFLUSH drops typed-ahead bytes before the paste prompt.
-                            if unsafe { libc::tcflush(stdin.as_raw_fd(), libc::TCIFLUSH) } != 0 {
-                                return Err(DevCodeError::Config(
-                                    std::io::Error::last_os_error().to_string(),
-                                ));
-                            }
+                            guard::tty::discard_pending_input()
+                                .map_err(|e| DevCodeError::Config(e.to_string()))?;
                             let mut code = String::new();
                             stdin
                                 .lock()
@@ -2229,14 +2224,7 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
                 .map_err(|e| DevCodeError::Config(e.to_string()))?,
         ),
     };
-    if let Some(rpm) = provider.max_rpm {
-        Ok(Box::new(agent::session::RateLimitedModel::new(
-            model,
-            std::time::Duration::from_secs_f64(60.0 / f64::from(rpm)),
-        )))
-    } else {
-        Ok(model)
-    }
+    Ok(model)
 }
 
 #[cfg(test)]

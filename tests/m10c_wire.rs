@@ -146,7 +146,7 @@ fn missing_key_exit_one() {
 }
 #[test]
 fn max_rpm_request_spacing() {
-    let model = ScriptedModel::new(vec![response(vec![]), response(vec![])]);
+    let model = ScriptedModel::new(vec![response(vec![]), response(vec![]), response(vec![])]);
     let limited = RateLimitedModel::new(Box::new(model), Duration::from_millis(50));
     let request = Request {
         system_prompt: String::new(),
@@ -154,9 +154,11 @@ fn max_rpm_request_spacing() {
         tools: vec![],
     };
     limited.complete(&request).unwrap();
-    let start = Instant::now();
-    limited.complete(&request).unwrap();
-    assert!(start.elapsed() >= Duration::from_millis(45));
+    for _ in 0..2 {
+        let start = Instant::now();
+        limited.complete(&request).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(45));
+    }
 }
 #[test]
 fn rate_limit_exit_reason() {
