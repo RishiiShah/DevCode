@@ -44,7 +44,7 @@ jobs:
         env:
           # Never let a developer/CI auto keyring clobber the host store during tests.
           DEVCODE_CREDENTIALS_STORE: file
-        run: cargo test
+        run: cargo test --no-fail-fast
 
       - name: Build and exercise the x86_64 Linux release with an isolated keyring
         if: runner.os == 'Linux'
