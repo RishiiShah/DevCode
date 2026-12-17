@@ -116,17 +116,66 @@ pub fn artifact_count(log: &ToolLog) -> usize {
         .len()
 }
 
-pub struct RateLimitedModel {
-    model: Box<dyn Model>,
+pub(super) struct RequestPacer {
     interval: Duration,
     last: Mutex<Option<Instant>>,
+}
+
+impl RequestPacer {
+    pub(super) fn from_rpm(rpm: Option<u32>) -> Result<Self, ModelError> {
+        let interval = match rpm {
+            None => Duration::ZERO,
+            Some(0) => {
+                return Err(ModelError::Other(
+                    "provider.max_rpm must be positive".into(),
+                ))
+            }
+            Some(n) => Duration::from_secs_f64(60.0 / f64::from(n)),
+        };
+        Ok(Self::new(interval))
+    }
+
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn wait(&self, cancel: Option<&CancelToken>) -> Result<(), ModelError> {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(ModelError::Cancelled);
+        }
+        if self.interval.is_zero() {
+            return Ok(());
+        }
+        loop {
+            let mut last = self
+                .last
+                .lock()
+                .map_err(|e| ModelError::Other(e.to_string()))?;
+            let remaining = last
+                .map(|t| self.interval.saturating_sub(t.elapsed()))
+                .unwrap_or_default();
+            if remaining.is_zero() {
+                *last = Some(Instant::now());
+                return Ok(());
+            }
+            drop(last);
+            sleep_cancellable(cancel, remaining)?;
+        }
+    }
+}
+
+pub struct RateLimitedModel {
+    model: Box<dyn Model>,
+    pacer: RequestPacer,
 }
 impl RateLimitedModel {
     pub fn new(model: Box<dyn Model>, interval: Duration) -> Self {
         Self {
             model,
-            interval,
-            last: Mutex::new(None),
+            pacer: RequestPacer::new(interval),
         }
     }
 }
@@ -145,18 +194,7 @@ impl Model for RateLimitedModel {
         request: &Request,
         cancel: Option<&CancelToken>,
     ) -> Result<Response, ModelError> {
-        let wait = {
-            let mut last = self
-                .last
-                .lock()
-                .map_err(|e| ModelError::Other(e.to_string()))?;
-            let wait = last
-                .map(|previous| self.interval.saturating_sub(previous.elapsed()))
-                .unwrap_or(Duration::ZERO);
-            *last = Some(Instant::now());
-            wait
-        };
-        sleep_cancellable(cancel, wait)?;
+        self.pacer.wait(cancel)?;
         self.model.complete_cancellable(request, cancel)
     }
     fn complete_stream(
@@ -176,18 +214,7 @@ impl Model for RateLimitedModel {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
-        let wait = {
-            let mut last = self
-                .last
-                .lock()
-                .map_err(|e| ModelError::Other(e.to_string()))?;
-            let wait = last
-                .map(|previous| self.interval.saturating_sub(previous.elapsed()))
-                .unwrap_or(Duration::ZERO);
-            *last = Some(Instant::now());
-            wait
-        };
-        sleep_cancellable(cancel, wait)?;
+        self.pacer.wait(cancel)?;
         self.model
             .complete_stream_cancellable(request, cancel, on_chunk)
     }

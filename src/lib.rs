@@ -1905,7 +1905,6 @@ pub fn run_with_runtime(
         .map_err(|e| DevCodeError::Config(e.to_string()))?;
         return Ok(RunOutput::Auth(vec![report.summary()]));
     }
-    // Housekeeping at session start: expired checkpoints must not accumulate forever (NFR-7).
     let _ = manifest::gc(&root);
     let config = resolve_config(&root, &cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
     let mut approval_prompt = approval::terminal_prompt(cli.yes);
@@ -2229,14 +2228,7 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
                 .map_err(|e| DevCodeError::Config(e.to_string()))?,
         ),
     };
-    if let Some(rpm) = provider.max_rpm {
-        Ok(Box::new(agent::session::RateLimitedModel::new(
-            model,
-            std::time::Duration::from_secs_f64(60.0 / f64::from(rpm)),
-        )))
-    } else {
-        Ok(model)
-    }
+    Ok(model)
 }
 
 #[cfg(test)]

@@ -1,21 +1,19 @@
 use super::model::{
     CancelToken, Model, ModelError, Request, Response, StreamChunk, ToolCall, Usage,
 };
+use super::session::RequestPacer;
 use super::sse::{
-    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, HttpRetries, RedactTail,
-    SseParser,
+    drive_ureq_response, spawn_http_json, HttpEvent, HttpRetries, RedactTail, SseParser,
 };
 use crate::config::ProviderConfig;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 pub struct OpenAiCompat {
     config: ProviderConfig,
     auth: crate::credentials::ProviderAuth,
     client: ureq::Agent,
-    last_request: Mutex<Option<Instant>>,
+    pacer: RequestPacer,
 }
 
 impl OpenAiCompat {
@@ -30,19 +28,12 @@ impl OpenAiCompat {
             ));
         }
         let auth = crate::credentials::ProviderAuth::new(&config).map_err(ModelError::Other)?;
-        if config.max_rpm == Some(0) {
-            return Err(ModelError::Other(
-                "provider.max_rpm must be positive".into(),
-            ));
-        }
+        let pacer = RequestPacer::from_rpm(config.max_rpm)?;
         Ok(Self {
             config,
             auth,
-            last_request: Mutex::new(None),
-            client: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(120))
-                .build(),
+            pacer,
+            client: super::sse::provider_client(),
         })
     }
 
@@ -137,25 +128,6 @@ impl OpenAiCompat {
         body
     }
 
-    fn pace(&self, cancel: Option<&CancelToken>) -> Result<(), ModelError> {
-        if let Some(rpm) = self.config.max_rpm {
-            let wait = {
-                let mut last = self
-                    .last_request
-                    .lock()
-                    .map_err(|e| ModelError::Other(e.to_string()))?;
-                let interval = Duration::from_secs_f64(60.0 / f64::from(rpm));
-                let wait = last
-                    .map(|previous| interval.saturating_sub(previous.elapsed()))
-                    .unwrap_or(Duration::ZERO);
-                *last = Some(Instant::now());
-                wait
-            };
-            sleep_cancellable(cancel, wait)?;
-        }
-        Ok(())
-    }
-
     fn complete_inner(
         &self,
         req: &Request,
@@ -176,7 +148,7 @@ impl OpenAiCompat {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
             }
-            self.pace(cancel)?;
+            self.pacer.wait(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
             let key = active_key.clone();
@@ -326,7 +298,7 @@ impl OpenAiCompat {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
             }
-            self.pace(cancel)?;
+            self.pacer.wait(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
             let key = active_key.clone();

@@ -8,11 +8,16 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
     Direct,
+    Pipe,
     Repl,
     Cancel,
     Disabled,
 }
 
+#[test]
+fn multiline_pipe_runs_once_in_selected_project() {
+    plain_scenario(Scenario::Pipe);
+}
 #[test]
 fn direct_plain_cli_flushes_text_before_response_finishes_once() {
     plain_scenario(Scenario::Direct);
@@ -61,6 +66,12 @@ fn plain_scenario(scenario: Scenario) {
         let mut bytes = vec![0; size];
         stream.read_exact(&mut bytes).unwrap();
         let request: Value = serde_json::from_slice(&bytes).unwrap();
+        if scenario == Scenario::Pipe {
+            assert_eq!(
+                request["messages"].as_array().unwrap().last().unwrap()["content"],
+                "hello\nworld"
+            );
+        }
         let streaming = request["stream"] == true;
         if streaming {
             let first = format!(
@@ -92,7 +103,13 @@ fn plain_scenario(scenario: Scenario) {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if scenario != Scenario::Repl {
+    if scenario == Scenario::Pipe {
+        command
+            .current_dir(settings.path())
+            .arg("-C")
+            .arg(root.path())
+            .arg("-");
+    } else if scenario != Scenario::Repl {
         command.arg("hello");
     }
     if scenario == Scenario::Disabled {
@@ -102,6 +119,9 @@ fn plain_scenario(scenario: Scenario) {
     let mut stdin = child.stdin.take().unwrap();
     if scenario == Scenario::Repl {
         stdin.write_all(b"hello\n/exit\n").unwrap();
+    }
+    if scenario == Scenario::Pipe {
+        stdin.write_all(b"hello\nworld").unwrap();
     }
     drop(stdin);
     let stdout = child.stdout.take().unwrap();
@@ -151,4 +171,15 @@ fn plain_scenario(scenario: Scenario) {
     assert_eq!(early.unwrap(), "hello\n");
     assert_eq!(output.matches("hello").count(), 1, "{output}");
     assert_eq!(output.matches("world").count(), 1, "{output}");
+}
+
+#[test]
+fn empty_pipe_fails_before_starting_session() {
+    let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .args(["-C", ".", "-"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("empty stdin prompt"));
 }

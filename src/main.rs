@@ -434,7 +434,7 @@ fn emit_jsonl_final(result: &LoopResult) -> i32 {
 }
 
 fn main() {
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
             if matches!(
@@ -451,6 +451,28 @@ fn main() {
             error.exit();
         }
     };
+    if let Some(dir) = &cli.directory {
+        if let Err(error) = std::env::set_current_dir(dir) {
+            eprintln!("cannot enter {}: {error}", dir.display());
+            std::process::exit(2);
+        }
+    }
+    if cli.command.is_none() && cli.prompt.as_deref() == Some("-") {
+        use std::io::Read;
+        const LIMIT: u64 = 1024 * 1024;
+        let mut prompt = String::new();
+        let error = match io::stdin().take(LIMIT + 1).read_to_string(&mut prompt) {
+            Err(error) => Some(format!("cannot read stdin prompt: {error}")),
+            Ok(n) if n as u64 > LIMIT => Some("stdin prompt exceeds 1 MiB".into()),
+            Ok(_) if prompt.trim().is_empty() => Some("empty stdin prompt".into()),
+            Ok(_) => None,
+        };
+        if let Some(error) = error {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        cli.prompt = Some(prompt);
+    }
     let jsonl = cli.output == Some(OutputFormat::Jsonl);
     if cli.prompt.is_none() && cli.command.is_none() && !cli.plain && devcode::tui::available() {
         if let Err(e) = devcode::tui::run(cli) {

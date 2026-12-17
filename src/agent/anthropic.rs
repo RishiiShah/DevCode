@@ -2,21 +2,19 @@ use super::model::{
     CancelToken, Message, Model, ModelError, Request, Response, Role, StreamChunk, ToolCall, Usage,
     ANTHROPIC_THINKING_TAG,
 };
+use super::session::RequestPacer;
 use super::sse::{
-    drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, HttpRetries, RedactTail,
-    SseParser,
+    drive_ureq_response, spawn_http_json, HttpEvent, HttpRetries, RedactTail, SseParser,
 };
 use crate::config::ProviderConfig;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 pub struct Anthropic {
     config: ProviderConfig,
     auth: crate::credentials::ProviderAuth,
     client: ureq::Agent,
-    last_request: Mutex<Option<Instant>>,
+    pacer: RequestPacer,
 }
 
 fn api_root(base_url: &str) -> String {
@@ -114,43 +112,17 @@ impl Anthropic {
             ));
         }
         let auth = crate::credentials::ProviderAuth::new(&config).map_err(ModelError::Other)?;
-        if config.max_rpm == Some(0) {
-            return Err(ModelError::Other(
-                "provider.max_rpm must be positive".into(),
-            ));
-        }
+        let pacer = RequestPacer::from_rpm(config.max_rpm)?;
         Ok(Self {
             config,
             auth,
-            last_request: Mutex::new(None),
-            client: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(120))
-                .build(),
+            pacer,
+            client: super::sse::provider_client(),
         })
     }
 
     fn redact(&self, text: &str) -> String {
         self.auth.redact(text)
-    }
-
-    fn pace(&self, cancel: Option<&CancelToken>) -> Result<(), ModelError> {
-        if let Some(rpm) = self.config.max_rpm {
-            let wait = {
-                let mut last = self
-                    .last_request
-                    .lock()
-                    .map_err(|e| ModelError::Other(e.to_string()))?;
-                let interval = Duration::from_secs_f64(60.0 / f64::from(rpm));
-                let wait = last
-                    .map(|previous| interval.saturating_sub(previous.elapsed()))
-                    .unwrap_or(Duration::ZERO);
-                *last = Some(Instant::now());
-                wait
-            };
-            sleep_cancellable(cancel, wait)?;
-        }
-        Ok(())
     }
 
     fn anthropic_messages(
@@ -509,7 +481,7 @@ impl Anthropic {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
             }
-            self.pace(cancel)?;
+            self.pacer.wait(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
             let key = resolved.secret.clone();
@@ -594,7 +566,7 @@ impl Anthropic {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
             }
-            self.pace(cancel)?;
+            self.pacer.wait(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
             let key = resolved.secret.clone();
@@ -1164,7 +1136,7 @@ mod tests {
             config: crate::config::provider_from_preset("anthropic").unwrap(),
             auth: crate::credentials::ProviderAuth::for_test("oauth-tok-abc", true),
             client: ureq::Agent::new(),
-            last_request: Mutex::new(None),
+            pacer: RequestPacer::from_rpm(None).unwrap(),
         };
         let resolved = model.auth.current().unwrap();
         assert_eq!(

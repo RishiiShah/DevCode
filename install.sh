@@ -27,6 +27,13 @@ main() {
 
   os=$(uname -s)
   arch=$(uname -m)
+  if [ "$os" = Darwin ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    arch=arm64
+  fi
+  if [ "$os" = Linux ] && ! getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+    echo "Linux binaries require glibc and getconf; see README for source installation" >&2
+    exit 1
+  fi
   case "$os-$arch" in
     Darwin-arm64) target="aarch64-apple-darwin" ;;
     Darwin-x86_64) target="x86_64-apple-darwin" ;;
@@ -45,7 +52,8 @@ main() {
   archive="devcode-$target.tar.gz"
 
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
+  stage=
+  trap 'rm -rf "$tmp"; if [ -n "$stage" ]; then rm -rf "$stage"; fi' EXIT
   curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"
   curl -fsSL "$base/SHA256SUMS.minisig" -o "$tmp/SHA256SUMS.minisig"
   minisign -V -q -P "$public_key" -m "$tmp/SHA256SUMS"
@@ -67,10 +75,17 @@ main() {
 
   tar -xzf "$tmp/$archive" -C "$tmp" devcode
   test -f "$tmp/devcode" && test ! -L "$tmp/devcode" || exit 1
-  chmod 755 "$tmp/devcode"
-  "$tmp/devcode" --version
   mkdir -p "$DEST"
-  install -m 755 "$tmp/devcode" "$DEST/devcode"
+  stage=$(mktemp -d "$DEST/.devcode.XXXXXXXX")
+  install -m 755 "$tmp/devcode" "$stage/devcode"
+  reported=$("$stage/devcode" --version)
+  if [ "$VERSION" != latest ] && [ "$reported" != "devcode ${VERSION#v}" ]; then
+    echo "expected $VERSION, received $reported" >&2
+    exit 1
+  fi
+  test ! -d "$DEST/devcode" || { echo "destination is a directory" >&2; exit 1; }
+  mv -f "$stage/devcode" "$DEST/devcode"
+  echo "$reported"
   echo "installed $DEST/devcode"
   case ":$PATH:" in
     *":$DEST:"*) ;;

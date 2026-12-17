@@ -97,11 +97,11 @@ pub fn restore_raw(
 ) -> std::io::Result<()> {
     validate_id(id)?;
     if let Some(bytes) = conv_bytes {
-        atomic_write(&dir(root), &format!("{id}.json"), bytes)?;
+        atomic_write(&dir(root), &format!("{id}.json"), bytes, false)?;
     }
     if let Some(bytes) = archive_bytes {
         let arch_dir = dir(root).join("archive");
-        atomic_write(&arch_dir, &format!("{id}.json"), bytes)?;
+        atomic_write(&arch_dir, &format!("{id}.json"), bytes, false)?;
     }
     Ok(())
 }
@@ -121,12 +121,7 @@ pub fn save_archive_with_turns(
     tool_results: &[SavedToolResult],
     turn_boundaries: &[SavedTurn],
 ) -> std::io::Result<PathBuf> {
-    if id.is_empty() || id.contains(['/', '\\', '.']) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("invalid conversation id '{id}'"),
-        ));
-    }
+    validate_id(id)?;
     let arch_dir = dir(root).join("archive");
     std::fs::create_dir_all(&arch_dir)?;
     let saved = Saved {
@@ -149,7 +144,7 @@ pub fn save_archive_with_turns(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    atomic_write(&arch_dir, &format!("{id}.json"), &json)?;
+    atomic_write(&arch_dir, &format!("{id}.json"), &json, false)?;
     Ok(path)
 }
 
@@ -159,13 +154,33 @@ fn read_saved(path: &Path) -> std::io::Result<Saved> {
         .and_then(|s| s.to_str())
         .unwrap_or_default();
     validate_id(id)?;
-    let bytes = std::fs::read(path)?;
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = options.read(true).open(path)?;
+    #[cfg(unix)]
+    let metadata = file.metadata()?;
+    #[cfg(unix)]
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(std::io::Error::other(
+            "expected a private conversation file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
     let saved: Saved = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
     if saved.id != id {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("saved id '{}' does not match filename '{id}'", saved.id),
         ));
+    }
+    #[cfg(unix)]
+    if metadata.mode() & 0o077 != 0 {
+        file.set_permissions(std::fs::Permissions::from_mode(metadata.mode() & 0o600))?;
     }
     Ok(saved)
 }
@@ -286,11 +301,7 @@ pub fn save_record(root: &Path, rec: &SaveRecord<'_>, create_only: bool) -> std:
     };
     let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     let filename = format!("{}.json", rec.id);
-    if create_only {
-        atomic_create(&dir, &filename, &json)
-    } else {
-        atomic_write(&dir, &filename, &json)
-    }
+    atomic_write(&dir, &filename, &json, create_only)
 }
 
 pub fn load(root: &Path, id: &str) -> std::io::Result<(String, String, Vec<Message>)> {
@@ -354,42 +365,28 @@ fn validate_id(id: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn atomic_write(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+fn atomic_write(parent: &Path, name: &str, bytes: &[u8], create_only: bool) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = parent.join(format!(".{name}.{}.tmp", new_id()));
-    let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, parent.join(name))?;
-        sync_directory(parent)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    result
-}
-
-fn atomic_create(parent: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let tmp = parent.join(format!(".{name}.{}.tmp", new_id()));
+    let mut file = options.write(true).create_new(true).open(&tmp)?;
     let result = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        std::fs::hard_link(&tmp, parent.join(name))?;
-        std::fs::remove_file(&tmp)?;
-        sync_directory(parent)?;
-        Ok(())
+        let dest = parent.join(name);
+        if create_only {
+            std::fs::hard_link(&tmp, dest)?;
+            std::fs::remove_file(&tmp)?;
+        } else {
+            std::fs::rename(&tmp, dest)?;
+        }
+        sync_directory(parent)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);

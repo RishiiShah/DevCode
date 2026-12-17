@@ -156,8 +156,6 @@ fn rollback_locked(
         manifests.push(m);
     }
 
-    // Preflight every touched path against recorded post-state.
-    // If any mismatch or incomplete record is detected, abort without changes!
     let mut expected = std::collections::HashMap::new();
     for m in &manifests {
         let post_records = match &m.post_state {

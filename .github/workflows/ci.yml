@@ -21,7 +21,7 @@ jobs:
 
       - name: Install Linux keyring headers and sandbox
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config bubblewrap minisign
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config bubblewrap minisign dbus-daemon gnome-keyring libsecret-tools
 
       - name: Verify signed installer with disposable keys
         if: runner.os == 'Linux'
@@ -43,6 +43,14 @@ jobs:
           # Never let a developer/CI auto keyring clobber the host store during tests.
           DEVCODE_CREDENTIALS_STORE: file
         run: cargo test
+
+      - name: Build and exercise the x86_64 Linux release with an isolated keyring
+        if: runner.os == 'Linux'
+        run: |
+          test "$(uname -m)" = x86_64
+          cargo build --release --locked
+          target/release/devcode --version
+          timeout 60 sh packaging/test-linux-keyring.sh target/release/devcode
 
       - name: Check Linux workspace isolation
         if: runner.os == 'Linux'

@@ -1,6 +1,7 @@
 use super::model::{
     CancelToken, Model, ModelError, Request, Response, Role, StreamChunk, ToolCall, Usage,
 };
+use super::session::RequestPacer;
 use super::sse::{
     drive_ureq_response, sleep_cancellable, spawn_http_json, HttpEvent, HttpRetries, RedactTail,
     SseParser,
@@ -12,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const CODE_ASSIST_ENDPOINT: &str = "https://cloudcode-pa.googleapis.com";
 const CODE_ASSIST_VERSION: &str = "v1internal";
@@ -31,7 +32,7 @@ pub struct CodeAssist {
     token_url: String,
     endpoint: String,
     client: ureq::Agent,
-    last_request: Mutex<Option<Instant>>,
+    pacer: RequestPacer,
     auth_state: Mutex<StoredOAuth>,
     /// `loadCodeAssist` reported a tier without a project; skip the lookup for this session.
     no_project: AtomicBool,
@@ -51,11 +52,7 @@ impl CodeAssist {
         config_dir: PathBuf,
         token_url: String,
     ) -> Result<Self, ModelError> {
-        if config.max_rpm == Some(0) {
-            return Err(ModelError::Other(
-                "provider.max_rpm must be positive".into(),
-            ));
-        }
+        let pacer = RequestPacer::from_rpm(config.max_rpm)?;
         let stored = auth::valid_gemini_oauth(&config_dir, &token_url)
             .map_err(ModelError::Other)?
             .ok_or_else(|| {
@@ -77,11 +74,8 @@ impl CodeAssist {
             config_dir,
             token_url,
             endpoint,
-            client: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(120))
-                .build(),
-            last_request: Mutex::new(None),
+            client: super::sse::provider_client(),
+            pacer,
             auth_state: Mutex::new(stored),
             no_project: AtomicBool::new(false),
         })
@@ -148,25 +142,6 @@ impl CodeAssist {
             CODE_ASSIST_VERSION,
             name.trim_start_matches('/')
         )
-    }
-
-    fn pace(&self, cancel: Option<&CancelToken>) -> Result<(), ModelError> {
-        if let Some(rpm) = self.config.max_rpm {
-            let wait = {
-                let mut last = self
-                    .last_request
-                    .lock()
-                    .map_err(|e| ModelError::Other(e.to_string()))?;
-                let interval = Duration::from_secs_f64(60.0 / f64::from(rpm));
-                let wait = last
-                    .map(|previous| interval.saturating_sub(previous.elapsed()))
-                    .unwrap_or(Duration::ZERO);
-                *last = Some(Instant::now());
-                wait
-            };
-            sleep_cancellable(cancel, wait)?;
-        }
-        Ok(())
     }
 
     fn ensure_project_id(
@@ -407,7 +382,7 @@ impl CodeAssist {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(ModelError::Cancelled);
             }
-            self.pace(cancel)?;
+            self.pacer.wait(cancel)?;
             let client = self.client.clone();
             let req_url = url.clone();
             let auth_hdr = format!("Bearer {token}");

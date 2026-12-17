@@ -5,14 +5,19 @@ use std::process::Command;
 #[test]
 fn packaging_shell_scripts_pass_syntax_check() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let status = Command::new("sh")
-        .arg("-n")
-        .arg(root.join("install.sh"))
-        .arg(root.join("packaging/prepare-release.sh"))
-        .arg(root.join("packaging/test-installer.sh"))
-        .status()
-        .expect("sh syntax check");
-    assert!(status.success());
+    for script in [
+        "install.sh",
+        "packaging/prepare-release.sh",
+        "packaging/test-installer.sh",
+        "packaging/test-linux-keyring.sh",
+    ] {
+        let status = Command::new("sh")
+            .arg("-n")
+            .arg(root.join(script))
+            .status()
+            .expect("sh syntax check");
+        assert!(status.success(), "{script}");
+    }
 }
 
 #[test]

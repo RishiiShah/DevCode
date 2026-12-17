@@ -1,5 +1,6 @@
 //! Reads/writes text and images from the system clipboard. OSC 52 reaches the user's terminal
 //! (also over SSH) where the terminal allows it; platform tools cover terminals that do not.
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -71,7 +72,7 @@ pub fn to_attachment(img: &ClipboardImage, index: usize) -> crate::agent::ImageA
     );
     crate::agent::ImageAttachment {
         media_type: img.media_type.clone(),
-        data: base64(&img.bytes),
+        data: STANDARD.encode(&img.bytes),
         label: Some(label),
     }
 }
@@ -158,7 +159,9 @@ fn run_command_with_timeout(
     timeout: Duration,
     max_stdout: usize,
 ) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
+    use std::os::unix::process::CommandExt;
     let mut child = cmd
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -175,25 +178,25 @@ fn run_command_with_timeout(
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = reader.join();
-                    return Err("clipboard command timed out".into());
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return Err(format!("clipboard command wait failed: {e}"));
+        // Keep the group leader unreaped while descendants can still hold stdout open.
+        if reader.is_finished() {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => {}
+                Err(e) => break Err(format!("clipboard command wait failed: {e}")),
             }
         }
+        if Instant::now() >= deadline {
+            break Err("clipboard command timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
     };
+    if status.is_err() {
+        // SAFETY: process_group(0) made this child the leader of its own group.
+        unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+        let _ = child.wait();
+    }
+    let status = status?;
     let bytes = reader.join().unwrap_or_default();
     Ok((status, bytes))
 }
@@ -250,7 +253,7 @@ fn read_linux_clipboard_image() -> Result<Option<ClipboardImage>, String> {
 /// Returns true when a platform tool accepted the text; OSC 52 is sent either way.
 pub fn copy(text: &str) -> bool {
     let mut out = std::io::stdout();
-    let osc = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
+    let osc = format!("\x1b]52;c;{}\x07", STANDARD.encode(text));
     let _ = out.write_all(osc.as_bytes()).and_then(|()| out.flush());
     let tools: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
         &[("pbcopy", &[])]
@@ -279,41 +282,17 @@ fn pipe_to(program: &str, args: &[&str], text: &str) -> bool {
     child.wait().is_ok_and(|status| status.success()) && wrote
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b1 = chunk.get(1).copied().unwrap_or(0);
-        let b2 = chunk.get(2).copied().unwrap_or(0);
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(TABLE[((n >> (18 - 6 * i)) & 63) as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn base64_matches_rfc_4648_vectors() {
-        for (input, expected) in [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foob", "Zm9vYg=="),
-            ("fooba", "Zm9vYmE="),
-            ("foobar", "Zm9vYmFy"),
-        ] {
-            assert_eq!(base64(input.as_bytes()), expected);
-        }
+    fn attachment_uses_padded_standard_base64() {
+        let image = ClipboardImage {
+            media_type: "image/jpeg".into(),
+            bytes: vec![0xff, 0xd8, 0xff, 0xfb],
+        };
+        assert_eq!(to_attachment(&image, 1).data, "/9j/+w==");
     }
 
     #[test]
@@ -352,16 +331,18 @@ mod tests {
 
     #[test]
     fn run_command_with_timeout_kills_stalled_subprocess() {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg("sleep 5");
-        let start = std::time::Instant::now();
-        let err = run_command_with_timeout(
-            cmd,
-            std::time::Duration::from_millis(60),
-            MAX_CLIPBOARD_IMAGE_BYTES,
-        )
-        .unwrap_err();
-        assert!(err.contains("timed out"), "{err}");
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        for script in ["sleep 5", "sleep 5 & exit 0"] {
+            let mut cmd = Command::new("sh");
+            cmd.arg("-c").arg(script);
+            let start = std::time::Instant::now();
+            let err = run_command_with_timeout(
+                cmd,
+                std::time::Duration::from_millis(60),
+                MAX_CLIPBOARD_IMAGE_BYTES,
+            )
+            .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        }
     }
 }

@@ -463,6 +463,7 @@ fn test_cli_rollback_subcommand_execution() {
     std::env::set_current_dir(root).unwrap();
 
     let cli = Cli {
+        directory: None,
         provider: None,
         profile: devcode::Profile::Build,
         yes: false,
