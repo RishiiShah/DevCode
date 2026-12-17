@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1002-CBU
-REVISION       : 0.3.3-draft
+REVISION       : 0.3.4-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Core Engineering Group
 OWNS           : Codebase retrieval design (JIT, Tier 2 PageRank) and security
@@ -32,17 +32,19 @@ Answer: JIT search first; a threshold-gated AST graph only after evidence.
 
 ### 2.1 Archetype A: Agentic Just-in-Time (JIT) Exploration
 - **Systems**: Anthropic Claude Code; Google Antigravity (AGY).
-- **Mechanism**: OS utilities (`Glob` for topology, multi-threaded `ripgrep` for content); no pre-indexing; context assembled on demand through targeted line-range reads; ephemeral; no vector DB.
+- **Mechanism**: OS utilities (`Glob` for topology, multi-threaded `ripgrep` for content); no pre-indexing; no vector DB; ephemeral context.
+- **Context assembly**: targeted line-range reads on demand.
 - **Strength**: zero startup; 100% fresh on branch hops and rebases.
 
 ### 2.2 Archetype B: Topological AST Graph & Personalized PageRank
 - **Systems**: Aider; Sourcegraph SCIP / LSIF.
-- **Mechanism**: Tree-sitter parses source into concrete syntax trees; extracts definitions and call references into a directed graph; runs Personalized PageRank (PPR) biased toward the active working set; the map is token-budgeted for the prompt.
+- **Mechanism**: Tree-sitter parses source into concrete syntax trees. It extracts definitions and call references into a directed graph. Personalized PageRank (PPR) runs biased toward the active working set. A token budget caps the map for the prompt.
 - **Strength**: structural cross-file awareness inside 1,000–2,500 tokens.
 
 ### 2.3 Archetype C: Cryptographic Merkle Sync & Hybrid Retrieval
 - **Systems**: Cursor; GitHub Copilot Workspace.
-- **Mechanism**: vector store of AST-chunked embeddings; synchronized by Merkle trees; searched with dense embeddings plus BM25 via Reciprocal Rank Fusion (RRF); cached content-hash embeddings.
+- **Mechanism**: vector store of AST-chunked embeddings; synchronized by Merkle trees; cached content-hash embeddings.
+- **Search**: dense embeddings plus BM25 via Reciprocal Rank Fusion (RRF).
 - **Strength**: high semantic recall for natural-language conceptual queries.
 
 ---
@@ -72,13 +74,13 @@ Answer: Tier 1 ships now; Tier 2 activates only after §4.4 evidence. No specula
 ### 4.2 Tier 2: Topological Graph Engine (Measured Activation Thresholds)
 
 Tier 2 is not activated by guesswork or by metrics that need parsing to evaluate. It engages only when one of these holds:
-1. **Repository scale**: workspace has > 300 source files (counted by directory traversal without opening files). Provisional tuning threshold, not a measured recall guarantee.
-2. **Measured Tier 1 miss rate or ambiguity**: a JIT symbol search yields > 20 candidate files across disparate directories, or the query has no unique lexical identifier (pure natural-language architectural query).
+1. **Repository scale**: workspace has > 300 source files. Directory traversal counts files without opening them. This is a provisional tuning threshold, not a measured recall guarantee.
+2. **Measured Tier 1 miss rate or ambiguity**: a JIT symbol search yields > 20 candidate files across disparate directories. It also applies when no unique lexical identifier exists (pure natural-language architectural query).
 3. **Explicit cross-module intent**: the user requests an architectural plan, dependency audit, or widespread refactor via the `plan` profile.
 
 ### 4.3 PageRank Computational & Token Ceilings
 - **Execution budget**: traversal and PageRank complete in <= 2.0 s on a 500-file reference repo (PRD NFR-5).
-- **Token ceiling**: serialized repository map never exceeds 2,500 tokens. Low-ranked nodes are pruned down to file paths without function signatures.
+- **Token ceiling**: serialized repository map never exceeds 2,500 tokens. Pruning reduces low-ranked nodes to file paths without function signatures.
 
 ### 4.4 Delivery Prerequisites & Evidence
 1. **Initial release**:
@@ -102,6 +104,12 @@ Tier 2 is not activated by guesswork or by metrics that need parsing to evaluate
 
 Answer: orchestrate proven scanners; do not build a custom AST taint engine.
 
+```text
+gitleaks ────┐
+semgrep ─────┼──▶ normalizer ──▶ patch plan ──▶ security profile
+osv-scanner ─┘
+```
+
 - Three scanners (`gitleaks`, `semgrep`, `osv-scanner`) feed a normalizer layer.
 - Normalizer: deduplicates findings, maps them to file lines, emits an actionable patch plan.
 - Consumer: `security` profile (ATSE-1000-ARCH §3.1; requirements FR-5).
@@ -116,7 +124,7 @@ Answer: orchestrate proven scanners; do not build a custom AST taint engine.
    - `osv-scanner` against lockfiles: `package-lock.json`, `poetry.lock`, `Cargo.lock`, `go.sum`.
 4. **Offline-first vulnerability database**:
    - Scans run strictly offline against locally cached definitions.
-   - Updates are decoupled and triggered by `devcode security --update-db`.
+   - `devcode security --update-db` triggers decoupled updates.
 
 ---
 
