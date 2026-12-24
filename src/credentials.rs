@@ -447,10 +447,17 @@ fn load_accounts_from(
                         entries.insert(slot, secret);
                     }
                 }
+                // A keyring save removes the file, so an existing file is newer: it was saved
+                // while the keyring was unavailable.
+                entries.extend(load_file(dir)?);
                 Ok(entries)
             }
             Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
-                Get::Found(raw) => parse_entries(&raw),
+                Get::Found(raw) => {
+                    let mut entries = parse_entries(&raw)?;
+                    entries.extend(load_file(dir)?);
+                    Ok(entries)
+                }
                 Get::Missing | Get::Unavailable(_) => load_file(dir),
             },
             Get::Unavailable(_) => load_file(dir),
@@ -474,6 +481,10 @@ fn get_key_in(
                 let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
                 })?;
+                // As in `load_accounts_from`, a file entry is newer than the keyring.
+                if let Some(secret) = load_file(dir)?.remove(name).filter(|v| !v.is_empty()) {
+                    return Ok(Some(secret));
+                }
                 if !slots.iter().any(|slot| slot == name) {
                     return Ok(None);
                 }
@@ -483,10 +494,11 @@ fn get_key_in(
                 }
             }
             Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
-                Get::Found(raw) => Ok(parse_entries(&raw)?
-                    .get(name)
-                    .filter(|v| !v.is_empty())
-                    .cloned()),
+                Get::Found(raw) => {
+                    let mut entries = parse_entries(&raw)?;
+                    entries.extend(load_file(dir)?);
+                    Ok(entries.remove(name).filter(|v| !v.is_empty()))
+                }
                 Get::Missing | Get::Unavailable(_) => {
                     Ok(load_file(dir)?.get(name).filter(|v| !v.is_empty()).cloned())
                 }
@@ -507,7 +519,7 @@ fn has_key_in(
             let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
             })?;
-            return Ok(slots.iter().any(|slot| slot == name));
+            return Ok(slots.iter().any(|slot| slot == name) || load_file(dir)?.contains_key(name));
         }
     }
     Ok(load_accounts_from(dir, mode, keyring)?.contains_key(name))
@@ -626,7 +638,7 @@ fn set_key_in(
                 let file_entries = load_file(dir)?;
                 let mut index_changed = false;
                 for (k, v) in file_entries {
-                    if k != name && !slots.contains(&k) {
+                    if k != name {
                         keyring.set_account(&slot_keyring_account(&k), &v)?;
                         index_changed |= slots.insert(k);
                     }
@@ -1630,6 +1642,74 @@ mod tests {
             load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap(),
             multi
         );
+    }
+
+    #[test]
+    fn key_saved_during_keyring_outage_overrides_and_then_reaches_the_keyring() {
+        #[derive(Default)]
+        struct OutageKeyring {
+            data: Mutex<BTreeMap<String, String>>,
+            down: Mutex<bool>,
+        }
+        impl AccountKeyring for OutageKeyring {
+            fn get_account(&self, account: &str) -> io::Result<Get> {
+                if *self.down.lock().unwrap() {
+                    return Ok(Get::Unavailable(keyring_unavailable("locked")));
+                }
+                Ok(match self.data.lock().unwrap().get(account).cloned() {
+                    Some(v) => Get::Found(v),
+                    None => Get::Missing,
+                })
+            }
+            fn set_account(&self, account: &str, value: &str) -> io::Result<()> {
+                if *self.down.lock().unwrap() {
+                    return Err(keyring_unavailable("locked"));
+                }
+                let mut data = self.data.lock().unwrap();
+                data.insert(account.to_string(), value.to_string());
+                Ok(())
+            }
+            fn delete_account(&self, account: &str) -> io::Result<()> {
+                self.data.lock().unwrap().remove(account);
+                Ok(())
+            }
+        }
+
+        let outage = |kr: &OutageKeyring, dir: &Path| {
+            set_key_in(dir, "nim", "old", StoreMode::Auto, kr).unwrap();
+            *kr.down.lock().unwrap() = true;
+            set_key_in(dir, "nim", "new", StoreMode::Auto, kr).unwrap();
+            set_key_in(dir, "xai", "only-file", StoreMode::Auto, kr).unwrap();
+            *kr.down.lock().unwrap() = false;
+        };
+        let get = |kr: &OutageKeyring, dir: &Path, name: &str| {
+            get_key_in(dir, name, StoreMode::Auto, kr).unwrap()
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let kr = OutageKeyring::default();
+        outage(&kr, dir.path());
+        assert_eq!(get(&kr, dir.path(), "nim").as_deref(), Some("new"));
+        assert_eq!(get(&kr, dir.path(), "xai").as_deref(), Some("only-file"));
+        assert!(has_key_in(dir.path(), "xai", StoreMode::Auto, &kr).unwrap());
+        let loaded = load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap();
+        assert_eq!(loaded.get("nim").map(String::as_str), Some("new"));
+        assert_eq!(loaded.get("xai").map(String::as_str), Some("only-file"));
+
+        set_key_in(dir.path(), "openai", "third", StoreMode::Auto, &kr).unwrap();
+        assert!(!dir.path().join("credentials.json").exists());
+        assert_eq!(get(&kr, dir.path(), "nim").as_deref(), Some("new"));
+        assert_eq!(get(&kr, dir.path(), "xai").as_deref(), Some("only-file"));
+
+        // Logout removes the key from both stores and keeps other file entries.
+        let dir = tempfile::tempdir().unwrap();
+        let kr = OutageKeyring::default();
+        outage(&kr, dir.path());
+        assert!(remove_key_in(dir.path(), "nim", StoreMode::Auto, &kr).unwrap());
+        assert_eq!(get(&kr, dir.path(), "nim"), None);
+        assert!(!kr.data.lock().unwrap().contains_key("slot:nim"));
+        assert!(!load_file(dir.path()).unwrap().contains_key("nim"));
+        assert_eq!(get(&kr, dir.path(), "xai").as_deref(), Some("only-file"));
     }
 
     #[test]

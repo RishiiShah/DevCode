@@ -154,7 +154,7 @@ devcode auth logout NAME
 
 DevCode defaults to private plaintext files (mode `0600`) in its config directory. API keys use `credentials.json` and Gemini OAuth uses `oauth-gemini.json`. Interactive startup uses the cached model catalog.
 
-Your login may exist only in Keychain. Run `/connect` or `devcode auth login NAME` once to save it in the new default store. Existing Keychain entries stay untouched. To keep using them, launch with `DEVCODE_CREDENTIALS_STORE=auto devcode`. This mode tries the OS keyring first (Keychain on macOS, Secret Service on Linux). It removes the matching fallback file after a successful keyring save.
+Your login may exist only in Keychain. Run `/connect` or `devcode auth login NAME` once to save it in the new default store. Existing Keychain entries stay untouched. To keep using them, launch with `DEVCODE_CREDENTIALS_STORE=auto devcode`. This mode tries the OS keyring first (Keychain on macOS, Secret Service on Linux). A key in the fallback file is newer and takes precedence. The next successful keyring save moves it to the keyring and removes the file.
 
 On Debian 13, KeePassXC 2.7.10 can [crash during startup with `--pw-stdin`](https://github.com/keepassxreboot/keepassxc/issues/13521). Unlock the database in KeePassXC before starting DevCode. For automated unlock, enable **Show a system tray icon** in KeePassXC and use `--minimized` together with `--pw-stdin`. DevCode connects to the running Secret Service and never needs the database password.
 
