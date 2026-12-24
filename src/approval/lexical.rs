@@ -44,7 +44,7 @@ pub fn strip_heredocs(script: &str) -> String {
 }
 
 fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
-    let mut cleaned = String::new();
+    let mut cleaned = Vec::new();
     let mut heredocs = Vec::new();
     let bytes = line.as_bytes();
     let mut idx = 0;
@@ -53,10 +53,10 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
     while idx < bytes.len() {
         let b = bytes[idx];
         if let Some(q) = quote_state {
-            cleaned.push(b as char);
+            cleaned.push(b);
             if b == b'\\' && q == b'"' && idx + 1 < bytes.len() {
                 idx += 1;
-                cleaned.push(bytes[idx] as char);
+                cleaned.push(bytes[idx]);
             } else if b == q {
                 quote_state = None;
             }
@@ -66,20 +66,20 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
 
         if b == b'\'' || b == b'"' {
             quote_state = Some(b);
-            cleaned.push(b as char);
+            cleaned.push(b);
             idx += 1;
             continue;
         }
 
         if b == b'#' {
-            cleaned.push_str(&line[idx..]);
+            cleaned.extend_from_slice(&bytes[idx..]);
             break;
         }
 
         if b == b'<' && idx + 1 < bytes.len() && bytes[idx + 1] == b'<' {
             if idx + 2 < bytes.len() && bytes[idx + 2] == b'<' {
                 // <<< herestring in bash, keep as is
-                cleaned.push_str("<<<");
+                cleaned.extend_from_slice(b"<<<");
                 idx += 3;
                 continue;
             }
@@ -95,12 +95,12 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
                 idx += 1;
             }
 
-            let mut delim = String::new();
+            let mut delim = Vec::new();
             if idx < bytes.len() && (bytes[idx] == b'\'' || bytes[idx] == b'"') {
                 let delim_quote = bytes[idx];
                 idx += 1;
                 while idx < bytes.len() && bytes[idx] != delim_quote {
-                    delim.push(bytes[idx] as char);
+                    delim.push(bytes[idx]);
                     idx += 1;
                 }
                 if idx < bytes.len() {
@@ -121,23 +121,28 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
                     {
                         break;
                     }
-                    delim.push(c as char);
+                    delim.push(c);
                     idx += 1;
                 }
             }
 
             if !delim.is_empty() {
-                heredocs.push((delim, strip_tabs));
-                cleaned.push(' ');
+                heredocs.push((into_text(delim), strip_tabs));
+                cleaned.push(b' ');
             }
             continue;
         }
 
-        cleaned.push(b as char);
+        cleaned.push(b);
         idx += 1;
     }
 
-    (cleaned, heredocs)
+    (into_text(cleaned), heredocs)
+}
+
+/// The lexers split only at ASCII bytes, so each piece of a valid command is valid UTF-8.
+fn into_text(bytes: Vec<u8>) -> String {
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Checks whether `target` resolves into `.devcode/` or a guard-set file.
@@ -634,15 +639,14 @@ fn parse_subcommand(
     let bytes = subcmd.as_bytes();
     let mut idx = 0;
     let mut words = Vec::new();
-    let mut current_word = String::new();
+    let mut current_word: Vec<u8> = Vec::new();
 
     while idx < bytes.len() {
         let b = bytes[idx];
 
         if b == b' ' || b == b'\t' {
             if !current_word.is_empty() {
-                words.push(current_word.clone());
-                current_word.clear();
+                words.push(into_text(std::mem::take(&mut current_word)));
             }
             idx += 1;
             continue;
@@ -655,19 +659,19 @@ fn parse_subcommand(
                 let qb = bytes[idx];
                 if qb == b'\\' && quote == b'"' && idx + 1 < bytes.len() {
                     idx += 1;
-                    current_word.push(bytes[idx] as char);
+                    current_word.push(bytes[idx]);
                 } else if qb == quote {
                     idx += 1;
                     break;
                 } else {
-                    current_word.push(qb as char);
+                    current_word.push(qb);
                 }
                 idx += 1;
             }
             continue;
         }
 
-        let is_digit_fd = current_word.chars().all(|c| c.is_ascii_digit());
+        let is_digit_fd = current_word.iter().all(u8::is_ascii_digit);
         let is_amp_redirection = b == b'&' && idx + 1 < bytes.len() && bytes[idx + 1] == b'>';
         let is_gt_redirection = b == b'>';
 
@@ -687,7 +691,7 @@ fn parse_subcommand(
                 idx += 1;
             }
 
-            let mut target = String::new();
+            let mut target = Vec::new();
             let mut had_amp = false;
             if idx < bytes.len() && bytes[idx] == b'&' {
                 had_amp = true;
@@ -697,7 +701,7 @@ fn parse_subcommand(
                 let quote = bytes[idx];
                 idx += 1;
                 while idx < bytes.len() && bytes[idx] != quote {
-                    target.push(bytes[idx] as char);
+                    target.push(bytes[idx]);
                     idx += 1;
                 }
                 if idx < bytes.len() {
@@ -716,11 +720,12 @@ fn parse_subcommand(
                     {
                         break;
                     }
-                    target.push(tb as char);
+                    target.push(tb);
                     idx += 1;
                 }
             }
 
+            let target = into_text(target);
             let is_fd_dup = had_amp
                 && !target.is_empty()
                 && target.chars().all(|c| c.is_ascii_digit() || c == '-');
@@ -735,12 +740,12 @@ fn parse_subcommand(
             continue;
         }
 
-        current_word.push(b as char);
+        current_word.push(b);
         idx += 1;
     }
 
     if !current_word.is_empty() {
-        words.push(current_word);
+        words.push(into_text(current_word));
     }
 
     Ok(ParsedSubcommand { words })
@@ -753,7 +758,7 @@ pub(crate) fn may_mask_exit(script: &str) -> bool {
 // Mark commands followed by a pipeline or OR fallback, excluding quoted pipes.
 fn split_subcommands(script: &str) -> Vec<(String, bool)> {
     let mut subcmds = Vec::new();
-    let mut current = String::new();
+    let mut current: Vec<u8> = Vec::new();
     let bytes = script.as_bytes();
     let mut idx = 0;
     let mut quote_state: Option<u8> = None;
@@ -762,10 +767,10 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
         let b = bytes[idx];
 
         if let Some(q) = quote_state {
-            current.push(b as char);
+            current.push(b);
             if b == b'\\' && q == b'"' && idx + 1 < bytes.len() {
                 idx += 1;
-                current.push(bytes[idx] as char);
+                current.push(bytes[idx]);
             } else if b == q {
                 quote_state = None;
             }
@@ -775,44 +780,44 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
 
         if b == b'\'' || b == b'"' {
             quote_state = Some(b);
-            current.push(b as char);
+            current.push(b);
             idx += 1;
             continue;
         }
 
         if b == b';' || b == b'\n' {
-            if !current.trim().is_empty() {
-                subcmds.push((std::mem::take(&mut current), false));
+            if !current.trim_ascii().is_empty() {
+                subcmds.push((into_text(std::mem::take(&mut current)), false));
             }
             idx += 1;
             continue;
         }
 
         if b == b'&' && idx + 1 < bytes.len() && bytes[idx + 1] == b'&' {
-            if !current.trim().is_empty() {
-                subcmds.push((std::mem::take(&mut current), false));
+            if !current.trim_ascii().is_empty() {
+                subcmds.push((into_text(std::mem::take(&mut current)), false));
             }
             idx += 2;
             continue;
         }
 
         if b == b'|' && idx + 1 < bytes.len() && bytes[idx + 1] == b'|' {
-            if !current.trim().is_empty() {
-                subcmds.push((std::mem::take(&mut current), true));
+            if !current.trim_ascii().is_empty() {
+                subcmds.push((into_text(std::mem::take(&mut current)), true));
             }
             idx += 2;
             continue;
         }
 
         if b == b'|' {
-            if current.ends_with('>') {
+            if current.ends_with(b">") {
                 // >| clobber redirection, do not split
-                current.push(b as char);
+                current.push(b);
                 idx += 1;
                 continue;
             }
-            if !current.trim().is_empty() {
-                subcmds.push((std::mem::take(&mut current), true));
+            if !current.trim_ascii().is_empty() {
+                subcmds.push((into_text(std::mem::take(&mut current)), true));
             }
             if idx + 1 < bytes.len() && bytes[idx + 1] == b'&' {
                 idx += 2;
@@ -825,20 +830,20 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
         // Single background & (not &> and not preceded by >)
         if b == b'&'
             && (idx + 1 >= bytes.len() || bytes[idx + 1] != b'>')
-            && !current.ends_with('>')
-            && !current.trim().is_empty()
+            && !current.ends_with(b">")
+            && !current.trim_ascii().is_empty()
         {
-            subcmds.push((std::mem::take(&mut current), false));
+            subcmds.push((into_text(std::mem::take(&mut current)), false));
             idx += 1;
             continue;
         }
 
-        current.push(b as char);
+        current.push(b);
         idx += 1;
     }
 
-    if !current.trim().is_empty() {
-        subcmds.push((current, false));
+    if !current.trim_ascii().is_empty() {
+        subcmds.push((into_text(current), false));
     }
 
     subcmds

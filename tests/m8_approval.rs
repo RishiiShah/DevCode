@@ -922,3 +922,22 @@ fn lexical_guard_sees_commands_behind_keywords_and_wrappers() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "for {cmd:?}");
     }
 }
+
+#[test]
+fn non_ascii_text_does_not_hide_commands_or_protected_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard_set = [PathBuf::from("café.txt")];
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &guard_set);
+    for cmd in [
+        "echo x > café.txt",
+        "echo x > 'café.txt'",
+        "echo x | tee café.txt",
+    ] {
+        assert!(matches!(check(cmd), CommandCheck::Denied(_)), "{cmd}");
+    }
+    // The delimiter ends the heredoc, so the command after it is still checked.
+    assert!(matches!(
+        check("cat <<É\ntext\nÉ\nrm -r src"),
+        CommandCheck::Ask(_)
+    ));
+}
