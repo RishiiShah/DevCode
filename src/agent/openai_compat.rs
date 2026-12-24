@@ -725,7 +725,7 @@ fn parse_chat_completion(
     let message = value
         .pointer("/choices/0/message")
         .ok_or_else(|| ModelError::FormatError("missing message".into()))?;
-    let text = message
+    let mut text = message
         .get("content")
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
@@ -755,6 +755,9 @@ fn parse_chat_completion(
         .pointer("/choices/0/finish_reason")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    if finish_reason.as_deref() == Some("length") {
+        text.get_or_insert_default().push_str(TRUNC_NOTE);
+    }
     let mut usage = Usage::default();
     apply_openai_usage(value, &mut usage);
     finish_response(text, calls, usage, finish_reason)
@@ -888,6 +891,27 @@ mod catalog_tests {
         // A zero is not a real window; max_tokens is the output ceiling.
         assert_eq!(entries[2].context_window, None);
         assert_eq!(entries[2].max_output_tokens, Some(8_192));
+    }
+
+    #[test]
+    fn non_streaming_length_stop_marks_the_text_as_truncated() {
+        let req = crate::agent::Request {
+            system_prompt: String::new(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+        };
+        let text_for = |reason: &str| {
+            let value = json!({"choices": [{
+                "message": {"content": "partial"},
+                "finish_reason": reason
+            }]});
+            super::parse_chat_completion(&value, &req).unwrap().0.text
+        };
+        assert_eq!(text_for("stop").as_deref(), Some("partial"));
+        assert_eq!(
+            text_for("length"),
+            Some(format!("partial{}", super::TRUNC_NOTE))
+        );
     }
 
     #[test]
