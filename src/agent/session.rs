@@ -1,5 +1,5 @@
 use crate::agent::sse::sleep_cancellable;
-use crate::agent::{CancelToken, Model, ModelError, Request, Response, StreamChunk, ToolRegistry};
+use crate::agent::{CancelToken, ModelError, ToolRegistry};
 use crate::gate::{ToolKind, ToolLog};
 use crate::manifest::record::{load_manifest, PathRecord, StepManifest};
 use std::collections::BTreeMap;
@@ -13,6 +13,16 @@ pub struct SessionState {
     pub changes: Vec<(PathBuf, String, String)>,
     /// True when a snapshot blob is missing, so a changed file has no diff available.
     pub missing_snapshot: bool,
+}
+
+impl SessionState {
+    /// Unified diff of every change in this session.
+    pub fn diff(&self) -> String {
+        self.changes
+            .iter()
+            .map(|(path, old, new)| crate::approval::format_diff(old, new, &path.to_string_lossy()))
+            .collect()
+    }
 }
 
 pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
@@ -85,40 +95,11 @@ pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
     })
 }
 
-pub fn summary_counts(log: &ToolLog) -> (usize, usize, usize, usize) {
-    let files = log
-        .entries
-        .iter()
-        .filter(|e| e.kind == ToolKind::FileEdit)
-        .map(|e| &e.detail)
-        .collect::<std::collections::HashSet<_>>()
-        .len();
-    let deps = log
-        .entries
-        .iter()
-        .filter(|e| e.kind == ToolKind::DependencyJustification)
-        .count();
-    let outside = log
-        .entries
-        .iter()
-        .filter(|e| e.kind == ToolKind::OutsideScope)
-        .map(|e| &e.detail)
-        .collect::<std::collections::HashSet<_>>()
-        .len();
-    let command_files = log
-        .entries
-        .iter()
-        .filter(|e| e.kind == ToolKind::CommandFileChange)
-        .map(|e| &e.detail)
-        .collect::<std::collections::HashSet<_>>()
-        .len();
-    (files, command_files, outside, deps)
-}
-
-pub fn artifact_count(log: &ToolLog) -> usize {
+/// Number of distinct files (or commands) logged for one kind of tool action.
+pub fn distinct_details(log: &ToolLog, kind: ToolKind) -> usize {
     log.entries
         .iter()
-        .filter(|e| e.kind == ToolKind::GeneratedArtifact)
+        .filter(|e| e.kind == kind)
         .map(|e| &e.detail)
         .collect::<std::collections::HashSet<_>>()
         .len()
@@ -175,56 +156,14 @@ impl RequestPacer {
     }
 }
 
-pub struct RateLimitedModel {
-    model: Box<dyn Model>,
-    pacer: RequestPacer,
-}
-impl RateLimitedModel {
-    pub fn new(model: Box<dyn Model>, interval: Duration) -> Self {
-        Self {
-            model,
-            pacer: RequestPacer::new(interval),
-        }
-    }
-}
-impl Model for RateLimitedModel {
-    fn redact_sensitive(&self, text: &str) -> String {
-        self.model.redact_sensitive(text)
-    }
-    fn list_models(&self) -> Result<Vec<String>, ModelError> {
-        self.model.list_models()
-    }
-    fn complete(&self, request: &Request) -> Result<Response, ModelError> {
-        self.complete_cancellable(request, None)
-    }
-    fn complete_cancellable(
-        &self,
-        request: &Request,
-        cancel: Option<&CancelToken>,
-    ) -> Result<Response, ModelError> {
-        self.pacer.wait(cancel)?;
-        self.model.complete_cancellable(request, cancel)
-    }
-    fn complete_stream(
-        &self,
-        request: &Request,
-        on_delta: &mut dyn FnMut(&str),
-    ) -> Result<Response, ModelError> {
-        self.complete_stream_cancellable(request, None, &mut |chunk| {
-            if let StreamChunk::Text(piece) = chunk {
-                on_delta(piece);
-            }
-        })
-    }
-    fn complete_stream_cancellable(
-        &self,
-        request: &Request,
-        cancel: Option<&CancelToken>,
-        on_chunk: &mut dyn FnMut(StreamChunk<'_>),
-    ) -> Result<Response, ModelError> {
-        self.pacer.wait(cancel)?;
-        self.model
-            .complete_stream_cancellable(request, cancel, on_chunk)
+#[test]
+fn pacer_spaces_consecutive_requests() {
+    let pacer = RequestPacer::new(Duration::from_millis(50));
+    pacer.wait(None).unwrap();
+    for _ in 0..2 {
+        let start = Instant::now();
+        pacer.wait(None).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(45));
     }
 }
 

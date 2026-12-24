@@ -125,33 +125,6 @@ pub struct CompactionReport {
     pub archive_path: Option<std::path::PathBuf>,
 }
 
-/// A turn cut short (cancel, step limit) can end on tool calls without results, which providers
-/// reject on the next request. Answer each one so the conversation stays valid.
-fn close_dangling_tool_calls(messages: &mut Vec<agent::Message>) {
-    let Some(last_call) = messages
-        .iter()
-        .rposition(|m| m.role == agent::Role::Assistant && !m.tool_calls.is_empty())
-    else {
-        return;
-    };
-    let answered: std::collections::HashSet<String> = messages[last_call + 1..]
-        .iter()
-        .filter_map(|m| m.tool_call_id.clone())
-        .collect();
-    let missing: Vec<String> = messages[last_call]
-        .tool_calls
-        .iter()
-        .map(|call| call.id.clone())
-        .filter(|id| !answered.contains(id))
-        .collect();
-    for id in missing {
-        messages.push(agent::Message::tool(
-            "Error: not run (the turn stopped)",
-            id,
-        ));
-    }
-}
-
 fn saved_turns_for(
     snapshots: &[TurnSnapshot],
     target_messages: &[agent::Message],
@@ -520,8 +493,8 @@ impl Session {
                     .extend_from_slice(&recovered[self.tool_results.len()..]);
             }
         }
-        close_dangling_tool_calls(&mut self.history);
-        close_dangling_tool_calls(&mut self.full_history);
+        agent::loop_runner::close_dangling_tool_calls(&mut self.history);
+        agent::loop_runner::close_dangling_tool_calls(&mut self.full_history);
         if self.title.is_empty() {
             self.title = if prompt.trim().is_empty() && !images.is_empty() {
                 "Image prompt".into()
@@ -697,11 +670,7 @@ impl Session {
         .map_err(|e| DevCodeError::Config(e.to_string()))?;
         let state = agent::session::session_state(&self.tools)
             .map_err(|e| DevCodeError::Config(e.to_string()))?;
-        let diff = state
-            .changes
-            .iter()
-            .map(|(path, old, new)| approval::format_diff(old, new, &path.to_string_lossy()))
-            .collect::<String>();
+        let diff = state.diff();
         let resolved = self.resolved_model();
         let window = resolved
             .as_ref()
@@ -877,7 +846,7 @@ impl Session {
     fn restore_conversation(&mut self, id: &str, fork: bool) -> Result<(), DevCodeError> {
         let mut rec = conversation::load_record(&self.root, id)
             .map_err(|e| DevCodeError::Config(e.to_string()))?;
-        close_dangling_tool_calls(&mut rec.messages);
+        agent::loop_runner::close_dangling_tool_calls(&mut rec.messages);
         let archive_path = conversation::archive_path(&self.root, &rec.id);
         let archive = match conversation::load_archive_with_turns(&self.root, &rec.id) {
             Ok(archive) => Some(archive),
@@ -1276,11 +1245,7 @@ impl Session {
     pub fn diff(&self) -> Result<String, DevCodeError> {
         let state = agent::session::session_state(&self.tools)
             .map_err(|e| DevCodeError::Config(e.to_string()))?;
-        Ok(state
-            .changes
-            .iter()
-            .map(|(path, old, new)| approval::format_diff(old, new, &path.to_string_lossy()))
-            .collect())
+        Ok(state.diff())
     }
 
     /// Forks a saved conversation, or the active one when `id` is empty, and switches to it.
@@ -2306,10 +2271,10 @@ mod stream_enabled_tests {
             Message::assistant("", vec![call("a"), call("b")]),
             Message::tool("ok", "a"),
         ];
-        super::close_dangling_tool_calls(&mut messages);
+        crate::agent::loop_runner::close_dangling_tool_calls(&mut messages);
         assert_eq!(messages.len(), 4);
         assert_eq!(messages[3].tool_call_id.as_deref(), Some("b"));
-        super::close_dangling_tool_calls(&mut messages);
+        crate::agent::loop_runner::close_dangling_tool_calls(&mut messages);
         assert_eq!(messages.len(), 4, "already answered calls stay as they are");
     }
 

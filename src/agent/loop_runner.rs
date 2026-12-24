@@ -152,11 +152,7 @@ fn compact_history(
     let state = crate::agent::session::session_state(tools)?;
     let default_config = crate::config::Config::default();
     let config = context.map(|(_, config)| config).unwrap_or(&default_config);
-    let diff = state
-        .changes
-        .iter()
-        .map(|(path, old, new)| crate::approval::format_diff(old, new, &path.to_string_lossy()))
-        .collect::<String>();
+    let diff = state.diff();
     let archive_ref = context.and_then(|(root, _)| {
         let id = conversation_id?;
         let path = crate::conversation::archive_path(root, id);
@@ -245,8 +241,6 @@ fn is_ageable(content: &str) -> bool {
 /// Never mutates `full_messages`; preserves recent tool outputs, short outputs,
 /// and all error/failure/approval/safety diagnostics verbatim.
 fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
-    use sha2::{Digest, Sha256};
-
     let tool_positions: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -298,7 +292,7 @@ fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
     for (idx, msg) in out.iter().enumerate() {
         if msg.role == Role::Tool && idx >= cutoff && msg.content.len() >= AGE_MIN_BYTES {
             let tool_name = resolved_meta[idx].0.as_str();
-            let digest = format!("{:x}", Sha256::digest(msg.content.as_bytes()));
+            let digest = sha256_str(&msg.content);
             seen_hashes
                 .entry(digest)
                 .or_insert_with(|| tool_name.to_owned());
@@ -311,7 +305,7 @@ fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
         }
         let tool_name = resolved_meta[idx].0.as_str();
         let file_path = resolved_meta[idx].1.as_deref();
-        let digest = format!("{:x}", Sha256::digest(msg.content.as_bytes()));
+        let digest = sha256_str(&msg.content);
         let hash8 = digest[..8].to_owned();
         let hint = match file_path {
             Some(p) => format!("re-read {p} with read_file"),
@@ -706,11 +700,8 @@ fn run_loop(
         .map(|s| s.log.entries.len())
         .unwrap_or(0);
     let mut steps = 0;
-    let mut total_input_tokens = 0;
-    let mut total_output_tokens = 0;
     let mut run_usage = UsageTotals::default();
     let mut last_request_usage: Option<RequestUsage> = None;
-    let mut compactions = 0usize;
     let mut consecutive_format_errors = 0;
     let mut total_format_errors = 0usize;
     let max_total_format_errors = limits.max_consecutive_format_errors.saturating_mul(3);
@@ -835,7 +826,6 @@ fn run_loop(
                 )?;
                 active_reads.clear();
                 compacted_in_run = true;
-                compactions += 1;
                 run_usage.compactions += 1;
                 last_compaction_step = Some(steps);
                 request_input_tokens = crate::discipline::compaction::estimate_request_tokens(
@@ -857,29 +847,13 @@ fn run_loop(
             }
         }
 
-        let request_messages = age_tool_outputs(&messages);
-        let sys_tokens = crate::discipline::compaction::estimate_tokens(&system_prompt);
-        let schema_tokens = crate::discipline::compaction::estimate_tokens(&tool_schemas_json);
-        let request_input_tokens = crate::discipline::compaction::estimate_request_tokens(
-            &system_prompt,
-            &request_messages,
-            &tool_schemas_json,
-        );
-        let msg_tokens = request_input_tokens
-            .saturating_sub(sys_tokens)
-            .saturating_sub(schema_tokens);
-        let overhead = RequestOverhead {
-            system_prompt_tokens: sys_tokens,
-            tool_schema_tokens: schema_tokens,
-            message_tokens: msg_tokens,
-            estimated_total_input_tokens: request_input_tokens,
-        };
-
         let req = Request {
             system_prompt: system_prompt.clone(),
-            messages: request_messages,
+            messages: age_tool_outputs(&messages),
             tools: tool_schemas.clone(),
         };
+        let overhead = measure_prompt_overhead(&req);
+        let request_input_tokens = overhead.estimated_total_input_tokens;
 
         let step_start = Instant::now();
         limits.emit(ProgressEvent::Thinking { step: steps + 1 });
@@ -1062,20 +1036,10 @@ fn run_loop(
         };
         run_usage.record_request(&req_usage);
         last_request_usage = Some(req_usage.clone());
-        total_input_tokens += if provider_reported {
-            response.usage.input_tokens
-        } else {
-            0
-        };
-        total_output_tokens += if provider_reported {
-            response.usage.output_tokens
-        } else {
-            0
-        };
         steps += 1;
         limits.emit(ProgressEvent::Usage {
-            input: total_input_tokens,
-            output: total_output_tokens,
+            input: run_usage.input_tokens,
+            output: run_usage.output_tokens,
         });
         limits.emit(ProgressEvent::UsageDetail(Box::new(req_usage.clone())));
         if !provider_reported {
@@ -1100,7 +1064,7 @@ fn run_loop(
                         response.text.as_ref().map_or(0, String::len),
                         &req_usage,
                         network_retries as u64,
-                        compactions as u64,
+                        run_usage.compactions,
                         step_compaction,
                         (model_time, Duration::ZERO, Duration::ZERO),
                     )?;
@@ -1559,9 +1523,7 @@ fn run_loop(
                             }
                         }
                     }
-                } else if tool_ok
-                    && matches!(call.name.as_str(), "write_file" | "edit_file" | "patch")
-                {
+                } else if tool_ok && is_file_edit {
                     tracker.on_workspace_edit();
                     active_reads.clear();
                 }
@@ -1613,7 +1575,7 @@ fn run_loop(
                     output_bytes,
                     &req_usage,
                     network_retries as u64,
-                    compactions as u64,
+                    run_usage.compactions,
                     step_compaction,
                     (model_time, tool_start.elapsed().saturating_sub(wait), wait),
                 )?;
@@ -1647,7 +1609,6 @@ fn run_loop(
                 )?;
                 active_reads.clear();
                 compacted_in_run = true;
-                compactions += 1;
                 run_usage.compactions += 1;
                 last_compaction_step = Some(steps);
                 let after_est = crate::discipline::compaction::estimate_request_tokens(
@@ -1662,7 +1623,7 @@ fn run_loop(
                             steps,
                             before_est,
                             after_est,
-                            compactions as u64,
+                            run_usage.compactions,
                         );
                     }
                 }
@@ -1689,9 +1650,7 @@ fn run_loop(
             .to_vec(),
         test_workspace_hash: state.log.test_workspace_hash.clone(),
     };
-    let (files_edited, files_changed_by_commands, files_outside_scope, dependencies_added) =
-        crate::agent::session::summary_counts(&turn_log);
-    let generated_artifacts = crate::agent::session::artifact_count(&turn_log);
+    let distinct = |kind| crate::agent::session::distinct_details(&turn_log, kind);
     let default_config = crate::config::Config::default();
     let (root, config) = context.unwrap_or((std::path::Path::new("."), &default_config));
     let tests_changed = crate::gate::agent_test_changes(root, config, &turn_log, &state.changes)
@@ -1699,24 +1658,28 @@ fn run_loop(
         .len();
     let summary = TaskSummary {
         steps,
-        tokens_in: total_input_tokens,
-        tokens_out: total_output_tokens,
-        files_edited,
+        tokens_in: run_usage.input_tokens,
+        tokens_out: run_usage.output_tokens,
+        files_edited: distinct(crate::gate::ToolKind::FileEdit),
         tests_changed,
-        files_changed_by_commands,
-        files_outside_scope,
-        dependencies_added,
-        generated_artifacts,
+        files_changed_by_commands: distinct(crate::gate::ToolKind::CommandFileChange),
+        files_outside_scope: distinct(crate::gate::ToolKind::OutsideScope),
+        dependencies_added: turn_log
+            .entries
+            .iter()
+            .filter(|e| e.kind == crate::gate::ToolKind::DependencyJustification)
+            .count(),
+        generated_artifacts: distinct(crate::gate::ToolKind::GeneratedArtifact),
     };
 
     Ok(LoopResult {
         exit_reason,
         steps,
-        total_input_tokens,
-        total_output_tokens,
+        total_input_tokens: run_usage.input_tokens,
+        total_output_tokens: run_usage.output_tokens,
+        compactions: run_usage.compactions as usize,
         usage: run_usage,
         last_request_usage,
-        compactions,
         messages,
         full_messages: (compacted_in_run || tool_output_bounded).then_some(full_messages),
         summary: Some(summary),
@@ -1931,6 +1894,18 @@ fn budget_exceeded(
     false
 }
 
+fn append_trace(root: &std::path::Path, entry: &serde_json::Value) -> Result<(), ModelError> {
+    use std::io::Write;
+    let dir = crate::state::dir(root);
+    std::fs::create_dir_all(&dir).map_err(|e| ModelError::Other(e.to_string()))?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("trace.jsonl"))
+        .map_err(|e| ModelError::Other(e.to_string()))?;
+    writeln!(file, "{entry}").map_err(|e| ModelError::Other(e.to_string()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn trace_step(
     root: &std::path::Path,
@@ -1944,14 +1919,6 @@ fn trace_step(
     compaction_stats: Option<(u64, u64)>,
     timings: (Duration, Duration, Duration),
 ) -> Result<(), ModelError> {
-    use std::io::Write;
-    let dir = crate::state::dir(root);
-    std::fs::create_dir_all(&dir).map_err(|e| ModelError::Other(e.to_string()))?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("trace.jsonl"))
-        .map_err(|e| ModelError::Other(e.to_string()))?;
     let entry = serde_json::json!({
         "step": step,
         "model": req_usage.model,
@@ -1980,7 +1947,7 @@ fn trace_step(
         "tool_ms": timings.1.as_millis(),
         "approval_wait_ms": timings.2.as_millis(),
     });
-    writeln!(file, "{}", entry).map_err(|e| ModelError::Other(e.to_string()))
+    append_trace(root, &entry)
 }
 
 fn trace_compaction(
@@ -1990,14 +1957,6 @@ fn trace_compaction(
     after_tokens: u64,
     compactions: u64,
 ) -> Result<(), ModelError> {
-    use std::io::Write;
-    let dir = crate::state::dir(root);
-    std::fs::create_dir_all(&dir).map_err(|e| ModelError::Other(e.to_string()))?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("trace.jsonl"))
-        .map_err(|e| ModelError::Other(e.to_string()))?;
     let entry = serde_json::json!({
         "step": step,
         "tool_name": "(compaction)",
@@ -2005,7 +1964,7 @@ fn trace_compaction(
         "compaction_before_tokens": before_tokens,
         "compaction_after_tokens": after_tokens,
     });
-    writeln!(file, "{}", entry).map_err(|e| ModelError::Other(e.to_string()))
+    append_trace(root, &entry)
 }
 
 const MAX_PARALLEL_READ_WORKERS: usize = 4;
@@ -2475,7 +2434,9 @@ fn normalize_rel_path(path: &str) -> String {
     p.to_string()
 }
 
-fn close_dangling_tool_calls(messages: &mut Vec<Message>) {
+/// A turn cut short (cancel, step limit) can end on tool calls without results, which providers
+/// reject on the next request. Answer each one so the conversation stays valid.
+pub(crate) fn close_dangling_tool_calls(messages: &mut Vec<Message>) {
     let Some(last_call) = messages
         .iter()
         .rposition(|m| m.role == Role::Assistant && !m.tool_calls.is_empty())

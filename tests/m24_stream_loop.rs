@@ -1,11 +1,9 @@
-use devcode::agent::session::RateLimitedModel;
 use devcode::agent::{
     run_agent_loop, CancelToken, ExitReason, LoopLimits, Model, ModelError, ProgressEvent,
     ProgressSink, Request, Response, Role, StreamChunk, ToolRegistry, Usage,
 };
 use devcode::Profile;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 struct SplitModel {
     completes: Arc<Mutex<usize>>,
@@ -168,28 +166,6 @@ fn burst_stream_preserves_output_with_bounded_progress_and_timing() {
     let usage = result.last_request_usage.unwrap();
     assert!(usage.first_output_ms.is_some());
     assert!(usage.stream_callback_us.is_some());
-}
-
-#[test]
-fn rate_limited_model_with_sink_calls_inner_stream_once() {
-    let (inner, completes, streams) = SplitModel::new();
-    let model = RateLimitedModel::new(Box::new(inner), Duration::ZERO);
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let record = Arc::clone(&events);
-    let result = run(
-        &model,
-        true,
-        Some(ProgressSink(Arc::new(move |event| {
-            record.lock().unwrap().push(event);
-        }))),
-    );
-    assert_final_hello(&result);
-    assert_eq!(*completes.lock().unwrap(), 0);
-    assert_eq!(*streams.lock().unwrap(), 1);
-    assert_eq!(
-        assistant_texts(&events.lock().unwrap()),
-        vec!["hel", "hello", "hello"]
-    );
 }
 
 struct ReasoningAndCancelModel {

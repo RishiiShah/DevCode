@@ -1,7 +1,4 @@
-use devcode::agent::session::RateLimitedModel;
-use devcode::agent::{
-    ExitReason, Model, ModelError, Request, Response, ScriptedModel, ToolCall, Usage,
-};
+use devcode::agent::{ExitReason, ModelError, Response, ScriptedModel, ToolCall, Usage};
 use devcode::approval::ApprovalPrompt;
 use devcode::config::Config;
 use devcode::tools::{registry_with_context, MutationContext};
@@ -10,7 +7,6 @@ use serde_json::json;
 use std::io::Cursor;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 fn response(calls: Vec<ToolCall>) -> Result<Response, ModelError> {
     Ok(Response {
@@ -150,22 +146,6 @@ fn missing_key_exit_one() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("M10C_TEST_MISSING_KEY"));
-}
-#[test]
-fn max_rpm_request_spacing() {
-    let model = ScriptedModel::new(vec![response(vec![]), response(vec![]), response(vec![])]);
-    let limited = RateLimitedModel::new(Box::new(model), Duration::from_millis(50));
-    let request = Request {
-        system_prompt: String::new(),
-        messages: vec![],
-        tools: vec![],
-    };
-    limited.complete(&request).unwrap();
-    for _ in 0..2 {
-        let start = Instant::now();
-        limited.complete(&request).unwrap();
-        assert!(start.elapsed() >= Duration::from_millis(45));
-    }
 }
 #[test]
 fn rate_limit_exit_reason() {
