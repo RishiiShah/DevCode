@@ -234,11 +234,7 @@ pub fn now_secs() -> u64 {
 }
 
 pub fn load_at(dir: &Path, provider: &ProviderConfig, now: u64) -> Option<CatalogCache> {
-    let data = std::fs::read(cache_path(dir)).ok()?;
-    let cache: CatalogCache = serde_json::from_slice(&data).ok()?;
-    if cache.version != CATALOG_VERSION || cache.provider != provider_key(provider) {
-        return None;
-    }
+    let cache = load_stale_fallback(dir, provider)?;
     let fresh = cache.updated_at <= now && now - cache.updated_at <= CATALOG_TTL_SECS;
     fresh.then_some(cache)
 }
@@ -304,10 +300,7 @@ pub fn resolve_cached(provider: &ProviderConfig) -> ResolvedModel {
 
 pub fn resolve(provider: &ProviderConfig, cached: Option<&CatalogCache>) -> ResolvedModel {
     let ids = model_candidates(&provider.model);
-    let cached_entry = cached.and_then(|cache| {
-        ids.iter()
-            .find_map(|id| cache.entries.iter().find(|entry| entry.id == *id))
-    });
+    let cached_entry = cached.and_then(|cache| ids.iter().find_map(|id| cache.entry(id)));
     let builtin_entry = ids.iter().find_map(|id| builtin_entry(id));
 
     let configured = provider.context_window;
@@ -387,31 +380,26 @@ fn model_candidates(model: &str) -> Vec<String> {
 /// a wrong entry is worse than the conservative fallback.
 pub fn builtin_entry(id: &str) -> Option<ModelEntry> {
     let id = id.to_ascii_lowercase();
+    let caps = |reasoning, multimodal| ModelCapabilities {
+        chat: SupportState::Supported,
+        tools: SupportState::Supported,
+        streaming: SupportState::Supported,
+        reasoning,
+        multimodal,
+    };
     let (context_window, max_output_tokens, capabilities) = if id.contains("gemini-3")
         || id.contains("gemini-2.5")
     {
         (
             1_048_576,
             65_536,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Supported,
-                multimodal: SupportState::Supported,
-            },
+            caps(SupportState::Supported, SupportState::Supported),
         )
     } else if id.contains("gemini-2.0") {
         (
             1_048_576,
             65_536,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Unsupported,
-                multimodal: SupportState::Supported,
-            },
+            caps(SupportState::Unsupported, SupportState::Supported),
         )
     } else if id.contains("claude-") && !id.contains("claude-instant") && !id.contains("claude-2") {
         let reasoning = if crate::config::claude_supports_thinking(&id) {
@@ -433,37 +421,19 @@ pub fn builtin_entry(id: &str) -> Option<ModelEntry> {
         (
             200_000,
             max_output,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning,
-                multimodal: SupportState::Supported,
-            },
+            caps(reasoning, SupportState::Supported),
         )
     } else if id.contains("gpt-5") {
         (
             400_000,
             128_000,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Supported,
-                multimodal: SupportState::Supported,
-            },
+            caps(SupportState::Supported, SupportState::Supported),
         )
     } else if id.contains("gpt-4.1") {
         (
             1_047_576,
             32_768,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Unsupported,
-                multimodal: SupportState::Supported,
-            },
+            caps(SupportState::Unsupported, SupportState::Supported),
         )
     } else if id.contains("gpt-4o")
         || id.contains("gpt-4-turbo")
@@ -473,13 +443,7 @@ pub fn builtin_entry(id: &str) -> Option<ModelEntry> {
         (
             128_000,
             16_384,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Unsupported,
-                multimodal: SupportState::Supported,
-            },
+            caps(SupportState::Unsupported, SupportState::Supported),
         )
     } else if id.starts_with("o1")
         || id.starts_with("o3")
@@ -491,73 +455,37 @@ pub fn builtin_entry(id: &str) -> Option<ModelEntry> {
         (
             200_000,
             100_000,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Supported,
-                multimodal: SupportState::Unknown,
-            },
+            caps(SupportState::Supported, SupportState::Unknown),
         )
     } else if id.contains("deepseek-reasoner") || id.contains("deepseek-r1") {
         (
             64_000,
             8_192,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Supported,
-                multimodal: SupportState::Unsupported,
-            },
+            caps(SupportState::Supported, SupportState::Unsupported),
         )
     } else if id.contains("deepseek") {
         (
             128_000,
             8_192,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Unsupported,
-                multimodal: SupportState::Unsupported,
-            },
+            caps(SupportState::Unsupported, SupportState::Unsupported),
         )
     } else if id.contains("qwen") {
         (
             131_072,
             8_192,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Unknown,
-                multimodal: SupportState::Unknown,
-            },
+            caps(SupportState::Unknown, SupportState::Unknown),
         )
     } else if id.contains("llama") {
         (
             128_000,
             4_096,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Unsupported,
-                multimodal: SupportState::Unknown,
-            },
+            caps(SupportState::Unsupported, SupportState::Unknown),
         )
     } else if id.contains("mistral") || id.contains("magistral") || id.contains("mixtral") {
         (
             128_000,
             8_192,
-            ModelCapabilities {
-                chat: SupportState::Supported,
-                tools: SupportState::Supported,
-                streaming: SupportState::Supported,
-                reasoning: SupportState::Unknown,
-                multimodal: SupportState::Unknown,
-            },
+            caps(SupportState::Unknown, SupportState::Unknown),
         )
     } else {
         return None;

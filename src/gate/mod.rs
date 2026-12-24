@@ -210,13 +210,7 @@ pub fn evaluate_gate(
     let artifacts = ArtifactFilter::new(root);
     inspect_definition_integrity(&artifacts, modified_files)?;
 
-    let test_globs = &config.verification.test_globs;
-    let mut matchers = Vec::new();
-    for g in test_globs {
-        if let Ok(glob) = Glob::new(g) {
-            matchers.push(glob.compile_matcher());
-        }
-    }
+    let matchers = test_matchers(config);
 
     let mut test_files_touched = Vec::new();
     for (path, _, _) in modified_files {
@@ -284,9 +278,7 @@ pub fn evaluate_gate(
     }
 
     // (b) Diff must touch a file matching test_globs
-    if test_files_touched.is_empty()
-        && !configured_cmd.is_some_and(|cmd| tool_log.red_then_edit_then_green(cmd))
-    {
+    if test_files_touched.is_empty() && !existing_tests_red_green {
         return Err(GateError::MissingTestAssertion(
             "No failing run followed by an edit is recorded. Either add or update a test, or run the test command at a point where it fails and then make the fix."
                 .to_string(),
@@ -294,6 +286,14 @@ pub fn evaluate_gate(
     }
 
     Ok(summary)
+}
+
+fn test_matchers(config: &Config) -> Vec<globset::GlobMatcher> {
+    let globs = config.verification.test_globs.iter();
+    globs
+        .filter_map(|g| Glob::new(g).ok())
+        .map(|g| g.compile_matcher())
+        .collect()
 }
 
 /// Reports net line changes for test paths edited by file tools in this session.
@@ -304,13 +304,7 @@ pub fn agent_test_changes(
     changes: &[(PathBuf, String, String)],
 ) -> (Vec<PathBuf>, usize, usize) {
     use similar::{ChangeTag, TextDiff};
-    let matchers: Vec<_> = config
-        .verification
-        .test_globs
-        .iter()
-        .filter_map(|g| Glob::new(g).ok())
-        .map(|g| g.compile_matcher())
-        .collect();
+    let matchers = test_matchers(config);
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let mut paths: Vec<_> = log
         .entries
@@ -356,7 +350,7 @@ fn inspect_test_integrity(
             .unwrap_or_default();
 
         // 1. `.devcode.json` cannot weaken `verification.test_command` or `test_globs`.
-        if path == Path::new(".devcode.json") || file_name == ".devcode.json" {
+        if file_name == ".devcode.json" {
             let parsed = crate::parse_config(new_text).map_err(|_| {
                 GateError::PolicyTampering(
                     ".devcode.json became invalid or was removed during the run".into(),

@@ -36,58 +36,38 @@ impl ToolLog {
     }
 
     pub fn record_file_edit(&mut self, path: &str, timestamp: u64) {
-        let order = self.entries.len() + 1;
-        self.entries.push(ToolLogEntry {
-            order,
-            kind: ToolKind::FileEdit,
-            detail: path.to_string(),
-            exit_code: None,
-            timestamp,
-        });
+        self.push(ToolKind::FileEdit, path.to_string(), None, timestamp);
     }
 
     pub fn record_command_file_change(&mut self, path: &str, timestamp: u64) {
-        let order = self.entries.len() + 1;
-        self.entries.push(ToolLogEntry {
-            order,
-            kind: ToolKind::CommandFileChange,
-            detail: path.to_string(),
-            exit_code: None,
+        self.push(
+            ToolKind::CommandFileChange,
+            path.to_string(),
+            None,
             timestamp,
-        });
+        );
     }
 
     pub fn record_generated_artifact(&mut self, path: &str, timestamp: u64) {
-        let order = self.entries.len() + 1;
-        self.entries.push(ToolLogEntry {
-            order,
-            kind: ToolKind::GeneratedArtifact,
-            detail: path.to_string(),
-            exit_code: None,
+        self.push(
+            ToolKind::GeneratedArtifact,
+            path.to_string(),
+            None,
             timestamp,
-        });
+        );
     }
 
     pub fn record_command(&mut self, command: &str, exit_code: Option<i32>, timestamp: u64) {
-        let order = self.entries.len() + 1;
-        self.entries.push(ToolLogEntry {
-            order,
-            kind: ToolKind::RunCommand,
-            detail: command.to_string(),
+        self.push(
+            ToolKind::RunCommand,
+            command.to_string(),
             exit_code,
             timestamp,
-        });
+        );
     }
 
     pub fn record_outside_scope(&mut self, path: &str, timestamp: u64) {
-        let order = self.entries.len() + 1;
-        self.entries.push(ToolLogEntry {
-            order,
-            kind: ToolKind::OutsideScope,
-            detail: path.to_string(),
-            exit_code: None,
-            timestamp,
-        });
+        self.push(ToolKind::OutsideScope, path.to_string(), None, timestamp);
     }
 
     pub fn record_dependency_justification(
@@ -96,12 +76,20 @@ impl ToolLog {
         justification: &str,
         timestamp: u64,
     ) {
-        let order = self.entries.len() + 1;
+        self.push(
+            ToolKind::DependencyJustification,
+            format!("{}: {}", file, justification),
+            None,
+            timestamp,
+        );
+    }
+
+    fn push(&mut self, kind: ToolKind, detail: String, exit_code: Option<i32>, timestamp: u64) {
         self.entries.push(ToolLogEntry {
-            order,
-            kind: ToolKind::DependencyJustification,
-            detail: format!("{}: {}", file, justification),
-            exit_code: None,
+            order: self.entries.len() + 1,
+            kind,
+            detail,
+            exit_code,
             timestamp,
         });
     }
