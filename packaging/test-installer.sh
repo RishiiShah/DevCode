@@ -23,12 +23,17 @@ if DEVCODE_RELEASE_KEY_SHA256=invalid sh "$root/packaging/prepare-release.sh" te
 printf '#!/bin/sh\ntest "$1" = --version || exit 1\necho smoke > "$DEVCODE_INSTALL_DIR.smoke"\necho devcode 0.1.0-beta.1\n' > devcode
 chmod 755 devcode
 echo 'Fixture notices' > devcode-THIRD-PARTY-NOTICES.txt
-for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
   tar -czf "devcode-$target.tar.gz" devcode devcode-THIRD-PARTY-NOTICES.txt
 done
 sh "$root/packaging/prepare-release.sh" test.pub v0.1.0-beta.1
 minisign -S -s test.key -m SHA256SUMS
 export DEVCODE_INSTALL_DIR="$temp/bin" DEVCODE_BASE_URL="file://$temp"
+# The fixture executable is a portable shell script. Simulate the beta CPU only.
+mkdir "$temp/platform"
+printf '#!/bin/sh\nif [ "$1" = -m ]; then echo arm64; else exec /usr/bin/uname "$@"; fi\n' > "$temp/platform/uname"
+chmod 755 "$temp/platform/uname"
+export PATH="$temp/platform:$PATH"
 sh install.sh --version v0.1.0-beta.1 --no-modify-path
 test -f "$temp/bin.smoke"
 cmp devcode bin/devcode
@@ -83,6 +88,10 @@ printf '#!/bin/sh\nexit 1\n' > "$stubs/getconf"
 chmod 755 "$stubs/uname" "$stubs/getconf"
 expect_fail_msg "glibc"
 
+# A real x86_64 Linux installation must still be refused.
+printf '#!/bin/sh\necho "glibc 2.39"\n' > "$stubs/getconf"
+expect_fail_msg "unsupported platform: Linux x86_64"
+
 # Unsupported OS refused.
 printf '#!/bin/sh\nif [ "$1" = -s ]; then echo FreeBSD; else echo x86_64; fi\n' > "$stubs/uname"
 chmod 755 "$stubs/uname"
@@ -105,7 +114,7 @@ sed 's/devcode 0.1.0-beta.1/devcode 0.1.0-beta.2/' devcode > next
 mv next devcode
 chmod 755 devcode
 echo 'Fixture notices v2' > devcode-THIRD-PARTY-NOTICES.txt
-for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
   tar -czf "devcode-$target.tar.gz" devcode devcode-THIRD-PARTY-NOTICES.txt
 done
 rm SHA256SUMS SHA256SUMS.minisig install.sh

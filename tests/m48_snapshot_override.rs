@@ -384,7 +384,7 @@ fn h9k_rollback_refuses_crossing_unprotected_step_without_partial_restore() {
     let mut log = ToolLog::new();
     execute_guarded_command(
         root,
-        "python3 -c 'from pathlib import Path; Path(\"a.txt\").write_text(\"override\\n\")'",
+        "python3 -c 'from pathlib import Path; Path(\"a.txt\").write_bytes(b\"override\\n\")'",
         session,
         2,
         30,
