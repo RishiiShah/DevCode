@@ -1034,17 +1034,36 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
+/// Program and leading arguments that open a URL. No shell reads the URL: `cmd /C start` would
+/// split it at each `&`.
+fn browser_opener(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &["open"],
+        "windows" => &["rundll32.exe", "url.dll,FileProtocolHandler"],
+        _ => &["xdg-open"],
+    }
+}
+
 pub fn open_browser(url: &str) {
-    #[cfg(target_os = "macos")]
-    let cmd = "open";
-    #[cfg(not(target_os = "macos"))]
-    let cmd = "xdg-open";
-    let _ = std::process::Command::new(cmd)
+    let opener = browser_opener(std::env::consts::OS);
+    let _ = std::process::Command::new(opener[0])
+        .args(&opener[1..])
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+#[test]
+fn browser_opener_never_uses_a_shell() {
+    assert_eq!(browser_opener("macos"), ["open"]);
+    assert_eq!(browser_opener("linux"), ["xdg-open"]);
+    assert_eq!(
+        browser_opener("windows"),
+        ["rundll32.exe", "url.dll,FileProtocolHandler"]
+    );
 }
 
 #[cfg(test)]
