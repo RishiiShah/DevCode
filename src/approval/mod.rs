@@ -6,5 +6,5 @@ pub mod runner;
 pub use diff::format_diff;
 pub use lexical::{check_shell_command, CommandCheck};
 pub use prompt::{terminal_prompt, ApprovalPrompt};
-pub(crate) use runner::save_reconciled_changes;
 pub use runner::{apply_guarded_file_edit, execute_guarded_command, CommandOutput, ExecutionError};
+pub(crate) use runner::{now_ms, save_reconciled_changes};

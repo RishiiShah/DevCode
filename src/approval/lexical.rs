@@ -145,6 +145,12 @@ fn into_text(bytes: Vec<u8>) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+fn names_devcode_dir(path: &str) -> bool {
+    path.replace('\\', "/")
+        .split('/')
+        .any(|c| c.eq_ignore_ascii_case(".devcode"))
+}
+
 /// Checks whether `target` resolves into `.devcode/` or a guard-set file.
 fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     let clean_target = target.trim().trim_matches('\'').trim_matches('"');
@@ -152,11 +158,8 @@ fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
         return false;
     }
 
-    let normalized_slash = clean_target.replace('\\', "/");
-    for comp in normalized_slash.split('/') {
-        if comp.eq_ignore_ascii_case(".devcode") {
-            return true;
-        }
+    if names_devcode_dir(clean_target) {
+        return true;
     }
 
     let target_path = Path::new(clean_target);
@@ -266,18 +269,18 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
     for (subcmd, piped) in split_subcommands(&stripped) {
         for part in split_groups(&subcmd) {
             match parse_subcommand(part.trim(), root, guard_set) {
-                Ok(parsed) => commands.extend(
-                    invoked_commands(&parsed.words)
+                Ok(words) => commands.extend(
+                    invoked_commands(&words)
                         .into_iter()
-                        .map(|words| (ParsedSubcommand { words }, piped)),
+                        .map(|words| (words, piped)),
                 ),
                 Err(denied) => return CommandCheck::Denied(denied),
             }
         }
     }
 
-    for (parsed, piped) in commands {
-        let bin_name = binary_name(&parsed.words[0]);
+    for (words, piped) in commands {
+        let bin_name = binary_name(&words[0]);
 
         if matches!(
             bin_name.to_ascii_lowercase().as_str(),
@@ -293,12 +296,11 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
         };
         let pip_command = pip(bin_name)
             || (bin_name.starts_with("python")
-                && parsed
-                    .words
+                && words
                     .windows(2)
                     .any(|pair| pair[0] == "-m" && pip(&pair[1])));
-        if pip_command && parsed.words.iter().any(|w| w == "install") {
-            if parsed.words.iter().any(|w| {
+        if pip_command && words.iter().any(|w| w == "install") {
+            if words.iter().any(|w| {
                 matches!(
                     w.as_str(),
                     "--break-system-packages" | "--user" | "--isolated"
@@ -312,8 +314,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
         }
 
         match bin_name {
-            "rg" if parsed
-                .words
+            "rg" if words
                 .iter()
                 .skip(1)
                 .any(|w| w == "--pre" || w.starts_with("--pre=")) =>
@@ -321,7 +322,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                 return CommandCheck::Ask("rg --pre executes a preprocessor".into());
             }
             "tee" => {
-                for arg in parsed.words.iter().skip(1) {
+                for arg in words.iter().skip(1) {
                     if !arg.starts_with('-') && is_protected_path(arg, root, guard_set) {
                         return CommandCheck::Denied(format!(
                             "'tee' targeting protected path '{}' denied. Use file tools instead.",
@@ -330,10 +331,9 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                     }
                 }
             }
-            "cp" => {
-                if let Some(dest) = target_dir_flag(&parsed.words).or_else(|| {
-                    parsed
-                        .words
+            "cp" | "mv" => {
+                if let Some(dest) = target_dir_flag(&words).or_else(|| {
+                    words
                         .iter()
                         .skip(1)
                         .rfind(|w| !w.starts_with('-'))
@@ -341,38 +341,19 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                 }) {
                     if is_protected_path(dest, root, guard_set) {
                         return CommandCheck::Denied(format!(
-                            "'cp' targeting protected path '{}' denied. Use file tools instead.",
+                            "'{bin_name}' targeting protected path '{}' denied. Use file tools instead.",
                             dest
                         ));
                     }
                 }
-            }
-            "mv" => {
-                if let Some(dest) = target_dir_flag(&parsed.words).or_else(|| {
-                    parsed
-                        .words
-                        .iter()
-                        .skip(1)
-                        .rfind(|w| !w.starts_with('-'))
-                        .map(String::as_str)
-                }) {
-                    if is_protected_path(dest, root, guard_set) {
-                        return CommandCheck::Denied(format!(
-                            "'mv' targeting protected path '{}' denied. Use file tools instead.",
-                            dest
-                        ));
-                    }
+                if bin_name == "mv" {
+                    return CommandCheck::Ask("mv: destructive command pattern".to_string());
                 }
-                return CommandCheck::Ask("mv: destructive command pattern".to_string());
             }
             "unlink" | "truncate" => {
-                for arg in parsed.words.iter().skip(1).filter(|w| !w.starts_with('-')) {
+                for arg in words.iter().skip(1).filter(|w| !w.starts_with('-')) {
                     let bare = arg.trim_matches('\'').trim_matches('"');
-                    let in_devcode = bare
-                        .replace('\\', "/")
-                        .split('/')
-                        .any(|c| c.eq_ignore_ascii_case(".devcode"));
-                    if in_devcode {
+                    if names_devcode_dir(bare) {
                         return CommandCheck::Denied(format!(
                             "'{bin_name} {bare}' would mutate DevCode's rollback snapshots in .devcode/"
                         ));
@@ -380,19 +361,17 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                 }
             }
             "find" => {
-                if parsed.words.iter().any(|w| w == "-delete")
-                    && parsed.words.iter().skip(1).any(|arg| {
-                        let bare = arg.trim_matches('\'').trim_matches('"');
-                        bare.replace('\\', "/")
-                            .split('/')
-                            .any(|c| c.eq_ignore_ascii_case(".devcode"))
-                    })
+                if words.iter().any(|w| w == "-delete")
+                    && words
+                        .iter()
+                        .skip(1)
+                        .any(|arg| names_devcode_dir(arg.trim_matches('\'').trim_matches('"')))
                 {
                     return CommandCheck::Denied(
                         "'find -delete' targeting .devcode/ would delete rollback snapshots".into(),
                     );
                 }
-                if parsed.words.iter().any(|w| {
+                if words.iter().any(|w| {
                     matches!(
                         w.as_str(),
                         "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete"
@@ -404,17 +383,13 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             "rm" => {
                 // The harness keeps rollback snapshots in `.devcode/`; deleting them makes
                 // every later step fail and leaves nothing to restore.
-                for arg in parsed.words.iter().skip(1).filter(|w| !w.starts_with('-')) {
+                for arg in words.iter().skip(1).filter(|w| !w.starts_with('-')) {
                     let bare = arg.trim_matches('\'').trim_matches('"');
                     let wipes_dotfiles = matches!(
                         bare.trim_end_matches('/'),
                         "." | ".." | ".*" | ".??*" | ".[!.]*" | "./.*"
                     );
-                    let in_devcode = bare
-                        .replace('\\', "/")
-                        .split('/')
-                        .any(|c| c.eq_ignore_ascii_case(".devcode"));
-                    if wipes_dotfiles || in_devcode {
+                    if wipes_dotfiles || names_devcode_dir(bare) {
                         return CommandCheck::Denied(format!(
                             "'rm {bare}' would delete DevCode's rollback snapshots in .devcode/; name the files to remove instead"
                         ));
@@ -423,7 +398,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                 return CommandCheck::Ask("rm: destructive command pattern".to_string());
             }
             "sed" => {
-                if parsed.words.iter().any(|w| {
+                if words.iter().any(|w| {
                     w == "-i"
                         || (w.starts_with("-i") && w.len() > 2)
                         || w == "--in-place"
@@ -435,7 +410,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                 }
             }
             "git" => {
-                let subcmd_opt = git_subcommand(&parsed.words);
+                let subcmd_opt = git_subcommand(&words);
                 match subcmd_opt {
                     Some("clean") => {
                         return CommandCheck::Ask(
@@ -452,12 +427,12 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
                             "git stash: destructive command pattern".to_string(),
                         );
                     }
-                    Some("reset") if parsed.words.iter().any(|w| w == "--hard") => {
+                    Some("reset") if words.iter().any(|w| w == "--hard") => {
                         return CommandCheck::Ask(
                             "git reset --hard: destructive command pattern".to_string(),
                         );
                     }
-                    Some("checkout") if parsed.words.iter().any(|w| w == "--") => {
+                    Some("checkout") if words.iter().any(|w| w == "--") => {
                         return CommandCheck::Ask(
                             "git checkout --: destructive command pattern".to_string(),
                         );
@@ -627,15 +602,11 @@ fn git_subcommand(words: &[String]) -> Option<&str> {
     None
 }
 
-struct ParsedSubcommand {
-    words: Vec<String>,
-}
-
 fn parse_subcommand(
     subcmd: &str,
     root: &Path,
     guard_set: &[PathBuf],
-) -> Result<ParsedSubcommand, String> {
+) -> Result<Vec<String>, String> {
     let bytes = subcmd.as_bytes();
     let mut idx = 0;
     let mut words = Vec::new();
@@ -748,7 +719,7 @@ fn parse_subcommand(
         words.push(into_text(current_word));
     }
 
-    Ok(ParsedSubcommand { words })
+    Ok(words)
 }
 
 pub(crate) fn may_mask_exit(script: &str) -> bool {

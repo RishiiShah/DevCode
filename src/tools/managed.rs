@@ -7,7 +7,7 @@
 //! Reconciliation records changes only; it never rolls files back.
 
 use crate::agent::{Tool, ToolRegistry};
-use crate::approval::{check_shell_command, save_reconciled_changes, CommandCheck};
+use crate::approval::{check_shell_command, now_ms, save_reconciled_changes, CommandCheck};
 use crate::gate::tool_log::ToolLog;
 
 use crate::manifest::snapshot::snapshot_after_command;
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const DEFAULT_READY_SECS: u64 = 20;
 const MAX_READY_SECS: u64 = 120;
@@ -167,16 +167,8 @@ impl Managed {
             log,
         )
         .map_err(|e| format!("{e}; {keep}"))?;
-        let mut changed: Vec<String> = Vec::new();
-        let artifacts = crate::gate::ArtifactFilter::new(&self.root);
-        for p in rec.created.iter().chain(&rec.modified).chain(&rec.deleted) {
-            changed.push(p.to_string_lossy().into_owned());
-            if artifacts.is_artifact(p) {
-                log.record_generated_artifact(&p.to_string_lossy(), ts);
-            } else {
-                log.record_command_file_change(&p.to_string_lossy(), ts);
-            }
-        }
+        let changed = rec.created.iter().chain(&rec.modified).chain(&rec.deleted);
+        let changed = changed.map(|p| p.to_string_lossy().into_owned()).collect();
         fs::remove_file(&self.before_path).map_err(|e| format!("{e}; {keep}"))?;
         self.changed = Some(changed);
         Ok(())
@@ -189,13 +181,6 @@ impl Managed {
             None => "running".to_string(),
         }
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 /// True when a local listener accepts connections on IPv4 or IPv6 loopback. `localhost` often

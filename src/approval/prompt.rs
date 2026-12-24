@@ -49,15 +49,8 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
             "Approve edit to '{}'? [y]es / [f]ile (this session) / [a]lways (this session) / [n]o: ",
             path
         )?;
-        self.writer.flush()?;
 
-        let mut input = String::new();
-        if self.reader.read_line(&mut input)? == 0 {
-            return Ok(false);
-        }
-
-        let trimmed = input.trim().to_lowercase();
-        match trimmed.as_str() {
+        match self.read_answer()?.as_str() {
             "y" | "yes" | "once" | "o" => Ok(true),
             "f" | "file" | "always-file" => {
                 self.approved_files.insert(path.to_owned());
@@ -67,9 +60,23 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
                 self.always_approved = true;
                 Ok(true)
             }
-            "n" | "no" | "reject" | "r" => Ok(false),
             _ => Ok(false),
         }
+    }
+
+    /// End of input reads as an empty answer, which every prompt treats as a refusal.
+    fn read_answer(&mut self) -> Result<String, std::io::Error> {
+        self.writer.flush()?;
+        let mut input = String::new();
+        self.reader.read_line(&mut input)?;
+        Ok(input.trim().to_lowercase())
+    }
+
+    fn read_yes(&mut self) -> Result<bool, std::io::Error> {
+        Ok(matches!(
+            self.read_answer()?.as_str(),
+            "y" | "yes" | "once" | "o"
+        ))
     }
 
     /// Note: Destructive patterns always ask, even when `--yes` is active.
@@ -85,18 +92,7 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
             "Destructive command detected: '{}' ({}). Approve? [y]es / [n]o: ",
             command, reason
         )?;
-        self.writer.flush()?;
-
-        let mut input = String::new();
-        if self.reader.read_line(&mut input)? == 0 {
-            return Ok(false);
-        }
-
-        let trimmed = input.trim().to_lowercase();
-        match trimmed.as_str() {
-            "y" | "yes" | "once" | "o" => Ok(true),
-            _ => Ok(false),
-        }
+        self.read_yes()
     }
 
     /// Requests explicit per-command authorization to run without rollback protection (ARCH §6.4.5).
@@ -119,18 +115,7 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
             "Snapshot unavailable ({}). Run '{}' WITHOUT rollback protection (audited OVERRIDE_NO_SNAPSHOT)? [y]es / [n]o: ",
             reason, command
         )?;
-        self.writer.flush()?;
-
-        let mut input = String::new();
-        if self.reader.read_line(&mut input)? == 0 {
-            return Ok(false);
-        }
-
-        let trimmed = input.trim().to_lowercase();
-        match trimmed.as_str() {
-            "y" | "yes" | "once" | "o" => Ok(true),
-            _ => Ok(false),
-        }
+        self.read_yes()
     }
 }
 

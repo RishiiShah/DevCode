@@ -5,7 +5,7 @@ use crate::discipline::{
 };
 use crate::gate::tool_log::ToolLog;
 use crate::guard::path::check_write_path;
-use crate::guard::process::{run_command, DEFAULT_OUT_CAP};
+use crate::guard::process::{run_command, RunResult, DEFAULT_OUT_CAP};
 use crate::guard::GuardError;
 use crate::manifest::record::{capture, save_manifest, PathRecord, StepManifest};
 use crate::manifest::snapshot::{
@@ -219,21 +219,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     if is_strictly_read_only_command(cmd_str) {
         let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel)
             .map_err(ExecutionError::Process)?;
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        tool_log.record_command(
-            cmd_str,
-            if res.timed_out { None } else { res.exit_code },
-            ts,
-        );
-        return Ok(CommandOutput {
-            stdout_stderr: res.output_text(),
-            exit_code: res.exit_code,
-            timed_out: res.timed_out,
-            reconciled: None,
-        });
+        return Ok(finish_command(cmd_str, &res, None, now_ms(), tool_log));
     }
 
     let before_lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
@@ -263,10 +249,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
                 &reason,
             )
             .map_err(ExecutionError::Io)?;
-            let ts_pre = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
+            let ts_pre = now_ms();
             let lock =
                 crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
             save_manifest(
@@ -285,22 +268,9 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
 
             let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel)
                 .map_err(ExecutionError::Process)?;
-            let ts = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
+            let ts = now_ms();
             tool_log.record_command_file_change("<OVERRIDE_NO_SNAPSHOT>", ts);
-            tool_log.record_command(
-                cmd_str,
-                if res.timed_out { None } else { res.exit_code },
-                ts,
-            );
-            return Ok(CommandOutput {
-                stdout_stderr: res.output_text(),
-                exit_code: res.exit_code,
-                timed_out: res.timed_out,
-                reconciled: None,
-            });
+            return Ok(finish_command(cmd_str, &res, None, ts, tool_log));
         }
     };
     let recovery_dir = crate::state::dir(root).join("recovery").join(session_id);
@@ -325,10 +295,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     })?;
 
     let after_lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    let ts = now_ms();
     let reconciled = snapshot_after_command(root, &snap_before).and_then(|snap_after| {
         let rec = reconcile(&snap_before, &snap_after);
         save_reconciled_changes(
@@ -371,18 +338,31 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
             Err(e) => format!("{reason}; undoing the command's file changes failed: {e}"),
         }));
     }
-    tool_log.record_command(
-        cmd_str,
-        if res.timed_out { None } else { res.exit_code },
-        ts,
-    );
+    Ok(finish_command(cmd_str, &res, Some(rec), ts, tool_log))
+}
 
-    Ok(CommandOutput {
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn finish_command(
+    cmd_str: &str,
+    res: &RunResult,
+    reconciled: Option<ReconcileResult>,
+    ts: u64,
+    tool_log: &mut ToolLog,
+) -> CommandOutput {
+    let exit_code = if res.timed_out { None } else { res.exit_code };
+    tool_log.record_command(cmd_str, exit_code, ts);
+    CommandOutput {
         stdout_stderr: res.output_text(),
         exit_code: res.exit_code,
         timed_out: res.timed_out,
-        reconciled: Some(rec),
-    })
+        reconciled,
+    }
 }
 
 /// A command can add dependencies without the edit tools (`cargo add`, `npm install`). Asks for the
@@ -583,10 +563,7 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
     crate::manifest::record::record_post(root, session_id, step_id)
         .map_err(ExecutionError::Manifest)?;
 
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    let ts = now_ms();
     tool_log.record_file_edit(&rel_path.to_string_lossy(), ts);
 
     Ok(true)
