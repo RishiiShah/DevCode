@@ -9,7 +9,7 @@ pub use compaction::{
     compaction_due, estimate_message_tokens, estimate_request_tokens, estimate_tokens,
     output_reserve, output_reserve_for, should_compact, CompactionContext,
 };
-pub use dependency::{has_dependency_addition, is_dependency_manifest, prompt_dependency_addition};
+pub use dependency::{added_dependencies, is_dependency_manifest, prompt_dependency_addition};
 pub use scope::{DeclareScopeTool, ScopeContract, ScopeState};
 pub use summary::TaskSummary;
 pub use tasks::{TaskItem, TaskList, TaskStatus, TaskTracker, UpdateTasksTool};
@@ -95,7 +95,8 @@ pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
         .unwrap_or(0);
 
     let mut justification = None;
-    if has_dependency_addition(rel_path, &old_content, new_content) {
+    let added = added_dependencies(rel_path, &old_content, new_content);
+    if !added.is_empty() {
         justification = prompt_dependency_addition(
             &rel_path.to_string_lossy(),
             &mut prompt.reader,
@@ -122,7 +123,12 @@ pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
     }
     if let Some(justification) = justification {
         summary.dependencies_added += 1;
-        tool_log.record_dependency_justification(&rel_path.to_string_lossy(), &justification, ts);
+        tool_log.record_dependency_justification(
+            &rel_path.to_string_lossy(),
+            &added,
+            &justification,
+            ts,
+        );
     }
     if !in_scope {
         tool_log.record_outside_scope(&rel_path.to_string_lossy(), ts);

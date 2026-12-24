@@ -16,9 +16,10 @@ pub fn is_dependency_manifest(path: &Path) -> bool {
     ) || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
-pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str) -> bool {
+/// The dependency entries that `new_content` has and `old_content` does not, as written.
+pub fn added_dependencies(path: &Path, old_content: &str, new_content: &str) -> Vec<String> {
     if !is_dependency_manifest(path) {
-        return false;
+        return Vec::new();
     }
 
     let name = path
@@ -30,16 +31,17 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
     if name == "package.json" {
         // Unreadable JSON cannot be shown to be free of additions.
         let Some(new) = package_json_dependencies(new_content) else {
-            return true;
+            return vec!["unreadable JSON".into()];
         };
         let old = package_json_dependencies(old_content).unwrap_or_default();
-        return new.iter().any(|dep| !old.contains(dep));
+        return new.into_iter().filter(|dep| !old.contains(dep)).collect();
     }
     if name == "pyproject.toml" {
         let old = pyproject_dependencies(old_content);
         return pyproject_dependencies(new_content)
-            .iter()
-            .any(|dep| !old.contains(dep));
+            .into_iter()
+            .filter(|dep| !old.contains(dep))
+            .collect();
     }
 
     let diff = TextDiff::from_lines(old_content, new_content);
@@ -55,9 +57,10 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
     }
 
     if added_lines.is_empty() {
-        return false;
+        return added_lines;
     }
 
+    let mut found = Vec::new();
     if name == "cargo.toml" {
         let mut in_dep_section = false;
         for line in new_content.lines() {
@@ -68,10 +71,10 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
             }
             if in_dep_section && trimmed.contains('=') && added_lines.iter().any(|al| al == trimmed)
             {
-                return true;
+                found.push(trimmed.to_string());
             }
         }
-        false
+        found
     } else if name == "go.mod" {
         let mut in_require_block = false;
         for line in new_content.lines() {
@@ -84,17 +87,17 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
                 if trimmed == ")" {
                     in_require_block = false;
                 } else if trimmed.contains('/') && added_lines.iter().any(|al| al == trimmed) {
-                    return true;
+                    found.push(trimmed.to_string());
                 }
             } else if trimmed.starts_with("require ") && added_lines.iter().any(|al| al == trimmed)
             {
-                return true;
+                found.push(trimmed.to_string());
             }
         }
-        false
+        found
     } else {
         // requirements*.txt: any non-empty, non-comment added line is a dependency
-        true
+        added_lines
     }
 }
 

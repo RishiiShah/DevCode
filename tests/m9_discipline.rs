@@ -5,10 +5,11 @@ use devcode::agent::{run_agent_loop, ExitReason, LoopLimits};
 use devcode::approval::ApprovalPrompt;
 use devcode::config::Config;
 use devcode::discipline::{
-    apply_disciplined_file_edit, compact_messages, compaction_due, has_dependency_addition,
+    added_dependencies, apply_disciplined_file_edit, compact_messages, compaction_due,
     is_dependency_manifest, should_compact, CompactionContext, DeclareScopeTool, ScopeContract,
     TaskSummary,
 };
+use devcode::gate::evaluate_gate;
 use devcode::gate::tool_log::{ToolKind, ToolLog};
 use devcode::manifest::record::{FileType, PathRecord, StepManifest};
 use devcode::profile::Profile;
@@ -175,18 +176,13 @@ fn test_dependency_addition_prompts_and_logs_justification() {
     fs::write(root.join("Cargo.toml"), old_cargo).unwrap();
 
     assert!(is_dependency_manifest(Path::new("Cargo.toml")));
-    assert!(has_dependency_addition(
-        Path::new("Cargo.toml"),
-        old_cargo,
-        new_cargo
-    ));
+    assert_eq!(
+        added_dependencies(Path::new("Cargo.toml"), old_cargo, new_cargo),
+        ["serde = \"1.0\""]
+    );
 
     let version_bump_cargo = "[package]\nname = \"my-pkg\"\nversion = \"0.2.0\"\n";
-    assert!(!has_dependency_addition(
-        Path::new("Cargo.toml"),
-        old_cargo,
-        version_bump_cargo
-    ));
+    assert!(added_dependencies(Path::new("Cargo.toml"), old_cargo, version_bump_cargo).is_empty());
 
     assert!(is_dependency_manifest(Path::new("package.json")));
     assert!(is_dependency_manifest(Path::new("pyproject.toml")));
@@ -849,8 +845,9 @@ fn compaction_bounds_oversized_diff_and_rejects_oversized_mandatory_context() {
 
 #[test]
 fn dependency_additions_are_found_in_inline_and_peer_forms() {
-    let added =
-        |file: &str, old: &str, new: &str| has_dependency_addition(Path::new(file), old, new);
+    let added = |file: &str, old: &str, new: &str| {
+        !added_dependencies(Path::new(file), old, new).is_empty()
+    };
     let py = "[project]\nname = \"x\"\n";
     for new in [
         "[project]\nname = \"x\"\ndependencies = [\"requests\"]\n",
@@ -940,12 +937,65 @@ fn dependency_added_by_a_command_needs_a_justification() {
         let error = result.unwrap_err().to_string();
         assert!(error.contains("Cargo.toml"), "{error}");
         assert_eq!(justified(&log), None);
+        assert!(error.contains("serde"), "{error}");
+        assert!(error.contains("devcode rollback"), "{error}");
+        // The changes and their rollback record stay.
+        let manifest = fs::read_to_string(temp.path().join("Cargo.toml")).unwrap();
+        assert_eq!(manifest, "[dependencies]\nserde = \"1\"\n");
+        assert!(temp.path().join("Cargo.lock").exists());
+
+        // The gate refuses the addition, with or without --skip-tests, until it is gone.
+        let gate = |new: &str| {
+            let change = (
+                PathBuf::from("Cargo.toml"),
+                "[dependencies]\n".to_string(),
+                new.to_string(),
+            );
+            let config = Config::default();
+            evaluate_gate(temp.path(), &config, &log, &[change], true, None, "sha")
+        };
+        let refused = gate(&manifest).unwrap_err().to_string();
+        assert!(refused.contains("serde"), "{refused}");
+        gate("[dependencies]\n# none\n").unwrap();
+
+        devcode::manifest::rollback(temp.path(), session, None).unwrap();
         assert_eq!(
             fs::read_to_string(temp.path().join("Cargo.toml")).unwrap(),
             "[dependencies]\n"
         );
         assert!(!temp.path().join("Cargo.lock").exists());
-        // The undone step leaves no record that would conflict with a later rollback.
-        devcode::manifest::rollback(temp.path(), session, None).unwrap();
     }
+}
+
+#[test]
+fn a_command_asks_once_and_only_for_existing_manifests() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("a")).unwrap();
+    for path in ["Cargo.toml", "a/Cargo.toml"] {
+        fs::write(temp.path().join(path), "[dependencies]\n").unwrap();
+    }
+    let run = |command: &str, step: usize, input: &'static [u8], tty: bool| {
+        let mut prompt = ApprovalPrompt::new(Cursor::new(input), Vec::new(), tty, true);
+        let mut log = ToolLog::new();
+        devcode::approval::execute_guarded_command(
+            temp.path(),
+            command,
+            "dep-vendor",
+            step,
+            30,
+            &mut prompt,
+            &mut log,
+        )
+        .unwrap();
+        String::from_utf8(prompt.writer).unwrap()
+    };
+    // Stands in for `cargo vendor`: the new manifests belong to other packages.
+    let vendor = "python3 -c 'import os; os.makedirs(\"vendor/x\"); open(\"vendor/x/Cargo.toml\",\"w\").write(\"[dependencies]\\nlibc = \\\"1\\\"\\n\")'";
+    assert_eq!(run(vendor, 1, b"", false), "");
+    assert!(temp.path().join("vendor/x/Cargo.toml").exists());
+
+    let both = "python3 -c '[open(p,\"a\").write(\"serde = \\\"1\\\"\\n\") for p in (\"Cargo.toml\",\"a/Cargo.toml\")]'";
+    let shown = run(both, 2, b"config parsing\n", true);
+    assert_eq!(shown.matches("Enter justification").count(), 1, "{shown}");
+    assert!(shown.contains("a/Cargo.toml"), "{shown}");
 }

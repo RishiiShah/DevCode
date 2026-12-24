@@ -1,8 +1,6 @@
 use crate::approval::lexical::{check_shell_command, CommandCheck};
 use crate::approval::prompt::ApprovalPrompt;
-use crate::discipline::{
-    has_dependency_addition, is_dependency_manifest, prompt_dependency_addition,
-};
+use crate::discipline::{added_dependencies, is_dependency_manifest, prompt_dependency_addition};
 use crate::gate::tool_log::ToolLog;
 use crate::guard::path::check_write_path;
 use crate::guard::process::{run_command, RunResult, DEFAULT_OUT_CAP};
@@ -327,17 +325,8 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     fs::remove_file(&recovery_path).map_err(ExecutionError::Io)?;
     drop(after_lock);
 
-    if let Err(reason) =
-        approve_dependency_additions(root, &snap_before, &rec, prompt, tool_log, ts)
-    {
-        let undone = crate::manifest::rollback(root, session_id, Some(step_id))
-            .map_err(ExecutionError::Manifest)
-            .and_then(|_| discard_manifest(root, session_id, step_id));
-        return Err(ExecutionError::Rejected(match undone {
-            Ok(()) => format!("{reason}; the command's file changes were undone"),
-            Err(e) => format!("{reason}; undoing the command's file changes failed: {e}"),
-        }));
-    }
+    approve_dependency_additions(root, &snap_before, &rec, prompt, tool_log, ts)
+        .map_err(ExecutionError::Rejected)?;
     Ok(finish_command(cmd_str, &res, Some(rec), ts, tool_log))
 }
 
@@ -365,8 +354,9 @@ fn finish_command(
     }
 }
 
-/// A command can add dependencies without the edit tools (`cargo add`, `npm install`). Asks for the
-/// same justification as an edit, for every manifest that gained one, and logs them all or none.
+/// A command can add dependencies without the edit tools (`cargo add`, `npm install`). Asks once for
+/// the same justification as an edit. A refused addition stays in the workspace, and the gate blocks
+/// completion until it is gone: an automatic undo would also revert the command's other changes.
 fn approve_dependency_additions<R: BufRead, W: Write>(
     root: &Path,
     snap_before: &GuardSetSnapshot,
@@ -375,15 +365,16 @@ fn approve_dependency_additions<R: BufRead, W: Write>(
     tool_log: &mut ToolLog,
     ts: u64,
 ) -> Result<(), String> {
-    let mut justifications = Vec::new();
-    for path in rec.created.iter().chain(&rec.modified) {
+    let mut additions = Vec::new();
+    // New manifests come from `cargo vendor` or scaffolding, one for each package.
+    for path in &rec.modified {
         // Installed packages carry manifests of their own.
         if !is_dependency_manifest(path)
             || path.components().any(|c| c.as_os_str() == "node_modules")
         {
             continue;
         }
-        let name = path.to_string_lossy();
+        let name = path.to_string_lossy().into_owned();
         // An unreadable old version counts as empty, which asks rather than allows.
         let old = snap_before
             .files
@@ -392,27 +383,42 @@ fn approve_dependency_additions<R: BufRead, W: Write>(
             .and_then(|hash| crate::manifest::read_blob(root, hash).ok())
             .unwrap_or_default();
         let new = fs::read(root.join(path)).map_err(|e| format!("cannot read '{name}': {e}"))?;
-        if !has_dependency_addition(
+        let added = added_dependencies(
             path,
             &String::from_utf8_lossy(&old),
             &String::from_utf8_lossy(&new),
-        ) {
-            continue;
+        );
+        if !added.is_empty() {
+            additions.push((name, added));
         }
-        let justification = prompt_dependency_addition(
-            &name,
-            &mut prompt.reader,
-            &mut prompt.writer,
-            prompt.is_tty,
-        )
-        .map_err(|e| format!("dependency addition to '{name}' not approved: {e}"))?
-        .ok_or_else(|| format!("dependency addition to '{name}' not approved"))?;
-        justifications.push((name.into_owned(), justification));
     }
-    for (name, justification) in justifications {
-        tool_log.record_dependency_justification(&name, &justification, ts);
+    if additions.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let names: Vec<&str> = additions.iter().map(|(name, _)| name.as_str()).collect();
+    let answer = prompt_dependency_addition(
+        &names.join("', '"),
+        &mut prompt.reader,
+        &mut prompt.writer,
+        prompt.is_tty,
+    );
+    // An unreadable answer is not an approval.
+    if let Ok(Some(justification)) = answer {
+        for (name, added) in additions {
+            tool_log.record_dependency_justification(&name, &added, &justification, ts);
+        }
+        return Ok(());
+    }
+    let mut listed = Vec::new();
+    for (name, added) in additions {
+        listed.push(format!("'{name}' ({})", added.join(", ")));
+        let keys = added.into_iter().map(|dep| (name.clone(), dep));
+        tool_log.unapproved_dependencies.extend(keys);
+    }
+    Err(format!(
+        "dependency addition to {} not approved. The command ran and its changes were kept; `devcode rollback` undoes the run",
+        listed.join(", ")
+    ))
 }
 
 /// Marks a step whose changes could not be recorded, so rollback refuses it instead of reporting

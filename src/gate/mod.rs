@@ -104,6 +104,7 @@ pub enum GateError {
     SuspiciousTestChange(String),
     PolicyTampering(String),
     DuplicateDefinition(String),
+    UnapprovedDependency(String),
     Io(std::io::Error),
 }
 
@@ -148,6 +149,11 @@ impl fmt::Display for GateError {
             GateError::DuplicateDefinition(msg) => {
                 write!(f, "gate rejected (duplicate top-level definition): {}", msg)
             }
+            GateError::UnapprovedDependency(msg) => write!(
+                f,
+                "gate rejected (unapproved dependency): {}. Remove it, or undo the run with `devcode rollback`",
+                msg
+            ),
             GateError::Io(e) => write!(f, "I/O error in gate: {}", e),
         }
     }
@@ -204,6 +210,19 @@ pub fn evaluate_gate(
     diff_sha: &str,
 ) -> Result<VerificationSummary, GateError> {
     verify_audit_chain(root)?;
+
+    for (path, old, new) in modified_files {
+        let name = path.to_string_lossy().into_owned();
+        for dep in crate::discipline::added_dependencies(path, old, new) {
+            let key = (name.clone(), dep);
+            if tool_log.unapproved_dependencies.contains(&key) {
+                return Err(GateError::UnapprovedDependency(format!(
+                    "'{}' in '{}'",
+                    key.1, key.0
+                )));
+            }
+        }
+    }
 
     let classification = classify_diff(modified_files);
 

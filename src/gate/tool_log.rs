@@ -1,5 +1,6 @@
 use crate::gate::CheckStatus;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolKind {
@@ -25,14 +26,15 @@ pub struct ToolLog {
     pub entries: Vec<ToolLogEntry>,
     #[serde(default)]
     pub test_workspace_hash: Option<String>,
+    /// Manifest path and entry of each dependency that a command added without approval. The gate
+    /// refuses completion while one of them is still in its manifest.
+    #[serde(default)]
+    pub unapproved_dependencies: BTreeSet<(String, String)>,
 }
 
 impl ToolLog {
     pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            test_workspace_hash: None,
-        }
+        Self::default()
     }
 
     pub fn record_file_edit(&mut self, path: &str, timestamp: u64) {
@@ -73,9 +75,12 @@ impl ToolLog {
     pub fn record_dependency_justification(
         &mut self,
         file: &str,
+        added: &[String],
         justification: &str,
         timestamp: u64,
     ) {
+        self.unapproved_dependencies
+            .retain(|(path, dep)| path != file || !added.contains(dep));
         self.push(
             ToolKind::DependencyJustification,
             format!("{}: {}", file, justification),

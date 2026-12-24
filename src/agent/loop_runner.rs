@@ -1277,6 +1277,7 @@ fn run_loop(
                                 &e,
                                 crate::gate::GateError::SuspiciousTestChange(_)
                                     | crate::gate::GateError::PolicyTampering(_)
+                                    | crate::gate::GateError::UnapprovedDependency(_)
                             ) {
                                 policy_rejected = true;
                             }
@@ -1689,6 +1690,7 @@ fn run_loop(
             .unwrap_or_default()
             .to_vec(),
         test_workspace_hash: state.log.test_workspace_hash.clone(),
+        ..Default::default()
     };
     let distinct = |kind| crate::agent::session::distinct_details(&turn_log, kind);
     let default_config = crate::config::Config::default();
