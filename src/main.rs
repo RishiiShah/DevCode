@@ -30,8 +30,7 @@ impl PlainStream {
         }
     }
 
-    fn on_event(&mut self, event: devcode::agent::ProgressEvent) {
-        use devcode::agent::ProgressEvent;
+    fn on_event(&mut self, event: ProgressEvent) {
         match event {
             ProgressEvent::Thinking { .. } => {
                 self.finish();
@@ -88,6 +87,14 @@ impl PlainStream {
     }
 }
 
+fn print_switch(session: &devcode::Session, result: Result<Option<String>, devcode::DevCodeError>) {
+    match result {
+        Ok(Some(warning)) => eprintln!("{warning}"),
+        Ok(None) => println!("{}", session.provider_label()),
+        Err(e) => eprintln!("{e}"),
+    }
+}
+
 /// Plain REPL slash commands (same Session API as the TUI). Returns false for a model prompt.
 fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
     let mut words = line.split_whitespace();
@@ -129,11 +136,10 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
                     println!("providers: {names}");
                     println!("current: {}", session.provider_label());
                 }
-                Some(name) if words.next().is_none() => match session.set_provider(name) {
-                    Ok(Some(warning)) => eprintln!("{warning}"),
-                    Ok(None) => println!("{}", session.provider_label()),
-                    Err(e) => eprintln!("{e}"),
-                },
+                Some(name) if words.next().is_none() => {
+                    let result = session.set_provider(name);
+                    print_switch(session, result);
+                }
                 _ => eprintln!("usage: /provider [NAME]"),
             }
             true
@@ -152,11 +158,10 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
                     }
                     Err(e) => eprintln!("{e}"),
                 },
-                Some(id) if words.next().is_none() => match session.set_model(id) {
-                    Ok(Some(warning)) => eprintln!("{warning}"),
-                    Ok(None) => println!("{}", session.provider_label()),
-                    Err(e) => eprintln!("{e}"),
-                },
+                Some(id) if words.next().is_none() => {
+                    let result = session.set_model(id);
+                    print_switch(session, result);
+                }
                 _ => eprintln!("usage: /model [ID]"),
             }
             true
@@ -172,16 +177,10 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
                         println!("current: {}", session.provider_label());
                     }
                 }
-                Some("default") if words.next().is_none() => match session.set_effort(None) {
-                    Ok(Some(warning)) => eprintln!("{warning}"),
-                    Ok(None) => println!("{}", session.provider_label()),
-                    Err(e) => eprintln!("{e}"),
-                },
-                Some(level) if words.next().is_none() => match session.set_effort(Some(level)) {
-                    Ok(Some(warning)) => eprintln!("{warning}"),
-                    Ok(None) => println!("{}", session.provider_label()),
-                    Err(e) => eprintln!("{e}"),
-                },
+                Some(level) if words.next().is_none() => {
+                    let result = session.set_effort((level != "default").then_some(level));
+                    print_switch(session, result);
+                }
                 _ => eprintln!("usage: /effort [LEVEL|default]"),
             }
             true
@@ -577,7 +576,6 @@ fn main() {
             }
         }
         Ok(RunOutput::Repl(mut session)) => loop {
-            let _ = &mut *session;
             let mut line = String::new();
             match io::stdin().read_line(&mut line) {
                 Ok(0) => break,

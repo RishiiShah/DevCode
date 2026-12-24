@@ -82,7 +82,7 @@ fn switching_provider_model_and_effort() {
     assert!(empty.set_model("m").is_err());
     assert!(empty.set_effort(Some("low")).is_err());
     empty.set_provider("gemini").unwrap();
-    assert!(empty.has_provider());
+    assert!(empty.provider_label().starts_with("gemini · "));
 
     // Native Anthropic preset switches kind (P10a) and supports effort (P3).
     empty.set_provider("anthropic").unwrap();

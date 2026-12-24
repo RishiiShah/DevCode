@@ -381,7 +381,6 @@ fn connect_slot_clears_shadowing_and_reserves_oauth() {
         credentials::stored_key(&dir, "nim").unwrap().as_deref(),
         Some("plain-key")
     );
-    assert!(session.has_stored_key("nim"));
 
     let mut read_called = false;
     let err = session

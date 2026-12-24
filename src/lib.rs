@@ -125,6 +125,13 @@ pub struct CompactionReport {
     pub archive_path: Option<std::path::PathBuf>,
 }
 
+fn chat_model_ids(entries: Vec<model_catalog::ModelEntry>) -> Vec<String> {
+    model_catalog::chat_models(entries)
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect()
+}
+
 fn saved_turns_for(
     snapshots: &[TurnSnapshot],
     target_messages: &[agent::Message],
@@ -341,11 +348,7 @@ impl Session {
         let checkpoint = self.current_manifest_checkpoint();
         let initial_tasks = self.tasks();
         let prev_len = self.history.len();
-        let prev_full_len = if self.full_history.is_empty() {
-            prev_len
-        } else {
-            self.full_history.len()
-        };
+        let prev_full_len = self.full_history().len();
         let turn_boundaries: agent::TurnBoundaryRecorder = Default::default();
         let pricing = resolved
             .as_ref()
@@ -482,16 +485,7 @@ impl Session {
             if let Ok(mut results) = collected.lock() {
                 self.tool_results.extend(std::mem::take(&mut *results));
             }
-            let full = if self.full_history.is_empty() {
-                &self.history
-            } else {
-                &self.full_history
-            };
-            let recovered = recover_tool_results(full);
-            if self.tool_results.len() < recovered.len() {
-                self.tool_results
-                    .extend_from_slice(&recovered[self.tool_results.len()..]);
-            }
+            self.add_missing_tool_results();
         }
         agent::loop_runner::close_dangling_tool_calls(&mut self.history);
         agent::loop_runner::close_dangling_tool_calls(&mut self.full_history);
@@ -733,11 +727,15 @@ impl Session {
             .unwrap_or_default()
     }
 
+    fn task_tracker(&self) -> Result<discipline::TaskTracker, DevCodeError> {
+        self.tools
+            .task_tracker()
+            .ok_or_else(|| DevCodeError::Config("task tracker unavailable for this session".into()))
+    }
+
     /// Adds or replaces a task from user steering (`/tasks add ...`) and saves it if started.
     pub fn add_task(&mut self, item: discipline::TaskItem) -> Result<(), DevCodeError> {
-        let tracker = self.tools.task_tracker().ok_or_else(|| {
-            DevCodeError::Config("task tracker unavailable for this session".into())
-        })?;
+        let tracker = self.task_tracker()?;
         tracker.upsert(item);
         self.persist_tasks();
         Ok(())
@@ -749,9 +747,7 @@ impl Session {
         status: discipline::TaskStatus,
         note: Option<String>,
     ) -> Result<(), DevCodeError> {
-        let tracker = self.tools.task_tracker().ok_or_else(|| {
-            DevCodeError::Config("task tracker unavailable for this session".into())
-        })?;
+        let tracker = self.task_tracker()?;
         if !tracker.set_status(id, status, note) {
             return Err(DevCodeError::Config(format!("unknown task id '{id}'")));
         }
@@ -760,9 +756,7 @@ impl Session {
     }
 
     pub fn remove_task(&mut self, id: &str) -> Result<(), DevCodeError> {
-        let tracker = self.tools.task_tracker().ok_or_else(|| {
-            DevCodeError::Config("task tracker unavailable for this session".into())
-        })?;
+        let tracker = self.task_tracker()?;
         if !tracker.remove(id) {
             return Err(DevCodeError::Config(format!("unknown task id '{id}'")));
         }
@@ -771,12 +765,7 @@ impl Session {
     }
 
     fn save_current(&self, tasks: &discipline::TaskList) -> std::io::Result<()> {
-        let full = if self.full_history.is_empty() {
-            &self.history
-        } else {
-            &self.full_history
-        };
-        let turns = saved_turns_for(&self.turn_snapshots, &self.history, full);
+        let turns = saved_turns_for(&self.turn_snapshots, &self.history, self.full_history());
         conversation::save_record(
             &self.root,
             &conversation::SaveRecord {
@@ -868,7 +857,7 @@ impl Session {
         };
         let loaded_turns = if !archived_turns.is_empty() {
             archived_turns
-        } else if !has_archive && !rec.turn_boundaries.is_empty() {
+        } else if !has_archive {
             rec.turn_boundaries
         } else {
             Vec::new()
@@ -903,27 +892,16 @@ impl Session {
             let branch_turn = restored_snapshots.len();
             let fork_turns_main =
                 saved_turns_for(&restored_snapshots, &rec.messages, &full_history);
-            let fork_id = loop {
-                let candidate = conversation::new_id();
-                match conversation::save_record(
-                    &self.root,
-                    &conversation::SaveRecord {
-                        id: &candidate,
-                        title: &rec.title,
-                        messages: &rec.messages,
-                        tasks: &rec.tasks,
-                        tool_results: &tool_results,
-                        parent_id: Some(&rec.id),
-                        branched_at_turn: Some(branch_turn),
-                        turn_boundaries: &fork_turns_main,
-                    },
-                    true,
-                ) {
-                    Ok(()) => break candidate,
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(DevCodeError::Config(e.to_string())),
-                }
-            };
+            let fork_id = self.save_fork(&conversation::SaveRecord {
+                id: "",
+                title: &rec.title,
+                messages: &rec.messages,
+                tasks: &rec.tasks,
+                tool_results: &tool_results,
+                parent_id: Some(&rec.id),
+                branched_at_turn: Some(branch_turn),
+                turn_boundaries: &fork_turns_main,
+            })?;
             if has_archive {
                 let fork_turns_arch =
                     saved_turns_for(&restored_snapshots, &full_history, &full_history);
@@ -951,12 +929,29 @@ impl Session {
         self.parent_id = parent_id;
         self.branched_at_turn = branched_at_turn;
         self.turn_snapshots = restored_snapshots;
-        let recovered = recover_tool_results(&self.full_history);
+        self.add_missing_tool_results();
+        Ok(())
+    }
+
+    fn add_missing_tool_results(&mut self) {
+        let recovered = recover_tool_results(self.full_history());
         if self.tool_results.len() < recovered.len() {
             self.tool_results
                 .extend_from_slice(&recovered[self.tool_results.len()..]);
         }
-        Ok(())
+    }
+
+    /// Saves `record` as a new conversation and returns its fresh id.
+    fn save_fork(&self, record: &conversation::SaveRecord) -> Result<String, DevCodeError> {
+        loop {
+            let id = conversation::new_id();
+            let record = conversation::SaveRecord { id: &id, ..*record };
+            match conversation::save_record(&self.root, &record, true) {
+                Ok(()) => return Ok(id),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(DevCodeError::Config(e.to_string())),
+            }
+        }
     }
 
     fn current_manifest_checkpoint(&self) -> Option<(String, usize)> {
@@ -997,11 +992,7 @@ impl Session {
     }
 
     pub fn rewind_points(&self) -> Vec<RewindPoint> {
-        let source = if self.full_history.is_empty() {
-            &self.history
-        } else {
-            &self.full_history
-        };
+        let source = self.full_history();
         let current_cp = self.current_manifest_checkpoint();
         self.turn_snapshots
             .iter()
@@ -1030,11 +1021,7 @@ impl Session {
         turn: usize,
         mode: RewindMode,
     ) -> Result<RewindOutcome, DevCodeError> {
-        let source = if self.full_history.is_empty() {
-            self.history.clone()
-        } else {
-            self.full_history.clone()
-        };
+        let source = self.full_history();
         if turn == 0 || turn > self.turn_snapshots.len() {
             return Err(DevCodeError::Config(format!(
                 "turn {turn} out of range (1..={})",
@@ -1068,27 +1055,16 @@ impl Session {
                 };
                 let next_snapshots = self.turn_snapshots[..branch_turn].to_vec();
                 let fork_turns = saved_turns_for(&next_snapshots, &truncated_full, &truncated_full);
-                let fork_id = loop {
-                    let candidate = conversation::new_id();
-                    match conversation::save_record(
-                        &self.root,
-                        &conversation::SaveRecord {
-                            id: &candidate,
-                            title: &title,
-                            messages: &truncated_full,
-                            tasks: &restored_tasks,
-                            tool_results: &kept_results,
-                            parent_id: Some(&parent),
-                            branched_at_turn: Some(branch_turn),
-                            turn_boundaries: &fork_turns,
-                        },
-                        true,
-                    ) {
-                        Ok(()) => break candidate,
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                        Err(e) => return Err(DevCodeError::Config(e.to_string())),
-                    }
-                };
+                let fork_id = self.save_fork(&conversation::SaveRecord {
+                    id: "",
+                    title: &title,
+                    messages: &truncated_full,
+                    tasks: &restored_tasks,
+                    tool_results: &kept_results,
+                    parent_id: Some(&parent),
+                    branched_at_turn: Some(branch_turn),
+                    turn_boundaries: &fork_turns,
+                })?;
                 self.conversation = fork_id.clone();
                 self.parent_id = Some(parent);
                 self.branched_at_turn = Some(branch_turn);
@@ -1298,13 +1274,8 @@ impl Session {
             ));
         }
         let mut body = String::new();
-        let messages = if self.full_history.is_empty() {
-            &self.history
-        } else {
-            &self.full_history
-        };
         let mut result_index = 0;
-        for message in messages {
+        for message in self.full_history() {
             match message.role {
                 agent::Role::User => {
                     body.push_str(&format!(
@@ -1392,9 +1363,6 @@ impl Session {
         self.model.take();
         Ok(())
     }
-    pub fn has_provider(&self) -> bool {
-        self.config.provider.is_some()
-    }
     fn model(&self) -> &dyn agent::Model {
         match self.model.get_or_init(|| {
             configured_model(&self.config).map_err(|e| UnavailableModel(e.to_string()))
@@ -1416,12 +1384,7 @@ impl Session {
         credentials::config_dir()
             .ok()
             .and_then(|dir| model_catalog::load(&dir, provider))
-            .map(|cache| {
-                model_catalog::chat_models(cache.entries)
-                    .into_iter()
-                    .map(|e| e.id)
-                    .collect()
-            })
+            .map(|cache| chat_model_ids(cache.entries))
             .unwrap_or_default()
     }
 
@@ -1513,10 +1476,7 @@ impl Session {
                     .model()
                     .list_model_entries()
                     .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                Ok(model_catalog::chat_models(entries)
-                    .into_iter()
-                    .map(|entry| entry.id)
-                    .collect())
+                Ok(chat_model_ids(entries))
             }
         }
     }
@@ -1529,17 +1489,14 @@ impl Session {
                 if let Some(provider) = &self.config.provider {
                     let _ = model_catalog::save(dir, provider, entries.clone());
                 }
-                Ok(model_catalog::chat_models(entries)
-                    .into_iter()
-                    .map(|entry| entry.id)
-                    .collect())
+                Ok(chat_model_ids(entries))
             }
             Err(err) => {
                 if let Some(provider) = &self.config.provider {
                     if let Some(cached) = model_catalog::load_stale_fallback(dir, provider) {
-                        let filtered = model_catalog::chat_models(cached.entries);
-                        if !filtered.is_empty() {
-                            return Ok(filtered.into_iter().map(|entry| entry.id).collect());
+                        let ids = chat_model_ids(cached.entries);
+                        if !ids.is_empty() {
+                            return Ok(ids);
                         }
                     }
                 }
@@ -1602,7 +1559,7 @@ impl Session {
         }
         Ok(warning)
     }
-    /// Sets or clears reasoning effort (low, medium, high). Session only; Gemini endpoint only.
+    /// Sets or clears reasoning effort (low, medium, high). Session only.
     pub fn set_effort(&mut self, level: Option<&str>) -> Result<Option<String>, DevCodeError> {
         let mut provider = self.config.provider.clone().ok_or_else(|| {
             DevCodeError::Config("no provider configured; run /provider first".into())
@@ -1705,16 +1662,6 @@ impl Session {
             active,
             &oauth_slots,
         ))
-    }
-    /// True when a non-empty stored key or OAuth grant is available for `connector`.
-    pub fn has_stored_key(&self, connector: &str) -> bool {
-        credentials::config_dir().ok().is_some_and(|dir| {
-            credentials::stored_key(&dir, connector)
-                .ok()
-                .flatten()
-                .is_some()
-                || auth::has_oauth_for(&dir, connector)
-        })
     }
     pub fn connect(&mut self, name: Option<&str>) -> Result<(), DevCodeError> {
         use std::io::IsTerminal;
@@ -2069,27 +2016,21 @@ fn auth(
                     } else {
                         let url = auth::authorize_url_for(&client, &pkce, &client.redirect_uri);
                         eprintln!("Visit this URL, then paste the authorization code:\n{url}");
-                        let code = if *with_stdin {
-                            let mut code = String::new();
-                            stdin
-                                .lock()
-                                .read_line(&mut code)
-                                .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                            code.trim().to_string()
-                        } else if stdin.is_terminal() {
+                        if !*with_stdin {
+                            if !stdin.is_terminal() {
+                                return Err(DevCodeError::Config(
+                                    "use --with-stdin when no TTY is available".into(),
+                                ));
+                            }
                             guard::tty::discard_pending_input()
                                 .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                            let mut code = String::new();
-                            stdin
-                                .lock()
-                                .read_line(&mut code)
-                                .map_err(|e| DevCodeError::Config(e.to_string()))?;
-                            code.trim().to_string()
-                        } else {
-                            return Err(DevCodeError::Config(
-                                "use --with-stdin when no TTY is available".into(),
-                            ));
-                        };
+                        }
+                        let mut code = String::new();
+                        stdin
+                            .lock()
+                            .read_line(&mut code)
+                            .map_err(|e| DevCodeError::Config(e.to_string()))?;
+                        let code = code.trim();
                         if code.is_empty() {
                             return Err(DevCodeError::Config(
                                 "authorization code cannot be empty".into(),
@@ -2098,7 +2039,7 @@ fn auth(
                         auth::login_oauth_with_redirect(
                             &absolute,
                             &name,
-                            &code,
+                            code,
                             &pkce,
                             &client,
                             &client.redirect_uri,
@@ -2158,7 +2099,7 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
             .base_url
             .contains("generativelanguage.googleapis.com")
         || provider.base_url.contains("cloudcode-pa.googleapis.com");
-    let model: Box<dyn agent::Model> = match provider.kind {
+    Ok(match provider.kind {
         config::ProviderKind::OpenaiCompat if is_gemini => {
             let oauth_selected = credentials::config_dir()
                 .ok()
@@ -2167,7 +2108,7 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
                 .is_some_and(|slot| slot == auth::OAUTH_SLOT);
             if oauth_selected {
                 Box::new(
-                    agent::code_assist::CodeAssist::new(provider.clone())
+                    agent::code_assist::CodeAssist::new(provider)
                         .map_err(|e| DevCodeError::Config(e.to_string()))?,
                 )
             } else {
@@ -2179,7 +2120,7 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
                             .is_some_and(|dir| auth::has_oauth_for(&dir, "gemini"));
                         if has_oauth {
                             Box::new(
-                                agent::code_assist::CodeAssist::new(provider.clone())
+                                agent::code_assist::CodeAssist::new(provider)
                                     .map_err(|e| DevCodeError::Config(e.to_string()))?,
                             )
                         } else {
@@ -2190,15 +2131,14 @@ fn build_model(provider: config::ProviderConfig) -> Result<Box<dyn agent::Model>
             }
         }
         config::ProviderKind::OpenaiCompat => Box::new(
-            agent::openai_compat::OpenAiCompat::new(provider.clone())
+            agent::openai_compat::OpenAiCompat::new(provider)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?,
         ),
         config::ProviderKind::Anthropic => Box::new(
-            agent::anthropic::Anthropic::new(provider.clone())
+            agent::anthropic::Anthropic::new(provider)
                 .map_err(|e| DevCodeError::Config(e.to_string()))?,
         ),
-    };
-    Ok(model)
+    })
 }
 
 #[cfg(test)]
