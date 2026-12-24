@@ -215,12 +215,19 @@ fn rollback_locked(
     for &id in &steps_to_rollback {
         let m = load_manifest(root, session_id, id)?;
         if m.rollback.as_deref() == Some("unavailable") {
+            let recovery = crate::state::dir(root)
+                .join("recovery")
+                .join(session_id)
+                .join(format!("{id}.json"));
             return Err(ManifestError::Conflict {
                 path: PathBuf::from("<workspace>"),
-                reason: format!(
-                    "step {} ran under OVERRIDE_NO_SNAPSHOT (rollback: unavailable)",
-                    m.step_id
-                ),
+                reason: if recovery.exists() {
+                    format!(
+                        "changes of step {id} could not be recorded (rollback: unavailable); extract the earlier files with `devcode recover {session_id} {id}`"
+                    )
+                } else {
+                    format!("step {id} ran under OVERRIDE_NO_SNAPSHOT (rollback: unavailable)")
+                },
             });
         }
         manifests.push(m);

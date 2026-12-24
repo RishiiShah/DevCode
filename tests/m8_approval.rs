@@ -807,3 +807,53 @@ fn failed_edits_leave_no_incomplete_manifest() {
         "before\n"
     );
 }
+
+#[test]
+fn command_writing_over_the_blob_budget_is_recorded_and_rolled_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("a"), "original").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let result = execute_guarded_command(
+        root,
+        "python3 -c 'open(\"a\",\"w\").write(\"changed\"); [open(f\"big{i}\",\"wb\").write(bytes([i])*9000000) for i in range(7)]'",
+        "over-budget",
+        1,
+        60,
+        &mut prompt,
+        &mut log,
+    )
+    .unwrap();
+    assert_eq!(result.reconciled.unwrap().created.len(), 7);
+    let report = devcode::manifest::rollback(root, "over-budget", None).unwrap();
+    assert_eq!(report.removed_paths.len(), 7);
+    assert_eq!(fs::read(root.join("a")).unwrap(), b"original");
+    assert!(!root.join("big0").exists());
+}
+
+#[test]
+fn unreconciled_command_step_refuses_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("a"), "original").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    execute_guarded_command(
+        root,
+        "python3 -c 'from pathlib import Path; [Path(str(i)).touch() for i in range(5001)]'",
+        "unreconciled",
+        1,
+        30,
+        &mut prompt,
+        &mut log,
+    )
+    .unwrap_err();
+    assert!(log
+        .entries
+        .iter()
+        .any(|e| e.kind == devcode::gate::ToolKind::CommandFileChange));
+    let error = rollback_latest(root, None).unwrap_err().to_string();
+    assert!(error.contains("devcode recover unreconciled 1"), "{error}");
+    assert!(devcode::manifest::recover_snapshot(root, "unreconciled", 1).is_ok());
+}

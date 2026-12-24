@@ -10,6 +10,7 @@ use crate::agent::{Tool, ToolRegistry};
 use crate::approval::{check_shell_command, save_reconciled_changes, CommandCheck};
 use crate::gate::tool_log::ToolLog;
 
+use crate::manifest::snapshot::snapshot_after_command;
 use crate::manifest::{reconcile, snapshot_guard_set, GuardSetSnapshot, StateLock};
 use crate::tools::mutate::MutationContext;
 use serde::Deserialize;
@@ -151,7 +152,7 @@ impl Managed {
         self.closed = Some(code);
         let keep = format!("recovery data kept at {}", self.before_path.display());
         let _lock = StateLock::shared(&self.root).map_err(|e| format!("{e}; {keep}"))?;
-        let after = snapshot_guard_set(&self.root, Some(&self.before))
+        let after = snapshot_after_command(&self.root, &self.before)
             .map_err(|e| format!("reconcile failed: {e}; {keep}"))?;
         let rec = reconcile(&self.before, &after);
         let ts = now_ms();
@@ -160,10 +161,10 @@ impl Managed {
             &self.session,
             self.step,
             &self.before,
+            &after,
             &rec,
             ts,
             log,
-            &self.before_path,
         )
         .map_err(|e| format!("{e}; {keep}"))?;
         let mut changed: Vec<String> = Vec::new();

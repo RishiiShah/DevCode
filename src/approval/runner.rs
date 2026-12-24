@@ -4,8 +4,10 @@ use crate::gate::tool_log::ToolLog;
 use crate::guard::path::check_write_path;
 use crate::guard::process::{run_command, DEFAULT_OUT_CAP};
 use crate::guard::GuardError;
-use crate::manifest::record::{capture, record_path, save_manifest, PathRecord, StepManifest};
-use crate::manifest::snapshot::{reconcile, snapshot_guard_set, GuardSetSnapshot, ReconcileResult};
+use crate::manifest::record::{capture, save_manifest, PathRecord, StepManifest};
+use crate::manifest::snapshot::{
+    reconcile, snapshot_after_command, snapshot_guard_set, GuardSetSnapshot, ReconcileResult,
+};
 use crate::manifest::ManifestError;
 use std::fmt;
 use std::fs;
@@ -370,28 +372,38 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     })?;
 
     let after_lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
-    let snap_after =
-        snapshot_guard_set(root, Some(&snap_before)).map_err(|e| ExecutionError::Recovery {
-            path: recovery_path.clone(),
-            reason: e.to_string(),
-        })?;
-    let rec = reconcile(&snap_before, &snap_after);
-
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-
-    save_reconciled_changes(
-        root,
-        session_id,
-        step_id,
-        &snap_before,
-        &rec,
-        ts,
-        tool_log,
-        &recovery_path,
-    )?;
+    let reconciled = snapshot_after_command(root, &snap_before).and_then(|snap_after| {
+        let rec = reconcile(&snap_before, &snap_after);
+        save_reconciled_changes(
+            root,
+            session_id,
+            step_id,
+            &snap_before,
+            &snap_after,
+            &rec,
+            ts,
+            tool_log,
+        )?;
+        Ok(rec)
+    });
+    let rec = match reconciled {
+        Ok(rec) => rec,
+        Err(e) => {
+            return Err(save_unreconciled(
+                root,
+                session_id,
+                step_id,
+                ts,
+                tool_log,
+                &recovery_path,
+                &e,
+            ))
+        }
+    };
     fs::remove_file(&recovery_path).map_err(ExecutionError::Io)?;
     drop(after_lock);
     tool_log.record_command(
@@ -408,6 +420,38 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     })
 }
 
+/// Marks a step whose changes could not be recorded, so rollback refuses it instead of reporting
+/// success. The pre-command snapshot stays available to `devcode recover`.
+fn save_unreconciled(
+    root: &Path,
+    session_id: &str,
+    step_id: usize,
+    ts: u64,
+    tool_log: &mut ToolLog,
+    recovery_path: &Path,
+    error: &ManifestError,
+) -> ExecutionError {
+    tool_log.record_command_file_change("<UNRECONCILED>", ts);
+    let saved = save_manifest(
+        root,
+        &StepManifest {
+            session_id: session_id.to_string(),
+            step_id,
+            timestamp: ts,
+            pre_state: Vec::new(),
+            post_state: Some(Vec::new()),
+            rollback: Some("unavailable".to_string()),
+        },
+    );
+    ExecutionError::Recovery {
+        path: recovery_path.to_path_buf(),
+        reason: match saved {
+            Ok(()) => error.to_string(),
+            Err(e) => format!("{error}; step record not saved: {e}"),
+        },
+    }
+}
+
 /// Shared by guarded commands and managed processes. Writes nothing when no path changed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_reconciled_changes(
@@ -415,102 +459,57 @@ pub(crate) fn save_reconciled_changes(
     session_id: &str,
     step_id: usize,
     snap_before: &GuardSetSnapshot,
+    snap_after: &GuardSetSnapshot,
     rec: &ReconcileResult,
     ts: u64,
     tool_log: &mut ToolLog,
-    recovery_path: &Path,
-) -> Result<(), ExecutionError> {
-    let has_mutations =
-        !rec.created.is_empty() || !rec.modified.is_empty() || !rec.deleted.is_empty();
-    if has_mutations {
-        let mut pre_state = Vec::new();
-        let mut post_state = Vec::new();
-
-        for p in &rec.created {
-            pre_state.push(PathRecord {
-                path: p.clone(),
-                exists: false,
-                file_type: None,
-                symlink_target: None,
-                mode: None,
-                sha256: None,
-                blob_ref: None,
-            });
-            post_state.push(record_path(root, p).map_err(|e| ExecutionError::Recovery {
-                path: recovery_path.to_path_buf(),
-                reason: e.to_string(),
-            })?);
-            if crate::gate::is_generated_artifact(p) {
-                tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
-            } else {
-                tool_log.record_command_file_change(&p.to_string_lossy(), ts);
-            }
+) -> Result<(), ManifestError> {
+    let changed: Vec<&PathBuf> = rec
+        .created
+        .iter()
+        .chain(&rec.modified)
+        .chain(&rec.deleted)
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for p in &changed {
+        if crate::gate::is_generated_artifact(p) {
+            tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
+        } else {
+            tool_log.record_command_file_change(&p.to_string_lossy(), ts);
         }
-
-        for p in &rec.modified {
-            let fp = snap_before.files.get(p);
-            pre_state.push(PathRecord {
-                path: p.clone(),
-                exists: true,
-                file_type: fp.map(|f| f.file_type),
-                symlink_target: fp.and_then(|f| f.symlink_target.clone()),
-                mode: fp.map(|f| f.mode),
-                sha256: fp.and_then(|f| f.sha256.clone()),
-                blob_ref: fp.and_then(|f| f.sha256.clone()),
-            });
-            post_state.push(record_path(root, p).map_err(|e| ExecutionError::Recovery {
-                path: recovery_path.to_path_buf(),
-                reason: e.to_string(),
-            })?);
-            if crate::gate::is_generated_artifact(p) {
-                tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
-            } else {
-                tool_log.record_command_file_change(&p.to_string_lossy(), ts);
-            }
-        }
-
-        for p in &rec.deleted {
-            let fp = snap_before.files.get(p);
-            pre_state.push(PathRecord {
-                path: p.clone(),
-                exists: true,
-                file_type: fp.map(|f| f.file_type),
-                symlink_target: fp.and_then(|f| f.symlink_target.clone()),
-                mode: fp.map(|f| f.mode),
-                sha256: fp.and_then(|f| f.sha256.clone()),
-                blob_ref: fp.and_then(|f| f.sha256.clone()),
-            });
-            post_state.push(PathRecord {
-                path: p.clone(),
-                exists: false,
-                file_type: None,
-                symlink_target: None,
-                mode: None,
-                sha256: None,
-                blob_ref: None,
-            });
-            if crate::gate::is_generated_artifact(p) {
-                tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
-            } else {
-                tool_log.record_command_file_change(&p.to_string_lossy(), ts);
-            }
-        }
-
-        let manifest = StepManifest {
+    }
+    let records = |snapshot: &GuardSetSnapshot| {
+        changed
+            .iter()
+            .map(|p| snapshot_record(snapshot, p))
+            .collect()
+    };
+    save_manifest(
+        root,
+        &StepManifest {
             session_id: session_id.to_string(),
             step_id,
             timestamp: ts,
-            pre_state,
-            post_state: Some(post_state),
+            pre_state: records(snap_before),
+            post_state: Some(records(snap_after)),
             rollback: None,
-        };
-        save_manifest(root, &manifest).map_err(|e| ExecutionError::Recovery {
-            path: recovery_path.to_path_buf(),
-            reason: e.to_string(),
-        })?;
-    }
+        },
+    )
+}
 
-    Ok(())
+fn snapshot_record(snapshot: &GuardSetSnapshot, path: &Path) -> PathRecord {
+    let fp = snapshot.files.get(path);
+    PathRecord {
+        path: path.to_path_buf(),
+        exists: fp.is_some(),
+        file_type: fp.map(|f| f.file_type),
+        symlink_target: fp.and_then(|f| f.symlink_target.clone()),
+        mode: fp.map(|f| f.mode),
+        sha256: fp.and_then(|f| f.sha256.clone()),
+        blob_ref: fp.and_then(|f| f.sha256.clone()),
+    }
 }
 
 pub fn apply_guarded_file_edit<R: BufRead, W: Write>(

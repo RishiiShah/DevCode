@@ -165,6 +165,23 @@ pub fn snapshot_guard_set(
     root: &Path,
     previous: Option<&GuardSetSnapshot>,
 ) -> Result<GuardSetSnapshot, ManifestError> {
+    take_snapshot(root, previous, true)
+}
+
+/// Snapshots the state after a command. The command already ran, so new content beyond the blob
+/// budget is hashed but not stored: rollback needs only the hash of a post-state.
+pub(crate) fn snapshot_after_command(
+    root: &Path,
+    before: &GuardSetSnapshot,
+) -> Result<GuardSetSnapshot, ManifestError> {
+    take_snapshot(root, Some(before), false)
+}
+
+fn take_snapshot(
+    root: &Path,
+    previous: Option<&GuardSetSnapshot>,
+    enforce_blob_budget: bool,
+) -> Result<GuardSetSnapshot, ManifestError> {
     let builder = guard_set_walker(root);
     let existing_blobs = load_existing_blobs(&crate::state::dir(root).join("blobs"));
 
@@ -337,6 +354,7 @@ pub fn snapshot_guard_set(
                             blobs_dir.as_deref().expect("blobs_dir"),
                             &known_blobs,
                             &budget_counter,
+                            enforce_blob_budget,
                         )
                     };
                     if let Ok(mut slot) = results[idx].lock() {
@@ -401,6 +419,7 @@ fn process_regular_file(
     blobs_dir: &Path,
     known_blobs: &Mutex<std::collections::HashSet<String>>,
     budget_counter: &AtomicU64,
+    enforce_blob_budget: bool,
 ) -> Result<(PathBuf, FileFingerprint), ManifestError> {
     let content = fs::read(&item.full_path).map_err(|source| ManifestError::UnreadableFile {
         path: item.rel_path.clone(),
@@ -409,9 +428,13 @@ fn process_regular_file(
     let len = content.len() as u64;
     let hash = hash_bytes(&content);
     // Count only unique newly stored blob bytes (ARCH §6.4.5).
-    if store_blob_batched(blobs_dir, &hash, &content, known_blobs)? {
+    let over_budget =
+        budget_counter.load(Ordering::Relaxed).saturating_add(len) > MAX_TOTAL_BLOB_BYTES;
+    if (enforce_blob_budget || !over_budget)
+        && store_blob_batched(blobs_dir, &hash, &content, known_blobs)?
+    {
         let prev = budget_counter.fetch_add(len, Ordering::Relaxed);
-        if prev.saturating_add(len) > MAX_TOTAL_BLOB_BYTES {
+        if enforce_blob_budget && prev.saturating_add(len) > MAX_TOTAL_BLOB_BYTES {
             return Err(ManifestError::BudgetExceeded(
                 "total blob bytes exceeded ceiling of 50 MB".to_string(),
             ));

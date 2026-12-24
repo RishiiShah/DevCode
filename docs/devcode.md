@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.11-draft
+REVISION       : 0.4.12-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -492,6 +492,8 @@ Windows 11 native (x86_64) rules:
 
 **Post-command reconciliation**:
 1. Re-fingerprint the guard set; hash only changed paths. Record created, modified, and deleted paths as the step's post-state.
+   - The blob budget does not stop this step, because the command already ran. Hash new content over the budget without storing it; rollback needs only the post-state hash.
+   - If reconciliation still fails (file cap, unreadable file), save the step as `rollback: unavailable` and keep its recovery snapshot. Rollback refuses the step and names `devcode recover`.
 2. If any tracked or guard-set source or configuration file changed, invalidate all prior verification results (PRD Gates 1–5). Assign the batch to Class A and re-run gates.
 3. Rollback restores shell-changed paths from the stored blobs under the FR-3.4 preflight. This uses post-state comparison and reverse order, never `HEAD` or the index. Remove shell-created files only if they remain unchanged since the command.
 4. Rollback does not restore derived artifacts in ignored paths. Clean them with project commands (`cargo clean`, `npm run clean`), never `git clean -fd`.
