@@ -3,7 +3,7 @@ use devcode::Profile;
 #[test]
 fn profile_prompts_keep_reply_and_test_rules() {
     for profile in [Profile::Ask, Profile::Plan, Profile::Build] {
-        let prompt = profile.system_prompt();
+        let prompt = profile.system_prompt_for(None);
         for rule in [
             "one short line",
             "no lists of what you can do",
@@ -13,7 +13,6 @@ fn profile_prompts_keep_reply_and_test_rules() {
         }
     }
     for prompt in [
-        Profile::Build.system_prompt(),
         Profile::Build.system_prompt_for(None),
         Profile::Build.system_prompt_for(Some("cargo test")),
     ] {

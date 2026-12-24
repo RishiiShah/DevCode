@@ -185,18 +185,6 @@ fn read_saved(path: &Path) -> std::io::Result<Saved> {
     Ok(saved)
 }
 
-pub fn load_archive(root: &Path, id: &str) -> std::io::Result<Vec<Message>> {
-    load_archive_with_metadata(root, id).map(|(messages, _)| messages)
-}
-
-pub fn load_archive_with_metadata(
-    root: &Path,
-    id: &str,
-) -> std::io::Result<(Vec<Message>, Vec<SavedToolResult>)> {
-    let (messages, tool_results, _) = load_archive_with_turns(root, id)?;
-    Ok((messages, tool_results))
-}
-
 pub fn load_archive_with_turns(
     root: &Path,
     id: &str,
@@ -242,41 +230,16 @@ pub fn title_for(prompt: &str) -> String {
 
 /// Writes the conversation (temp file, then rename, so a crash never leaves half a file).
 pub fn save(root: &Path, id: &str, title: &str, messages: &[Message]) -> std::io::Result<()> {
-    save_with_metadata(root, id, title, messages, &TaskList::default(), &[])
-}
-
-pub fn save_with_metadata(
-    root: &Path,
-    id: &str,
-    title: &str,
-    messages: &[Message],
-    tasks: &TaskList,
-    tool_results: &[SavedToolResult],
-) -> std::io::Result<()> {
-    save_with_lineage(root, id, title, messages, tasks, tool_results, None, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn save_with_lineage(
-    root: &Path,
-    id: &str,
-    title: &str,
-    messages: &[Message],
-    tasks: &TaskList,
-    tool_results: &[SavedToolResult],
-    parent_id: Option<&str>,
-    branched_at_turn: Option<usize>,
-) -> std::io::Result<()> {
     save_record(
         root,
         &SaveRecord {
             id,
             title,
             messages,
-            tasks,
-            tool_results,
-            parent_id,
-            branched_at_turn,
+            tasks: &TaskList::default(),
+            tool_results: &[],
+            parent_id: None,
+            branched_at_turn: None,
             turn_boundaries: &[],
         },
         false,
@@ -302,36 +265,6 @@ pub fn save_record(root: &Path, rec: &SaveRecord<'_>, create_only: bool) -> std:
     let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
     let filename = format!("{}.json", rec.id);
     atomic_write(&dir, &filename, &json, create_only)
-}
-
-pub fn load(root: &Path, id: &str) -> std::io::Result<(String, String, Vec<Message>)> {
-    let (id, title, messages, _) = load_with_tasks(root, id)?;
-    Ok((id, title, messages))
-}
-
-pub fn load_with_tasks(
-    root: &Path,
-    id: &str,
-) -> std::io::Result<(String, String, Vec<Message>, TaskList)> {
-    let (id, title, messages, tasks, _) = load_with_metadata(root, id)?;
-    Ok((id, title, messages, tasks))
-}
-
-pub type ConversationWithMetadata = (String, String, Vec<Message>, TaskList, Vec<SavedToolResult>);
-
-pub type ConversationWithLineage = (ConversationWithMetadata, Option<String>, Option<usize>);
-
-pub fn load_with_metadata(root: &Path, id: &str) -> std::io::Result<ConversationWithMetadata> {
-    load_with_lineage(root, id).map(|(meta, _, _)| meta)
-}
-
-pub fn load_with_lineage(root: &Path, id: &str) -> std::io::Result<ConversationWithLineage> {
-    let rec = load_record(root, id)?;
-    Ok((
-        (rec.id, rec.title, rec.messages, rec.tasks, rec.tool_results),
-        rec.parent_id,
-        rec.branched_at_turn,
-    ))
 }
 
 pub fn load_record(root: &Path, id: &str) -> std::io::Result<LoadedRecord> {

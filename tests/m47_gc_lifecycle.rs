@@ -101,7 +101,6 @@ fn dry_run_reports_identical_pruning_without_mutating_state() {
             dry_run: true,
             manifests_removed: 1,
             manifests_kept: 20,
-            recovery_removed: 0,
             blobs_removed: 1,
             blobs_kept: 21,
         }

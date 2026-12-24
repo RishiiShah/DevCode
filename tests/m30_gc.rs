@@ -83,7 +83,6 @@ fn gc_prunes_completed_steps_outside_last_twenty_and_keeps_incomplete() {
             dry_run: false,
             manifests_removed: 1,
             manifests_kept: 21,
-            recovery_removed: 0,
             blobs_removed: 1,
             blobs_kept: 21,
         }
@@ -133,7 +132,6 @@ fn gc_keeps_aged_unresolved_recovery_snapshots_and_their_blobs() {
     age(&path, 30 * DAY);
 
     let report = gc_dir(state, NOW, RETENTION_SECS).unwrap();
-    assert_eq!(report.recovery_removed, 0);
     assert_eq!(report.blobs_removed, 0);
     assert_eq!(report.blobs_kept, 1);
     assert!(path.exists());

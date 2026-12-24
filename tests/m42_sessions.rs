@@ -138,25 +138,30 @@ fn save_load_preserves_tool_outcomes_and_loads_old_records() {
         preview: "edited".into(),
         diff: Some("-old\n+new\n".into()),
     }];
-    conversation::save_with_metadata(
+    conversation::save_record(
         dir.path(),
-        &id,
-        "task",
-        &messages,
-        &Default::default(),
-        &results,
+        &conversation::SaveRecord {
+            id: &id,
+            title: "task",
+            messages: &messages,
+            tasks: &Default::default(),
+            tool_results: &results,
+            parent_id: None,
+            branched_at_turn: None,
+            turn_boundaries: &[],
+        },
+        false,
     )
     .unwrap();
-    let (_, _, loaded_messages, _, loaded_results) =
-        conversation::load_with_metadata(dir.path(), &id).unwrap();
-    assert_eq!(loaded_messages, messages);
-    assert_eq!(loaded_results, results);
+    let loaded = conversation::load_record(dir.path(), &id).unwrap();
+    assert_eq!(loaded.messages, messages);
+    assert_eq!(loaded.tool_results, results);
 
     let old = conversation::new_id();
     conversation::save(dir.path(), &old, "old", &[Message::user("hello")]).unwrap();
-    assert!(conversation::load_with_metadata(dir.path(), &old)
+    assert!(conversation::load_record(dir.path(), &old)
         .unwrap()
-        .4
+        .tool_results
         .is_empty());
 }
 
@@ -172,8 +177,10 @@ fn fork_copies_session_and_archived_history_without_replacing_source() {
     let fork_id = resumed.fork("").unwrap();
     assert_ne!(fork_id, source.id);
     assert_eq!(
-        conversation::load(root, &source.id).unwrap().2,
-        conversation::load(root, &fork_id).unwrap().2
+        conversation::load_record(root, &source.id)
+            .unwrap()
+            .messages,
+        conversation::load_record(root, &fork_id).unwrap().messages
     );
     assert_eq!(conversation::list(root).len(), 2);
 
@@ -188,7 +195,12 @@ fn fork_copies_session_and_archived_history_without_replacing_source() {
     reopened.resume(&id).unwrap();
     assert_eq!(reopened.full_history()[0].content, "prior");
     assert!(reopened.full_history().iter().any(|m| m.content == "next"));
-    assert_eq!(conversation::load_archive(root, "source").unwrap(), full);
+    assert_eq!(
+        conversation::load_archive_with_turns(root, "source")
+            .unwrap()
+            .0,
+        full
+    );
 }
 
 #[test]
@@ -487,9 +499,9 @@ fn steering_and_compact_keep_rewind_lineage_and_propagate_archive_errors() {
         let child_id = s.rewind_to(2, RewindMode::Fork).unwrap().forked_id.unwrap();
         s.add_task(TaskItem::new("manual", "keep lineage")).unwrap();
         assert!(s.compact().unwrap().compacted);
-        let (_, parent, branch) = conversation::load_with_lineage(root, &child_id).unwrap();
-        assert_eq!(parent.as_deref(), Some(parent_id.as_str()));
-        assert_eq!(branch, Some(1));
+        let child = conversation::load_record(root, &child_id).unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(parent_id.as_str()));
+        assert_eq!(child.branched_at_turn, Some(1));
 
         s.resume(&parent_id).unwrap();
         s.compact().unwrap();
@@ -581,8 +593,8 @@ fn reading_legacy_chats_repairs_permissions_without_following_links() {
     for path in [&chat, &archive] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
-    conversation::load(root.path(), "chat").unwrap();
-    conversation::load_archive(root.path(), "chat").unwrap();
+    conversation::load_record(root.path(), "chat").unwrap();
+    conversation::load_archive_with_turns(root.path(), "chat").unwrap();
     for path in [&chat, &archive] {
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
@@ -590,10 +602,10 @@ fn reading_legacy_chats_repairs_permissions_without_following_links() {
     std::fs::rename(&chat, &target).unwrap();
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
     symlink(&target, &chat).unwrap();
-    assert!(conversation::load(root.path(), "chat").is_err());
+    assert!(conversation::load_record(root.path(), "chat").is_err());
     std::fs::remove_file(&chat).unwrap();
     std::fs::hard_link(&target, &chat).unwrap();
-    assert!(conversation::load(root.path(), "chat").is_err());
+    assert!(conversation::load_record(root.path(), "chat").is_err());
     assert_eq!(
         target.metadata().unwrap().permissions().mode() & 0o777,
         0o644

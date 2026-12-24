@@ -41,17 +41,13 @@ impl Profile {
         }
     }
 
-    pub fn system_prompt(&self) -> String {
-        format!("{}\n{}", self.role_prompt(None), STYLE_RULES)
-    }
-
     /// Profile system prompt specialized for the active project configuration (omits inapplicable
     /// rules such as configured-test-command instructions when no test command is set).
     pub fn system_prompt_for(&self, test_command: Option<&str>) -> String {
-        format!("{}\n{}", self.role_prompt(Some(test_command)), STYLE_RULES)
+        format!("{}\n{}", self.role_prompt(test_command), STYLE_RULES)
     }
 
-    fn role_prompt(&self, test_command: Option<Option<&str>>) -> String {
+    fn role_prompt(&self, test_command: Option<&str>) -> String {
         match self {
             Profile::Ask => {
                 "You are DevCode in 'ask' mode. You answer questions about the codebase using read-only tools.\n\
@@ -77,9 +73,8 @@ impl Profile {
                      First reproduce bugs with a failing test. Reuse adequate coverage and never weaken assertions. ",
                 );
                 match test_command {
-                    Some(Some(cmd)) => prompt.push_str(&format!("Configured test command: {cmd}\nRequired: run it before editing and again after the last edit.")),
-                    Some(None) => prompt.push_str("Discover and run relevant project tests or a direct behavior check."),
-                    None => prompt.push_str("When a test command is configured, run it before editing and again after the last edit. Otherwise run relevant project checks."),
+                    Some(cmd) => prompt.push_str(&format!("Configured test command: {cmd}\nRequired: run it before editing and again after the last edit.")),
+                    None => prompt.push_str("Discover and run relevant project tests or a direct behavior check."),
                 }
                 prompt.push_str(" Run applicable lint and type checks. Report checks run, results and remaining gaps.");
                 prompt

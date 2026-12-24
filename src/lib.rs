@@ -1091,10 +1091,9 @@ impl Session {
                 let archive_path = conversation::archive_path(&self.root, &self.conversation);
                 let archive_exists = archive_path.exists();
                 if archive_exists {
-                    conversation::load_archive_with_metadata(&self.root, &self.conversation)
-                        .map_err(|e| {
-                            DevCodeError::Config(format!("failed to verify rewind archive: {e}"))
-                        })?;
+                    conversation::load_archive_with_turns(&self.root, &self.conversation).map_err(
+                        |e| DevCodeError::Config(format!("failed to verify rewind archive: {e}")),
+                    )?;
                 }
                 let prev_conv = std::fs::read(&conv_path).ok();
                 let prev_archive = archive_exists

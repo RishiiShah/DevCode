@@ -125,9 +125,9 @@ fn task_states_persist_across_compaction_and_session_resume() {
     let list = session.conversations();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].unfinished_tasks, 3);
-    let (_, _, compacted_msgs, _) =
-        devcode::conversation::load_with_tasks(dir.path(), &list[0].id).unwrap();
-    let summary_text = compacted_msgs
+    let compacted = devcode::conversation::load_record(dir.path(), &list[0].id).unwrap();
+    let summary_text = compacted
+        .messages
         .into_iter()
         .map(|m| m.content)
         .collect::<Vec<_>>()

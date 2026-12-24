@@ -101,7 +101,6 @@ pub enum GateError {
     TestCommandNotRun,
     TestCommandStale,
     TestCommandFailed(i32),
-    NoTestCommandConfigured,
     SuspiciousTestChange(String),
     PolicyTampering(String),
     DuplicateDefinition(String),
@@ -140,12 +139,6 @@ impl fmt::Display for GateError {
                     code
                 )
             }
-            GateError::NoTestCommandConfigured => {
-                write!(
-                    f,
-                    "gate rejected: no test command configured for Class A change"
-                )
-            }
             GateError::SuspiciousTestChange(msg) => {
                 write!(f, "gate rejected (suspicious test weakening): {}", msg)
             }
@@ -169,35 +162,25 @@ impl GateError {
                 None => self.to_string(),
             };
         }
-        if matches!(
+        if !matches!(
             self,
-            Self::TestCommandNotRun | Self::NoTestCommandConfigured
-        ) && command.is_none()
-        {
-            let next = match crate::config::detect_test_command(root) {
-                Some(cmd) => {
-                    format!("Review `{cmd}` and set verification.test_command in .devcode.json.")
-                }
-                None => {
-                    "Set verification.test_command in .devcode.json to the project's test command."
-                        .to_string()
-                }
-            };
-            return format!("No test command is configured. {next}");
+            Self::TestCommandNotRun | Self::TestCommandStale | Self::TestCommandFailed(_)
+        ) {
+            return self.to_string();
         }
-        let next = match self {
-            Self::TestCommandNotRun | Self::TestCommandStale | Self::TestCommandFailed(_) => {
-                command.map(|cmd| format!("Run `{cmd}` after the last edit and ensure it passes."))
-            }
-            _ => return self.to_string(),
-        };
-        let next = next.unwrap_or_else(|| match crate::config::detect_test_command(root) {
+        if let Some(cmd) = command {
+            return format!("{self}. Run `{cmd}` after the last edit and ensure it passes.");
+        }
+        let next = match crate::config::detect_test_command(root) {
             Some(cmd) => {
                 format!("Review `{cmd}` and set verification.test_command in .devcode.json.")
             }
             None => "Set verification.test_command in .devcode.json to the project's test command."
                 .to_string(),
-        });
+        };
+        if matches!(self, Self::TestCommandNotRun) {
+            return format!("No test command is configured. {next}");
+        }
         format!("{self}. {next}")
     }
 }

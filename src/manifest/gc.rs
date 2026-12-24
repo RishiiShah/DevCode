@@ -20,7 +20,6 @@ pub struct GcReport {
     pub dry_run: bool,
     pub manifests_removed: usize,
     pub manifests_kept: usize,
-    pub recovery_removed: usize,
     pub blobs_removed: usize,
     pub blobs_kept: usize,
 }
@@ -196,7 +195,6 @@ fn gc_dir_with_mode(
             remove_blobs.push(blob);
         }
     }
-    report.recovery_removed = 0;
 
     if !dry_run {
         let mut changed_dirs = HashSet::new();

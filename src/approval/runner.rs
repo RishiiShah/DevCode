@@ -59,33 +59,6 @@ impl fmt::Display for ExecutionError {
 
 impl std::error::Error for ExecutionError {}
 
-/// Returns true if `cmd` is purely in the read-only allowlist with no redirections.
-pub fn is_read_only_command(cmd: &str) -> bool {
-    let stripped = crate::approval::lexical::strip_heredocs(cmd);
-    if stripped.contains('>') {
-        return false;
-    }
-    let parts: Vec<&str> = stripped.split_whitespace().collect();
-    if parts.is_empty() {
-        return true;
-    }
-    let first = Path::new(parts[0])
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(parts[0]);
-    match first {
-        "ls" | "cat" | "rg" | "grep" | "find" | "head" | "tail" => true,
-        "git" => {
-            if let Some(sub) = parts.iter().skip(1).find(|w| !w.starts_with('-')) {
-                matches!(*sub, "status" | "diff" | "log" | "show" | "branch")
-            } else {
-                false
-            }
-        }
-        _ => false,
-    }
-}
-
 /// Strict read-only check safe for skipping guard-set snapshots.
 /// Rejects shell chaining, redirection, command substitution, and mutating flags.
 fn is_strictly_read_only_command(cmd: &str) -> bool {
@@ -195,35 +168,12 @@ pub fn execute_guarded_command<R: BufRead, W: Write>(
     prompt: &mut ApprovalPrompt<R, W>,
     tool_log: &mut ToolLog,
 ) -> Result<CommandOutput, ExecutionError> {
-    execute_guarded_command_cancellable(
-        root,
-        cmd_str,
-        session_id,
-        step_id,
-        timeout_secs,
-        prompt,
-        tool_log,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn execute_guarded_command_cancellable<R: BufRead, W: Write>(
-    root: &Path,
-    cmd_str: &str,
-    session_id: &str,
-    step_id: usize,
-    timeout_secs: u64,
-    prompt: &mut ApprovalPrompt<R, W>,
-    tool_log: &mut ToolLog,
-    cancel: Option<&crate::agent::CancelToken>,
-) -> Result<CommandOutput, ExecutionError> {
     let sandbox = crate::SandboxConfig {
         timeout_seconds: timeout_secs,
         ..Default::default()
     };
     execute_configured_command(
-        root, cmd_str, session_id, step_id, &sandbox, prompt, tool_log, cancel,
+        root, cmd_str, session_id, step_id, &sandbox, prompt, tool_log, None,
     )
 }
 

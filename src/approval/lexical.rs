@@ -9,7 +9,7 @@ pub enum CommandCheck {
 }
 
 /// Strips multiline heredoc bodies from shell scripts prior to lexical analysis.
-pub fn strip_heredocs(script: &str) -> String {
+fn strip_heredocs(script: &str) -> String {
     let lines: Vec<&str> = script.lines().collect();
     if lines.is_empty() {
         return script.to_string();
@@ -146,7 +146,7 @@ fn into_text(bytes: Vec<u8>) -> String {
 }
 
 /// Checks whether `target` resolves into `.devcode/` or a guard-set file.
-pub fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
+fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     let clean_target = target.trim().trim_matches('\'').trim_matches('"');
     if clean_target.is_empty() {
         return false;

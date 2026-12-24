@@ -19,16 +19,12 @@ pub struct RunResult {
 }
 
 impl RunResult {
-    pub fn success(&self) -> bool {
-        self.exit_code == Some(0) && !self.timed_out
-    }
-
     pub fn output_text(&self) -> String {
         String::from_utf8_lossy(&self.stdout_stderr).to_string()
     }
 }
 
-pub struct BoundedCollector {
+struct BoundedCollector {
     cap: usize,
     head: Vec<u8>,
     tail: VecDeque<u8>,
@@ -36,7 +32,7 @@ pub struct BoundedCollector {
 }
 
 impl BoundedCollector {
-    pub fn new(cap: usize) -> Self {
+    fn new(cap: usize) -> Self {
         Self {
             cap,
             head: Vec::new(),
@@ -45,7 +41,7 @@ impl BoundedCollector {
         }
     }
 
-    pub fn push(&mut self, chunk: &[u8]) {
+    fn push(&mut self, chunk: &[u8]) {
         self.total_bytes += chunk.len();
         let half_cap = self.cap / 2;
 
@@ -61,7 +57,7 @@ impl BoundedCollector {
         }
     }
 
-    pub fn finish(self) -> Vec<u8> {
+    fn finish(self) -> Vec<u8> {
         if self.total_bytes <= self.cap {
             let mut out = self.head;
             out.extend(self.tail);
@@ -101,16 +97,6 @@ pub fn run_bounded<S: AsRef<str>>(
     timeout: Duration,
     out_cap: usize,
 ) -> Result<RunResult, GuardError> {
-    run_bounded_cancellable(argv, cwd, timeout, out_cap, None)
-}
-
-pub fn run_bounded_cancellable<S: AsRef<str>>(
-    argv: &[S],
-    cwd: &Path,
-    timeout: Duration,
-    out_cap: usize,
-    cancel: Option<&crate::agent::CancelToken>,
-) -> Result<RunResult, GuardError> {
     if argv.is_empty() {
         return Err(GuardError::EmptyCommand);
     }
@@ -119,7 +105,7 @@ pub fn run_bounded_cancellable<S: AsRef<str>>(
         .command(cwd, argv[0].as_ref())
         .map_err(GuardError::Io)?;
     cmd.args(argv[1..].iter().map(AsRef::as_ref));
-    run_command(cmd, timeout, out_cap, cancel)
+    run_command(cmd, timeout, out_cap, None)
 }
 
 pub(crate) fn run_command(
@@ -201,17 +187,8 @@ pub(crate) fn run_command(
     }
 
     let collected_output = {
-        let mut empty = BoundedCollector::new(out_cap);
-        match collector.lock() {
-            Ok(mut guard) => {
-                std::mem::swap(&mut *guard, &mut empty);
-            }
-            Err(poisoned) => {
-                let mut guard = poisoned.into_inner();
-                std::mem::swap(&mut *guard, &mut empty);
-            }
-        }
-        empty.finish()
+        let mut guard = collector.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut *guard, BoundedCollector::new(out_cap)).finish()
     };
 
     Ok(RunResult {

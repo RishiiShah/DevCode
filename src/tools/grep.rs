@@ -316,16 +316,6 @@ pub fn grep_search(
     search_text(root, pattern, subpath, 0, max_results, None)
 }
 
-pub fn grep_search_paginated(
-    root: &Path,
-    pattern: &str,
-    subpath: Option<&Path>,
-    offset: usize,
-    max_results: Option<usize>,
-) -> Result<String, ToolError> {
-    search_text(root, pattern, subpath, offset, max_results, None)
-}
-
 fn search_text(
     root: &Path,
     pattern: &str,
@@ -357,16 +347,6 @@ pub fn grep_symbols(
     max_results: Option<usize>,
 ) -> Result<String, ToolError> {
     search_symbols(root, symbol, subpath, 0, max_results, None)
-}
-
-pub fn grep_symbols_paginated(
-    root: &Path,
-    symbol: &str,
-    subpath: Option<&Path>,
-    offset: usize,
-    max_results: Option<usize>,
-) -> Result<String, ToolError> {
-    search_symbols(root, symbol, subpath, offset, max_results, None)
 }
 
 fn search_symbols(
