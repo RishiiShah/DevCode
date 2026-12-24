@@ -760,3 +760,50 @@ fn lexical_guard_blocks_low_severity_bypasses_s1_to_s7() {
     // Control: fd dup `2>&1` remains Allowed.
     assert_eq!(check("ls 2>&1"), CommandCheck::Allowed);
 }
+
+fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
+    devcode::state::dir(root)
+        .join("manifests")
+        .join(session)
+        .join(format!("{step}.json"))
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_edits_leave_no_incomplete_manifest() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let session = "failed-edit";
+    let mut log = ToolLog::new();
+    let mut edit = |name: &str, step, input: &'static [u8], yes| {
+        let mut prompt = ApprovalPrompt::new(Cursor::new(input), Vec::new(), true, yes);
+        apply_guarded_file_edit(
+            root,
+            Path::new(name),
+            "after\n",
+            session,
+            step,
+            &mut prompt,
+            &mut log,
+        )
+    };
+    fs::write(root.join("good.txt"), "before\n").unwrap();
+    fs::write(root.join("locked.txt"), "before\n").unwrap();
+    fs::set_permissions(root.join("locked.txt"), fs::Permissions::from_mode(0o444)).unwrap();
+
+    assert!(edit("good.txt", 1, b"", true).unwrap());
+    let error = edit("locked.txt", 2, b"", true).unwrap_err();
+    assert!(error.to_string().contains("workspace write failed"));
+    assert!(!manifest_path(root, session, 2).exists());
+    // Terminal input that is not UTF-8 makes the approval read fail.
+    fs::write(root.join("other.txt"), "before\n").unwrap();
+    assert!(edit("other.txt", 3, b"\xff\xfe\n", false).is_err());
+    assert!(!manifest_path(root, session, 3).exists());
+
+    devcode::manifest::rollback(root, session, None).unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("good.txt")).unwrap(),
+        "before\n"
+    );
+}

@@ -540,62 +540,30 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
         .map_err(|e| ExecutionError::Denied(e.to_string()))?;
     capture(root, session_id, step_id, &[relative]).map_err(ExecutionError::Manifest)?;
 
-    let approved = prompt
-        .request_edit(&rel_path.to_string_lossy(), &old_content, new_content)
-        .map_err(ExecutionError::Io)?;
-
-    if !approved {
-        let path = crate::state::dir(root)
-            .join("manifests")
-            .join(session_id)
-            .join(format!("{}.json", step_id));
-        fs::remove_file(path).map_err(ExecutionError::Io)?;
-        return Ok(false);
+    let approval = confirm_edit(
+        root,
+        rel_path,
+        &full_path,
+        &old_content,
+        new_content,
+        prompt,
+    );
+    if !matches!(approval, Ok(true)) {
+        // Nothing was written: an incomplete record would block later steps and rollback.
+        let discarded = discard_manifest(root, session_id, step_id);
+        return approval.and_then(|approved| discarded.map(|()| approved));
     }
 
-    let full_path = check_write_path(root, rel_path).map_err(ExecutionError::Process)?;
-    let current_after_prompt = match fs::read_to_string(&full_path) {
-        Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(ExecutionError::Io(e)),
-    };
-    if current_after_prompt != old_content {
-        let _lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
-        let path = crate::state::dir(root)
-            .join("manifests")
-            .join(session_id)
-            .join(format!("{}.json", step_id));
-        if let Err(e) = fs::remove_file(path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(ExecutionError::Io(e));
-            }
-        }
-        return Err(ExecutionError::Manifest(
-            crate::manifest::ManifestError::Conflict {
-                path: rel_path.to_path_buf(),
-                reason: "file changed externally during approval prompt".to_string(),
-            },
-        ));
+    if let Err(source) =
+        crate::guard::write_workspace_file(root, relative, new_content.as_bytes(), None)
+    {
+        // The write replaces the file atomically, so the target kept its old bytes.
+        discard_manifest(root, session_id, step_id)?;
+        return Err(ExecutionError::Io(std::io::Error::new(
+            source.kind(),
+            format!("workspace write failed; file left unchanged: {source}"),
+        )));
     }
-
-    let relative = full_path
-        .strip_prefix(&canonical_root)
-        .map_err(|_| ExecutionError::Denied("path outside workspace".into()))?;
-    crate::guard::write_workspace_file(root, relative, new_content.as_bytes(), None).map_err(
-        |source| {
-            let manifest = crate::state::dir(root)
-                .join("manifests")
-                .join(session_id)
-                .join(format!("{step_id}.json"));
-            ExecutionError::Io(std::io::Error::new(
-                source.kind(),
-                format!(
-                    "workspace write failed; pre-edit manifest retained at {}: {source}",
-                    manifest.display()
-                ),
-            ))
-        },
-    )?;
 
     crate::manifest::record::record_post(root, session_id, step_id)
         .map_err(ExecutionError::Manifest)?;
@@ -607,4 +575,48 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
     tool_log.record_file_edit(&rel_path.to_string_lossy(), ts);
 
     Ok(true)
+}
+
+/// Asks for approval, then confirms that the file did not change while the prompt was open.
+fn confirm_edit<R: BufRead, W: Write>(
+    root: &Path,
+    rel_path: &Path,
+    full_path: &Path,
+    old_content: &str,
+    new_content: &str,
+    prompt: &mut ApprovalPrompt<R, W>,
+) -> Result<bool, ExecutionError> {
+    let approved = prompt
+        .request_edit(&rel_path.to_string_lossy(), old_content, new_content)
+        .map_err(ExecutionError::Io)?;
+    if !approved {
+        return Ok(false);
+    }
+
+    let path_after_prompt = check_write_path(root, rel_path).map_err(ExecutionError::Process)?;
+    let current_after_prompt = match fs::read_to_string(&path_after_prompt) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(ExecutionError::Io(e)),
+    };
+    if path_after_prompt != full_path || current_after_prompt != old_content {
+        return Err(ExecutionError::Manifest(ManifestError::Conflict {
+            path: rel_path.to_path_buf(),
+            reason: "file changed externally during approval prompt".to_string(),
+        }));
+    }
+    Ok(true)
+}
+
+/// Removes the record of a step that changed nothing.
+fn discard_manifest(root: &Path, session_id: &str, step_id: usize) -> Result<(), ExecutionError> {
+    let _lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
+    let path = crate::state::dir(root)
+        .join("manifests")
+        .join(session_id)
+        .join(format!("{step_id}.json"));
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ExecutionError::Io(e)),
+        _ => Ok(()),
+    }
 }
