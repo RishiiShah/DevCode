@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1005-MVP
-REVISION       : 0.2.13
+REVISION       : 0.2.14
 STATUS         : Working plan (implementers: agents; verifier: maintainer).
                  Status lives in TODO.md, not here.
 OWNS           : Per-task deliverables and acceptance (M1-M13), implementer
@@ -263,7 +263,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 
 - Spec: new; RES-011 (demand is real for token burn and false completion; overbuilding weakly evidenced).
 - Scope contract: in `build`, after the baseline command and before the first edit the model calls `declare_scope(files[], reason)`. Edits to undeclared paths prompt with "outside declared scope".
-- Dependency flag: a diff that adds a dependency to `Cargo.toml`, `package.json`, `pyproject.toml`, `requirements*.txt`, or `go.mod` needs approval. It also needs a one-line justification in the tool log.
+- Dependency flag: a diff that adds a dependency to `Cargo.toml`, `package.json`, `pyproject.toml`, `requirements*.txt`, or `go.mod` needs approval. It also needs a one-line justification in the tool log. Additions made by `run_command` follow ARCH §6.4.5.
 - End-of-task line: steps, tokens in/out, files edited, files outside scope, dependencies added.
 - Compaction: above 75% of the configured context window, replace old tool outputs with a deterministic harness-built summary. The summary holds goals, files modified, and the last test result; it keeps head and tail of long outputs. No extra model call. Pin active manifest, current diff, config (ARCH §7.1).
 - Acceptance: out-of-scope edits prompt; in-scope edits do not. Dependency adds prompt and log justification. Compaction triggers at the threshold, keeps pinned items, preserves the last test result verbatim. End-of-task numbers match the scripted run.

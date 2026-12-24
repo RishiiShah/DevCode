@@ -1,5 +1,8 @@
 use crate::approval::lexical::{check_shell_command, CommandCheck};
 use crate::approval::prompt::ApprovalPrompt;
+use crate::discipline::{
+    has_dependency_addition, is_dependency_manifest, prompt_dependency_addition,
+};
 use crate::gate::tool_log::ToolLog;
 use crate::guard::path::check_write_path;
 use crate::guard::process::{run_command, DEFAULT_OUT_CAP};
@@ -406,6 +409,18 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     };
     fs::remove_file(&recovery_path).map_err(ExecutionError::Io)?;
     drop(after_lock);
+
+    if let Err(reason) =
+        approve_dependency_additions(root, &snap_before, &rec, prompt, tool_log, ts)
+    {
+        let undone = crate::manifest::rollback(root, session_id, Some(step_id))
+            .map_err(ExecutionError::Manifest)
+            .and_then(|_| discard_manifest(root, session_id, step_id));
+        return Err(ExecutionError::Rejected(match undone {
+            Ok(()) => format!("{reason}; the command's file changes were undone"),
+            Err(e) => format!("{reason}; undoing the command's file changes failed: {e}"),
+        }));
+    }
     tool_log.record_command(
         cmd_str,
         if res.timed_out { None } else { res.exit_code },
@@ -418,6 +433,56 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
         timed_out: res.timed_out,
         reconciled: Some(rec),
     })
+}
+
+/// A command can add dependencies without the edit tools (`cargo add`, `npm install`). Asks for the
+/// same justification as an edit, for every manifest that gained one, and logs them all or none.
+fn approve_dependency_additions<R: BufRead, W: Write>(
+    root: &Path,
+    snap_before: &GuardSetSnapshot,
+    rec: &ReconcileResult,
+    prompt: &mut ApprovalPrompt<R, W>,
+    tool_log: &mut ToolLog,
+    ts: u64,
+) -> Result<(), String> {
+    let mut justifications = Vec::new();
+    for path in rec.created.iter().chain(&rec.modified) {
+        // Installed packages carry manifests of their own.
+        if !is_dependency_manifest(path)
+            || path.components().any(|c| c.as_os_str() == "node_modules")
+        {
+            continue;
+        }
+        let name = path.to_string_lossy();
+        // An unreadable old version counts as empty, which asks rather than allows.
+        let old = snap_before
+            .files
+            .get(path)
+            .and_then(|f| f.sha256.as_deref())
+            .and_then(|hash| crate::manifest::read_blob(root, hash).ok())
+            .unwrap_or_default();
+        let new = fs::read(root.join(path)).map_err(|e| format!("cannot read '{name}': {e}"))?;
+        if !has_dependency_addition(
+            path,
+            &String::from_utf8_lossy(&old),
+            &String::from_utf8_lossy(&new),
+        ) {
+            continue;
+        }
+        let justification = prompt_dependency_addition(
+            &name,
+            &mut prompt.reader,
+            &mut prompt.writer,
+            prompt.is_tty,
+        )
+        .map_err(|e| format!("dependency addition to '{name}' not approved: {e}"))?
+        .ok_or_else(|| format!("dependency addition to '{name}' not approved"))?;
+        justifications.push((name.into_owned(), justification));
+    }
+    for (name, justification) in justifications {
+        tool_log.record_dependency_justification(&name, &justification, ts);
+    }
+    Ok(())
 }
 
 /// Marks a step whose changes could not be recorded, so rollback refuses it instead of reporting

@@ -844,3 +844,106 @@ fn compaction_bounds_oversized_diff_and_rejects_oversized_mandatory_context() {
     .unwrap_err();
     assert!(err.contains("exceeds"), "{err}");
 }
+
+#[test]
+fn dependency_additions_are_found_in_inline_and_peer_forms() {
+    let added =
+        |file: &str, old: &str, new: &str| has_dependency_addition(Path::new(file), old, new);
+    let py = "[project]\nname = \"x\"\n";
+    for new in [
+        "[project]\nname = \"x\"\ndependencies = [\"requests\"]\n",
+        "[project]\nname = \"x\"\ndependencies=['requests[security]>=2', 'rich']\n",
+        "[project]\nname = \"x\"\ndependencies = [\n  \"requests\", # http\n]\n",
+        "[project]\nname = \"x\"\ndependencies = [\"requests\",\n  \"rich\"]\n",
+        "[project]\nname = \"x\"\n[project.optional-dependencies]\ndev = [\"pytest\"]\n",
+        "[project]\nname = \"x\"\n[dependency-groups]\ndev = [\"pytest\"]\n",
+        "[project]\nname = \"x\"\n[tool.poetry.dependencies]\nrequests = \"^2\"\n",
+    ] {
+        assert!(added("pyproject.toml", py, new), "{new}");
+    }
+    let one = "[project]\ndependencies = [\"requests\"]\n";
+    assert!(added(
+        "pyproject.toml",
+        one,
+        "[project]\ndependencies = [\"requests\", \"rich\"]\n"
+    ));
+    for new in [
+        "[project]\ndependencies = [\n  \"requests\",\n]\n",
+        "[project]\ndependencies = []\n",
+        "[project]\ndynamic = [\"dependencies\"]\ndependencies = [\"requests\"]\n",
+        "[project]\ndependencies = [\"requests\"]\n[tool.ruff]\nselect = [\"E\"]\n",
+    ] {
+        assert!(!added("pyproject.toml", one, new), "{new}");
+    }
+
+    let js = r#"{"name":"x","dependencies":{"a":"1"}}"#;
+    for new in [
+        r#"{"name":"x","dependencies":{"a":"1","b":"1"}}"#,
+        r#"{"name":"x","dependencies":{"a":"1"},"peerDependencies":{"react":"18"}}"#,
+        r#"{"name":"x","dependencies":{"a":"1"},"devDependencies":{"jest":"29"}}"#,
+        r#"{"name":"x","dependencies":{"a":"1"},"optionalDependencies":{"c":"1"}}"#,
+        "{\n  \"peerDependencies\": {\n    \"react\": \"18\"\n  }\n}\n",
+    ] {
+        assert!(added("package.json", js, new), "{new}");
+    }
+    for new in [
+        r#"{"name":"y","dependencies":{"a":"1"},"scripts":{"b":"1"}}"#,
+        r#"{"name":"x"}"#,
+        "{\n  \"name\": \"x\",\n  \"dependencies\": {\n    \"a\": \"1\"\n  }\n}\n",
+    ] {
+        assert!(!added("package.json", js, new), "{new}");
+    }
+}
+
+#[test]
+fn dependency_added_by_a_command_needs_a_justification() {
+    let run = |input: &'static [u8], tty: bool, session: &str| {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("Cargo.toml"), "[dependencies]\n").unwrap();
+        let mut prompt = ApprovalPrompt::new(Cursor::new(input), Vec::new(), tty, true);
+        let mut log = ToolLog::new();
+        // Stands in for `cargo add serde`, which needs a registry.
+        let result = devcode::approval::execute_guarded_command(
+            temp.path(),
+            "python3 -c 'open(\"Cargo.toml\",\"a\").write(\"serde = \\\"1\\\"\\n\"); open(\"Cargo.lock\",\"w\").write(\"lock\")'",
+            session,
+            1,
+            30,
+            &mut prompt,
+            &mut log,
+        );
+        (temp, result, log)
+    };
+    let justified = |log: &ToolLog| {
+        log.entries
+            .iter()
+            .find(|e| e.kind == ToolKind::DependencyJustification)
+            .map(|e| e.detail.clone())
+    };
+
+    let (temp, result, log) = run(b"config parsing\n", true, "dep-approved");
+    result.unwrap();
+    assert_eq!(
+        justified(&log).as_deref(),
+        Some("Cargo.toml: config parsing")
+    );
+    assert!(temp.path().join("Cargo.lock").exists());
+
+    for (input, tty, session) in [
+        (b"n\n".as_slice(), true, "dep-rejected"),
+        (b"\xff\n".as_slice(), true, "dep-unreadable"),
+        (b"".as_slice(), false, "dep-no-tty"),
+    ] {
+        let (temp, result, log) = run(input, tty, session);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Cargo.toml"), "{error}");
+        assert_eq!(justified(&log), None);
+        assert_eq!(
+            fs::read_to_string(temp.path().join("Cargo.toml")).unwrap(),
+            "[dependencies]\n"
+        );
+        assert!(!temp.path().join("Cargo.lock").exists());
+        // The undone step leaves no record that would conflict with a later rollback.
+        devcode::manifest::rollback(temp.path(), session, None).unwrap();
+    }
+}

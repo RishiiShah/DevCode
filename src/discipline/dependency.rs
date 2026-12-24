@@ -30,6 +30,27 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
         return false;
     }
 
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if name == "package.json" {
+        // Unreadable JSON cannot be shown to be free of additions.
+        let Some(new) = package_json_dependencies(new_content) else {
+            return true;
+        };
+        let old = package_json_dependencies(old_content).unwrap_or_default();
+        return new.iter().any(|dep| !old.contains(dep));
+    }
+    if name == "pyproject.toml" {
+        let old = pyproject_dependencies(old_content);
+        return pyproject_dependencies(new_content)
+            .iter()
+            .any(|dep| !old.contains(dep));
+    }
+
     let diff = TextDiff::from_lines(old_content, new_content);
     let mut added_lines = Vec::new();
 
@@ -46,12 +67,6 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
         return false;
     }
 
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-
     if name == "cargo.toml" {
         let mut in_dep_section = false;
         for line in new_content.lines() {
@@ -63,46 +78,6 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
             if in_dep_section && trimmed.contains('=') && added_lines.iter().any(|al| al == trimmed)
             {
                 return true;
-            }
-        }
-        false
-    } else if name == "package.json" {
-        let mut in_dep_section = false;
-        for line in new_content.lines() {
-            let trimmed = line.trim();
-            if trimmed.contains("\"dependencies\"") || trimmed.contains("\"devDependencies\"") {
-                in_dep_section = true;
-                continue;
-            }
-            if in_dep_section {
-                if trimmed.starts_with('}') {
-                    in_dep_section = false;
-                } else if trimmed.contains(':') && added_lines.iter().any(|al| al == trimmed) {
-                    return true;
-                }
-            }
-        }
-        false
-    } else if name == "pyproject.toml" {
-        let mut in_dep_section = false;
-        for line in new_content.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                in_dep_section = trimmed.contains("dependencies");
-                continue;
-            }
-            if trimmed.starts_with("dependencies = [") {
-                in_dep_section = true;
-                continue;
-            }
-            if in_dep_section {
-                if trimmed == "]" {
-                    in_dep_section = false;
-                } else if (trimmed.contains('=') || trimmed.contains('"') || trimmed.contains('\''))
-                    && added_lines.iter().any(|al| al == trimmed)
-                {
-                    return true;
-                }
             }
         }
         false
@@ -130,6 +105,82 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
         // requirements*.txt: any non-empty, non-comment added line is a dependency
         !added_lines.is_empty()
     }
+}
+
+/// Section, name, and version of every dependency. None when the content is not JSON.
+fn package_json_dependencies(content: &str) -> Option<Vec<String>> {
+    if content.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    let json: serde_json::Value = serde_json::from_str(content).ok()?;
+    Some(
+        [
+            "dependencies",
+            "devDependencies",
+            "peerDependencies",
+            "optionalDependencies",
+        ]
+        .iter()
+        .filter_map(|section| Some((section, json.get(section)?.as_object()?)))
+        .flat_map(|(section, deps)| {
+            deps.iter()
+                .map(move |(name, version)| format!("{section}/{name}@{version}"))
+        })
+        .collect(),
+    )
+}
+
+/// Requirement strings from dependency arrays, plus `name = version` lines of dependency tables.
+fn pyproject_dependencies(content: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut in_table = false;
+    let mut in_array = false;
+    for line in content.lines().map(str::trim) {
+        if in_array {
+            in_array = !collect_strings(line, &mut found);
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_table = line.contains("dependencies") || line.contains("dependency-groups");
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        if value.starts_with('[') && (in_table || key.contains("dependencies")) {
+            in_array = !collect_strings(value, &mut found);
+        } else if in_table {
+            found.push(line.to_string());
+        } else if key.contains("dependencies") {
+            collect_strings(value, &mut found);
+        }
+    }
+    found
+}
+
+/// Adds the quoted strings of one line to `found`. Returns true when the array ends on the line.
+fn collect_strings(line: &str, found: &mut Vec<String>) -> bool {
+    let mut rest = line;
+    while let Some(pos) = rest.find(['"', '\'', ']', '#']) {
+        let mark = &rest[pos..=pos];
+        rest = &rest[pos + 1..];
+        match mark {
+            "]" => return true,
+            "#" => return false,
+            quote => {
+                let Some(end) = rest.find(quote) else {
+                    return false;
+                };
+                found.push(rest[..end].to_string());
+                rest = &rest[end + 1..];
+            }
+        }
+    }
+    false
 }
 
 pub fn prompt_dependency_addition<R: BufRead, W: Write>(

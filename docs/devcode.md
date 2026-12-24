@@ -497,7 +497,8 @@ Windows 11 native (x86_64) rules:
    - If reconciliation still fails (file cap, unreadable file), save the step as `rollback: unavailable` and keep its recovery snapshot. Rollback refuses the step and names `devcode recover`.
 2. If any tracked or guard-set source or configuration file changed, invalidate all prior verification results (PRD Gates 1–5). Assign the batch to Class A and re-run gates.
 3. Rollback restores shell-changed paths from the stored blobs under the FR-3.4 preflight. This uses post-state comparison and reverse order, never `HEAD` or the index. Remove shell-created files only if they remain unchanged since the command.
-4. Rollback does not restore derived artifacts in ignored paths. Clean them with project commands (`cargo clean`, `npm run clean`), never `git clean -fd`.
+4. If a changed dependency manifest gained a dependency, ask for the MVP M9 approval and justification after the command. Without approval or a TTY, undo the step's guard-set changes and report the command as rejected. Manifests under `node_modules/` are exempt.
+5. Rollback does not restore derived artifacts in ignored paths. Clean them with project commands (`cargo clean`, `npm run clean`), never `git clean -fd`.
 
 **Not protected, stated plainly**:
 - Gitignored files (including `.env`, local databases, `node_modules`, build outputs).
