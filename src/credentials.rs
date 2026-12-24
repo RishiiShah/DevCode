@@ -644,12 +644,16 @@ fn set_key_in(
                     }
                 }
                 keyring.set_account(&slot_keyring_account(name), secret)?;
-                index_changed |= slots.insert(name.to_owned());
+                let new_slot = slots.insert(name.to_owned());
+                index_changed |= new_slot;
                 if index_changed {
                     let list: Vec<&str> = slots.iter().map(String::as_str).collect();
                     let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
                     if let Err(err) = keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload) {
-                        let _ = keyring.delete_account(&slot_keyring_account(name));
+                        // The old index still lists an existing slot, so its key must stay.
+                        if new_slot {
+                            let _ = keyring.delete_account(&slot_keyring_account(name));
+                        }
                         return Err(err);
                     }
                 }
@@ -1844,6 +1848,43 @@ mod tests {
             recovered.get("openai").map(String::as_str),
             Some("openai-secret")
         );
+    }
+
+    #[test]
+    fn failed_index_write_keeps_the_key_of_an_existing_slot() {
+        struct FullIndex(Mutex<BTreeMap<String, String>>);
+        impl AccountKeyring for FullIndex {
+            fn get_account(&self, account: &str) -> io::Result<Get> {
+                Ok(match self.0.lock().unwrap().get(account).cloned() {
+                    Some(value) => Get::Found(value),
+                    None => Get::Missing,
+                })
+            }
+            fn set_account(&self, account: &str, value: &str) -> io::Result<()> {
+                if account == KEYRING_INDEX_ACCOUNT {
+                    return Err(io::Error::other("index rejected"));
+                }
+                self.0.lock().unwrap().insert(account.into(), value.into());
+                Ok(())
+            }
+            fn delete_account(&self, account: &str) -> io::Result<()> {
+                self.0.lock().unwrap().remove(account);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        // A key saved to the file during an outage makes the next save change the index.
+        save_file(dir.path(), &BTreeMap::from([("xai".into(), "file".into())])).unwrap();
+        let keyring = FullIndex(Mutex::new(BTreeMap::from([
+            (KEYRING_INDEX_ACCOUNT.into(), r#"["nim"]"#.into()),
+            ("slot:nim".into(), "old".into()),
+        ])));
+        set_key_in(dir.path(), "nim", "new", StoreMode::Auto, &keyring).unwrap_err();
+        assert!(keyring.0.lock().unwrap().contains_key("slot:nim"));
+
+        set_key_in(dir.path(), "openai", "new", StoreMode::Auto, &keyring).unwrap_err();
+        assert!(!keyring.0.lock().unwrap().contains_key("slot:openai"));
     }
 
     #[test]
