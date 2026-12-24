@@ -201,7 +201,7 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let id = format!("t{}", session.tasks().items.len() + 1);
+                let id = session.tasks().next_id();
                 match session.add_task(devcode::discipline::TaskItem::new(id.clone(), title)) {
                     Ok(()) => println!("added task {id}: {title}"),
                     Err(e) => eprintln!("{e}"),
@@ -314,16 +314,27 @@ fn print_result(result: &LoopResult, emitted_text: bool) {
     if let Some((path, count)) = &result.no_progress {
         eprintln!("no progress: {} repeated {} times", path, count);
     }
-    if result.exit_reason == ExitReason::RateLimited {
-        eprintln!("rate limited after {} steps", result.steps);
-    }
-    if result.exit_reason == ExitReason::BudgetExceeded {
-        eprintln!("budget exceeded after {} steps", result.steps);
-    }
-    if result.exit_reason == ExitReason::Cancelled {
-        eprintln!("cancelled after {} steps", result.steps);
+    if let Some(message) = stop_message(result) {
+        eprintln!("{message}");
     }
 }
+
+/// Why the turn ended early. Completed turns and the separate no-progress line need nothing.
+fn stop_message(result: &LoopResult) -> Option<String> {
+    let reason = match result.exit_reason {
+        ExitReason::RateLimited => "rate limited",
+        ExitReason::BudgetExceeded => "budget exceeded",
+        ExitReason::Cancelled => "cancelled",
+        ExitReason::StepLimitExceeded => "step limit reached",
+        ExitReason::TimeLimitExceeded => "time limit reached",
+        ExitReason::FormatErrorLimitExceeded => "stopped on too many malformed tool calls",
+        ExitReason::Incomplete => "stopped with the task unfinished",
+        ExitReason::VerificationFailed => "stopped because verification failed",
+        ExitReason::Completed | ExitReason::NoProgress => return None,
+    };
+    Some(format!("{reason} after {} steps", result.steps))
+}
+
 fn jsonl_progress(event: ProgressEvent) {
     let record = match event {
         ProgressEvent::Thinking { step } => json!({"event":"thinking", "step":step}),
@@ -618,8 +629,8 @@ fn main() {
 }
 
 #[cfg(test)]
-mod jsonl_exit_code_tests {
-    use super::{jsonl_status, ExitReason, LoopResult, VerificationOutcome};
+mod exit_reason_tests {
+    use super::{jsonl_status, stop_message, ExitReason, LoopResult, VerificationOutcome};
 
     fn result(exit_reason: ExitReason) -> LoopResult {
         LoopResult {
@@ -639,6 +650,25 @@ mod jsonl_exit_code_tests {
             no_progress: None,
             fallback_models: Vec::new(),
         }
+    }
+
+    #[test]
+    fn plain_mode_names_every_early_stop() {
+        for (reason, text) in [
+            (ExitReason::StepLimitExceeded, "step limit reached"),
+            (ExitReason::TimeLimitExceeded, "time limit reached"),
+            (ExitReason::FormatErrorLimitExceeded, "too many malformed"),
+            (ExitReason::Incomplete, "unfinished"),
+            (ExitReason::VerificationFailed, "verification failed"),
+            (ExitReason::RateLimited, "rate limited after 0 steps"),
+            (ExitReason::BudgetExceeded, "budget exceeded after 0 steps"),
+            (ExitReason::Cancelled, "cancelled after 0 steps"),
+        ] {
+            let message = stop_message(&result(reason)).unwrap_or_default();
+            assert!(message.contains(text), "{reason:?}: {message:?}");
+        }
+        assert_eq!(stop_message(&result(ExitReason::Completed)), None);
+        assert_eq!(stop_message(&result(ExitReason::NoProgress)), None);
     }
 
     #[test]

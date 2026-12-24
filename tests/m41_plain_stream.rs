@@ -186,6 +186,36 @@ fn empty_pipe_fails_before_starting_session() {
 }
 
 #[test]
+fn plain_repl_task_ids_stay_unique_after_a_removal() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .args(["--plain"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            b"/tasks add first\n/tasks add second\n/tasks rm t1\n/tasks add third\n/tasks\n/exit\n",
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let list = stdout.split("added task").last().unwrap();
+    assert!(list.contains("(pending): second"), "{stdout}");
+    assert!(list.contains("(pending): third"), "{stdout}");
+}
+
+#[test]
 fn plain_repl_rejects_unknown_slash_commands_without_prompting() {
     let root = tempfile::tempdir().unwrap();
     let settings = tempfile::tempdir().unwrap();

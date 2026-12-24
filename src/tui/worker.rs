@@ -193,8 +193,7 @@ fn handle_tasks_cmd(
     let rest = parts.next().unwrap_or("").trim();
     match verb {
         "add" if !rest.is_empty() => {
-            let next = session.tasks().items.len() + 1;
-            let id = format!("t{next}");
+            let id = session.tasks().next_id();
             session.add_task(crate::discipline::TaskItem::new(id.clone(), rest))?;
             Ok(vec![format!("added task {id}: {rest}")])
         }
@@ -618,6 +617,7 @@ fn saved_prompt_history(directory: &std::path::Path) -> Vec<String> {
                     message.role == crate::agent::Role::User
                         && message.tool_call_id.is_none()
                         && message.content.len() <= PROMPT_BYTES
+                        && !crate::agent::loop_runner::is_harness_nudge(&message.content)
                 })
                 .map(|message| message.content.clone()),
         );
@@ -657,6 +657,7 @@ mod prompt_history_tests {
                 crate::agent::Message::assistant("answer", Vec::new()),
                 crate::agent::Message::user(long.clone()),
                 crate::agent::Message::user(oversized),
+                crate::agent::Message::user("Verification blocked: run the tests."),
             ],
         )
         .unwrap();

@@ -755,6 +755,9 @@ impl App {
         let mut result_index = 0usize;
         for message in messages {
             match message.role {
+                Role::User
+                    if message.tool_call_id.is_none()
+                        && crate::agent::loop_runner::is_harness_nudge(&message.content) => {}
                 Role::User if message.tool_call_id.is_none() => {
                     prompts += 1;
                     self.items.push(Item::User(format_user_with_images(
@@ -3964,6 +3967,7 @@ mod tests {
                     }],
                 ),
                 Message::tool("fn main() {}", "1"),
+                Message::user("Verification blocked: run the tests."),
                 Message::assistant("done", Vec::new()),
             ],
             vec![crate::conversation::SavedToolResult {

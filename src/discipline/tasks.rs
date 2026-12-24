@@ -90,6 +90,14 @@ impl TaskList {
         self.items.is_empty()
     }
 
+    /// First free `tN` id, so adding a task never replaces an existing one.
+    pub fn next_id(&self) -> String {
+        (1..)
+            .map(|n| format!("t{n}"))
+            .find(|id| self.items.iter().all(|t| t.id != *id))
+            .expect("the task list is finite")
+    }
+
     pub fn upsert(&mut self, item: TaskItem) {
         if let Some(existing) = self.items.iter_mut().find(|t| t.id == item.id) {
             *existing = item;
