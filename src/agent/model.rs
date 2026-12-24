@@ -321,9 +321,18 @@ pub struct Response {
 #[derive(Debug)]
 pub enum ModelError {
     FormatError(String),
+    /// The provider cut the answer at its output limit and nothing usable is left. The tokens were
+    /// still billed.
+    Truncated {
+        message: String,
+        usage: Usage,
+    },
     Network(String),
     Authentication(String),
-    Http { status: u16, message: String },
+    Http {
+        status: u16,
+        message: String,
+    },
     Timeout(String),
     StreamInterrupted(String),
     EmptyScript,
@@ -335,7 +344,9 @@ pub enum ModelError {
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ModelError::FormatError(msg) => write!(f, "model format error: {}", msg),
+            ModelError::FormatError(msg) | ModelError::Truncated { message: msg, .. } => {
+                write!(f, "model format error: {}", msg)
+            }
             ModelError::Network(msg) => write!(f, "model network error: {}", msg),
             ModelError::Authentication(msg) => write!(
                 f,

@@ -48,15 +48,20 @@ struct StreamState {
 
 /// True when the provider cut the answer. A tool call in a cut answer can be incomplete even
 /// when its JSON parses, so it is rejected instead of run.
-fn check_truncation(stop_reason: Option<&str>, has_tools: bool) -> Result<bool, ModelError> {
+fn check_truncation(
+    stop_reason: Option<&str>,
+    has_tools: bool,
+    usage: &Usage,
+) -> Result<bool, ModelError> {
     let truncated = matches!(
         stop_reason,
         Some("max_tokens" | "model_context_window_exceeded")
     );
     if truncated && has_tools {
-        return Err(ModelError::FormatError(
-            "tool call truncated: max_tokens limit reached; send smaller arguments".into(),
-        ));
+        return Err(ModelError::Truncated {
+            message: "tool call truncated: max_tokens limit reached; send smaller arguments".into(),
+            usage: usage.clone(),
+        });
     }
     Ok(truncated)
 }
@@ -406,9 +411,15 @@ impl Anthropic {
             .get("content")
             .and_then(Value::as_array)
             .ok_or_else(|| ModelError::FormatError("missing message content".into()))?;
+        let mut parsed_usage = StreamState::new("");
+        if let Some(usage) = value.get("usage") {
+            parsed_usage.apply_usage_obj(usage);
+        }
+        let usage = parsed_usage.to_usage();
         let truncated = check_truncation(
             value.get("stop_reason").and_then(Value::as_str),
             blocks.iter().any(|block| block["type"] == "tool_use"),
+            &usage,
         )?;
         let mut text_parts = Vec::new();
         let mut calls = Vec::new();
@@ -457,14 +468,10 @@ impl Anthropic {
                 "response has no text or tool calls; model may lack tool-calling support".into(),
             ));
         }
-        let mut parsed_usage = StreamState::new("");
-        if let Some(usage) = value.get("usage") {
-            parsed_usage.apply_usage_obj(usage);
-        }
         Ok(Response {
             text,
             tool_calls: calls,
-            usage: parsed_usage.to_usage(),
+            usage,
         })
     }
 
@@ -740,10 +747,14 @@ impl Anthropic {
         mut state: StreamState,
         req: &Request,
     ) -> Result<Response, ModelError> {
-        if check_truncation(state.stop_reason.as_deref(), !state.tools.is_empty())? {
+        let usage = state.to_usage();
+        if check_truncation(
+            state.stop_reason.as_deref(),
+            !state.tools.is_empty(),
+            &usage,
+        )? {
             state.text.push_str(TRUNC_NOTE);
         }
-        let usage = state.to_usage();
         let mut calls = Vec::new();
         for (_, slot) in state.tools {
             let name = slot

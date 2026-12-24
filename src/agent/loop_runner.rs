@@ -1,6 +1,6 @@
 use crate::agent::model::{
     CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Role,
-    StreamChunk, UsageTotals,
+    StreamChunk, Usage, UsageTotals,
 };
 use crate::agent::tool::ToolRegistry;
 use crate::discipline::summary::TaskSummary;
@@ -1006,6 +1006,33 @@ fn run_loop(
         if request_cancel.is_cancelled() {
             completion = Err(ModelError::Cancelled);
         }
+        let request_usage = |usage: &Usage, estimated_output_tokens| RequestUsage {
+            model: response_model.clone(),
+            first_output_ms,
+            stream_callback_us,
+            usage: usage.clone(),
+            estimated_input_tokens: request_input_tokens,
+            estimated_output_tokens,
+            overhead: overhead.clone(),
+            cost_pico_usd: response_pricing
+                .as_ref()
+                .and_then(|p| p.cost_pico_usd(usage)),
+            provider_reported: usage.is_reported(),
+        };
+        let mut record_usage = |req_usage: &RequestUsage| {
+            run_usage.record_request(req_usage);
+            last_request_usage = Some(req_usage.clone());
+            limits.emit(ProgressEvent::Usage {
+                input: run_usage.input_tokens,
+                output: run_usage.output_tokens,
+            });
+            limits.emit(ProgressEvent::UsageDetail(Box::new(req_usage.clone())));
+        };
+        if let Err(ModelError::Truncated { message, usage }) = completion {
+            // A rejected answer was billed too, so it counts against the budget.
+            record_usage(&request_usage(&usage, 0));
+            completion = Err(ModelError::FormatError(message));
+        }
         let mut response = match completion {
             Ok(resp) => {
                 consecutive_format_errors = 0;
@@ -1057,32 +1084,12 @@ fn run_loop(
             call.arguments = model.redact_sensitive(&call.arguments);
         }
         let model_time = step_start.elapsed();
-        run_usage.retries += network_retries as u64;
-        let provider_reported = response.usage.is_reported();
         let out_est = estimate_response_output_tokens(&response);
-        let cost_pico_usd = response_pricing
-            .as_ref()
-            .and_then(|p| p.cost_pico_usd(&response.usage));
-        let req_usage = RequestUsage {
-            model: response_model,
-            first_output_ms,
-            stream_callback_us,
-            usage: response.usage.clone(),
-            estimated_input_tokens: request_input_tokens,
-            estimated_output_tokens: out_est,
-            overhead,
-            cost_pico_usd,
-            provider_reported,
-        };
-        run_usage.record_request(&req_usage);
-        last_request_usage = Some(req_usage.clone());
+        let req_usage = request_usage(&response.usage, out_est);
+        record_usage(&req_usage);
+        run_usage.retries += network_retries as u64;
         steps += 1;
-        limits.emit(ProgressEvent::Usage {
-            input: run_usage.input_tokens,
-            output: run_usage.output_tokens,
-        });
-        limits.emit(ProgressEvent::UsageDetail(Box::new(req_usage.clone())));
-        if !provider_reported {
+        if !req_usage.provider_reported {
             limits.emit(ProgressEvent::ContextEstimate {
                 tokens: request_input_tokens.saturating_add(out_est),
             });

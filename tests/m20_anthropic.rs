@@ -3,8 +3,9 @@ mod common;
 use common::scripted_server;
 use devcode::agent::anthropic::Anthropic;
 use devcode::agent::model::{Message, Model, ModelError, Request, ToolSchema};
-use devcode::agent::ToolCall;
-use devcode::config::{ProviderConfig, ProviderKind};
+use devcode::agent::{run_agent_loop, ExitReason, LoopLimits, LoopResult, ToolCall, ToolRegistry};
+use devcode::config::{BudgetConfig, ProviderConfig, ProviderKind};
+use devcode::profile::Profile;
 
 fn config(url: String) -> ProviderConfig {
     ProviderConfig {
@@ -277,11 +278,38 @@ fn max_tokens_stop_marks_text_and_rejects_tool_calls() {
         Some("partial\n[output truncated: max_tokens limit reached]")
     );
     match model.complete(&tool_request()) {
-        Err(ModelError::FormatError(message)) => {
-            assert!(message.contains("max_tokens"), "{message}")
-        }
+        Err(error) => assert!(error.to_string().contains("max_tokens"), "{error}"),
         other => panic!("truncated tool call was accepted: {other:?}"),
     }
+}
+
+/// Runs the loop on one truncated reply, then a normal answer.
+fn run_after_truncation(truncated: &str, budget: Option<u64>) -> LoopResult {
+    let answer = r#"{"content":[{"type":"text","text":"done"}],"usage":{"input_tokens":2,"output_tokens":3}}"#;
+    let (url, _) = scripted_server(vec![(200, truncated.into()), (200, answer.into())]);
+    let model = Anthropic::new(config(url)).unwrap();
+    let limits = LoopLimits {
+        budget: BudgetConfig {
+            max_output_tokens: budget,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    run_agent_loop(Profile::Ask, &model, &ToolRegistry::new(), "hi", &limits).unwrap()
+}
+
+#[test]
+fn truncated_tool_call_counts_its_tokens_against_the_budget() {
+    let cut = r#"{"content":[{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"a"}}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":500}}"#;
+    let result = run_after_truncation(cut, None);
+    assert_eq!(result.exit_reason, ExitReason::Completed);
+    assert_eq!(result.usage.requests, 2);
+    assert_eq!(result.total_input_tokens, 12);
+    assert_eq!(result.total_output_tokens, 503);
+
+    let stopped = run_after_truncation(cut, Some(400));
+    assert_eq!(stopped.exit_reason, ExitReason::BudgetExceeded);
+    assert_eq!(stopped.total_output_tokens, 500);
 }
 
 #[test]

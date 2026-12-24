@@ -831,9 +831,7 @@ fn stream_max_tokens_stop_marks_text_and_rejects_tool_calls() {
         json!({"type":"input_json_delta","partial_json":""}),
     );
     match tool {
-        Err(ModelError::FormatError(message)) => {
-            assert!(message.contains("max_tokens"), "{message}")
-        }
+        Err(error) => assert!(error.to_string().contains("max_tokens"), "{error}"),
         other => panic!("truncated tool call was accepted: {other:?}"),
     }
 }
