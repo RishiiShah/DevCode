@@ -393,10 +393,18 @@ impl Session {
                     .and_then(|p| p.pricing.clone())
             });
         let collected = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        // A failed run returns no result, so its completed requests are counted here.
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress = Some({
             let sink = self.progress.clone();
             let collected = collected.clone();
+            let requests = requests.clone();
             agent::ProgressSink(std::sync::Arc::new(move |event| {
+                if let agent::ProgressEvent::UsageDetail(usage) = &event {
+                    if let Ok(mut requests) = requests.lock() {
+                        requests.push((**usage).clone());
+                    }
+                }
                 if let agent::ProgressEvent::ToolResult {
                     name,
                     ok,
@@ -480,6 +488,12 @@ impl Session {
                 self.history = run.messages.clone();
             }
             Err(e) => {
+                if let Ok(mut requests) = requests.lock() {
+                    for usage in requests.drain(..) {
+                        self.usage.record_request(&usage);
+                        self.last_request_usage = Some(usage);
+                    }
+                }
                 // The run's own messages are lost with the error; keep the request and the
                 // failure so the next turn ("continue") still knows what was asked.
                 let user_msg = agent::Message::user_with_images(prompt, images.clone());

@@ -538,3 +538,56 @@ fn budget_config_stops_within_single_loop_when_cost_exceeded() {
     assert_eq!(res.exit_reason, ExitReason::BudgetExceeded);
     assert_eq!(res.steps, 1);
 }
+
+#[test]
+fn failed_turn_keeps_its_usage_in_the_session_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        budget: BudgetConfig {
+            max_total_tokens: Some(150),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let tool_turn = |input, output| {
+        Ok(Response {
+            text: None,
+            tool_calls: vec![ToolCall {
+                id: "c1".into(),
+                name: "missing_tool".into(),
+                arguments: "{}".into(),
+                thought_signature: None,
+            }],
+            usage: Usage::reported(input, output),
+        })
+    };
+    let mut session = Session::new(
+        tmp.path().to_path_buf(),
+        cfg,
+        Profile::Ask,
+        Box::new(SharedScriptModel {
+            steps: Arc::new(Mutex::new(VecDeque::from(vec![
+                tool_turn(80, 20),
+                Err(ModelError::Other("provider failed".into())),
+                tool_turn(40, 20),
+                Ok(Response {
+                    text: Some("over budget".into()),
+                    tool_calls: Vec::new(),
+                    usage: Usage::reported(10, 10),
+                }),
+            ]))),
+        }),
+        ToolRegistry::new(),
+    );
+
+    session.prompt("first").expect_err("the provider fails");
+    assert_eq!(session.usage().input_tokens, 80);
+    assert_eq!(session.usage().output_tokens, 20);
+    assert_eq!(session.usage().requests, 1);
+    let last = session.last_request_usage().expect("last request");
+    assert_eq!(last.usage.input_tokens, 80);
+
+    let second = session.prompt("second").expect("turn 2");
+    assert_eq!(second.exit_reason, ExitReason::BudgetExceeded);
+    assert_eq!(session.usage().input_tokens, 120);
+}
