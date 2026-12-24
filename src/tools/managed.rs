@@ -450,17 +450,24 @@ fn start(
         .sandbox
         .command(root, "sh")
         .map_err(execution_error)?;
-    processes.next_id += 1;
-    let id = format!("proc-{}", processes.next_id);
     let dir = crate::state::dir(root).join("managed");
     fs::create_dir_all(&dir).map_err(execution_error)?;
-    let log_path = dir.join(format!("{id}.log"));
-    let before_path = dir.join(format!("{id}.before.json"));
 
     // Pre-start state: kept on disk until the process is stopped and reconciled.
     let before_lock = StateLock::shared(root).map_err(execution_error)?;
     let before = snapshot_guard_set(root, None).map_err(execution_error)?;
-    let mut f = File::create(&before_path).map_err(execution_error)?;
+    // Another session, running or crashed, can hold recovery data here: take the next free id.
+    let (id, before_path, mut f) = loop {
+        processes.next_id += 1;
+        let id = format!("proc-{}", processes.next_id);
+        let path = dir.join(format!("{id}.before.json"));
+        match File::create_new(&path) {
+            Ok(file) => break (id, path, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(execution_error(e)),
+        }
+    };
+    let log_path = dir.join(format!("{id}.log"));
     serde_json::to_writer(&mut f, &before).map_err(execution_error)?;
     f.sync_all().map_err(execution_error)?;
     crate::conversation::sync_directory(&dir).map_err(execution_error)?;

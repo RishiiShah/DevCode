@@ -233,3 +233,18 @@ fn dropping_registry_stops_running_servers() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert!(!port_open(port), "server survived DevCode exit");
 }
+
+#[test]
+fn sessions_in_one_project_do_not_share_a_recovery_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (registry(dir.path(), "y\n"), registry(dir.path(), "y\n"));
+    start(&first, "sleep 30", free_port(), 1).unwrap();
+    let started = start(&second, "sleep 30", free_port(), 1).unwrap();
+    call(&first, "stop_process", serde_json::json!({"id": "proc-1"})).unwrap();
+    let id = started
+        .strip_prefix("started ")
+        .and_then(|rest| rest.split(':').next())
+        .unwrap();
+    let stopped = call(&second, "stop_process", serde_json::json!({"id": id})).unwrap();
+    assert!(stopped.contains("no workspace changes"), "{stopped}");
+}
