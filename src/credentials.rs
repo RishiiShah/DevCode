@@ -213,6 +213,24 @@ fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
     }
 }
 
+/// Entries saved while the keyring was unavailable. A corrupt file must not hide the keys that the
+/// keyring holds, so it only causes a warning.
+fn load_file_beside_keyring(dir: &Path) -> io::Result<BTreeMap<String, String>> {
+    match load_file(dir) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                eprintln!(
+                    "warning: ignoring {}: {e}; using the keyring",
+                    dir.join(CREDENTIALS_FILE).display()
+                );
+            });
+            Ok(BTreeMap::new())
+        }
+        loaded => loaded,
+    }
+}
+
 fn save_file(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
     let json = serde_json::to_string(entries).map_err(io::Error::other)?;
     write_private(dir, CREDENTIALS_FILE, &format!("{json}\n"))
@@ -315,13 +333,13 @@ fn load_accounts_from(
                 }
                 // A keyring save removes the file, so an existing file is newer: it was saved
                 // while the keyring was unavailable.
-                entries.extend(load_file(dir)?);
+                entries.extend(load_file_beside_keyring(dir)?);
                 Ok(entries)
             }
             Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
                 Get::Found(raw) => {
                     let mut entries = parse_entries(&raw)?;
-                    entries.extend(load_file(dir)?);
+                    entries.extend(load_file_beside_keyring(dir)?);
                     Ok(entries)
                 }
                 Get::Missing | Get::Unavailable(_) => load_file(dir),
@@ -346,7 +364,8 @@ fn get_key_in(
             Get::Found(raw) => {
                 let slots = parse_index_slots(&raw)?;
                 // As in `load_accounts_from`, a file entry is newer than the keyring.
-                if let Some(secret) = load_file(dir)?.remove(name).filter(|v| !v.is_empty()) {
+                let mut file_entries = load_file_beside_keyring(dir)?;
+                if let Some(secret) = file_entries.remove(name).filter(|v| !v.is_empty()) {
                     return Ok(Some(secret));
                 }
                 if !slots.contains(name) {
@@ -360,7 +379,7 @@ fn get_key_in(
             Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
                 Get::Found(raw) => {
                     let mut entries = parse_entries(&raw)?;
-                    entries.extend(load_file(dir)?);
+                    entries.extend(load_file_beside_keyring(dir)?);
                     Ok(entries.remove(name).filter(|v| !v.is_empty()))
                 }
                 Get::Missing | Get::Unavailable(_) => {
@@ -381,7 +400,7 @@ fn has_key_in(
     if matches!(mode, StoreMode::Auto) {
         if let Get::Found(raw) = keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
             let slots = parse_index_slots(&raw)?;
-            return Ok(slots.contains(name) || load_file(dir)?.contains_key(name));
+            return Ok(slots.contains(name) || load_file_beside_keyring(dir)?.contains_key(name));
         }
     }
     Ok(load_accounts_from(dir, mode, keyring)?.contains_key(name))
@@ -402,6 +421,8 @@ fn save_accounts_from(
     match mode {
         StoreMode::File => save_file(dir, entries),
         StoreMode::Auto => {
+            // A save removes the file, so stop on one whose keys cannot be read.
+            load_file(dir)?;
             let old_slots = match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
                 Get::Found(raw) => parse_index_slots(&raw)?,
                 Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
@@ -1548,6 +1569,47 @@ mod tests {
         assert!(!kr.data.lock().unwrap().contains_key("slot:nim"));
         assert!(!load_file(dir.path()).unwrap().contains_key("nim"));
         assert_eq!(get(&kr, dir.path(), "xai").as_deref(), Some("only-file"));
+    }
+
+    #[test]
+    fn corrupt_file_does_not_block_keyring_reads() {
+        struct FixedKeyring(BTreeMap<&'static str, &'static str>);
+        impl AccountKeyring for FixedKeyring {
+            fn get_account(&self, account: &str) -> io::Result<Get> {
+                Ok(match self.0.get(account) {
+                    Some(v) => Get::Found((*v).into()),
+                    None => Get::Missing,
+                })
+            }
+            fn set_account(&self, _account: &str, _value: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn delete_account(&self, _account: &str) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for data in [
+            [(KEYRING_INDEX_ACCOUNT, r#"["nim"]"#), ("slot:nim", "kept")].as_slice(),
+            [(KEYRING_ACCOUNT, r#"{"nim":"kept"}"#)].as_slice(),
+        ] {
+            let kr = FixedKeyring(data.iter().copied().collect());
+            let dir = tempfile::tempdir().unwrap();
+            write_private(dir.path(), CREDENTIALS_FILE, "{broken").unwrap();
+            let key = get_key_in(dir.path(), "nim", StoreMode::Auto, &kr).unwrap();
+            assert_eq!(key.as_deref(), Some("kept"));
+            assert!(has_key_in(dir.path(), "nim", StoreMode::Auto, &kr).unwrap());
+            assert!(!has_key_in(dir.path(), "xai", StoreMode::Auto, &kr).unwrap());
+            assert_eq!(
+                load_accounts_from(dir.path(), StoreMode::Auto, &kr).unwrap(),
+                nim("kept")
+            );
+            // A save removes the file, which could hold keys that only it has.
+            set_key_in(dir.path(), "xai", "new", StoreMode::Auto, &kr).unwrap_err();
+            let entries = nim("kept");
+            save_accounts_from(dir.path(), &entries, StoreMode::Auto, &kr).unwrap_err();
+            let raw = fs::read_to_string(dir.path().join(CREDENTIALS_FILE)).unwrap();
+            assert_eq!(raw, "{broken");
+        }
     }
 
     #[test]
