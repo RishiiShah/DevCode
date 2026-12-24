@@ -13,7 +13,7 @@ use crate::manifest::ManifestError;
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
@@ -366,16 +366,19 @@ fn approve_dependency_additions<R: BufRead, W: Write>(
     ts: u64,
 ) -> Result<(), String> {
     let mut additions = Vec::new();
-    // New manifests come from `cargo vendor` or scaffolding, one for each package.
-    for path in &rec.modified {
-        // Installed packages carry manifests of their own.
-        if !is_dependency_manifest(path)
-            || path.components().any(|c| c.as_os_str() == "node_modules")
-        {
+    for path in rec.created.iter().chain(&rec.modified) {
+        // Installed and vendored packages carry manifests of their own.
+        let installed = |c: Component| {
+            ["node_modules", "vendor", "target"]
+                .iter()
+                .any(|dir| c.as_os_str() == *dir)
+        };
+        if !is_dependency_manifest(path) || path.components().any(installed) {
             continue;
         }
         let name = path.to_string_lossy().into_owned();
-        // An unreadable old version counts as empty, which asks rather than allows.
+        // A new manifest has no old version. An unreadable one counts as empty, which asks
+        // rather than allows.
         let old = snap_before
             .files
             .get(path)

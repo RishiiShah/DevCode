@@ -968,7 +968,7 @@ fn dependency_added_by_a_command_needs_a_justification() {
 }
 
 #[test]
-fn a_command_asks_once_and_only_for_existing_manifests() {
+fn a_command_asks_once_and_skips_installed_manifests() {
     let temp = tempfile::tempdir().unwrap();
     fs::create_dir(temp.path().join("a")).unwrap();
     for path in ["Cargo.toml", "a/Cargo.toml"] {
@@ -989,13 +989,48 @@ fn a_command_asks_once_and_only_for_existing_manifests() {
         .unwrap();
         String::from_utf8(prompt.writer).unwrap()
     };
-    // Stands in for `cargo vendor`: the new manifests belong to other packages.
-    let vendor = "python3 -c 'import os; os.makedirs(\"vendor/x\"); open(\"vendor/x/Cargo.toml\",\"w\").write(\"[dependencies]\\nlibc = \\\"1\\\"\\n\")'";
+    // Stands in for `cargo vendor` and package installs: these manifests belong to other packages.
+    let vendor = "python3 -c 'import os; [(os.makedirs(d), open(d+\"/Cargo.toml\",\"w\").write(\"[dependencies]\\nlibc = \\\"1\\\"\\n\")) for d in (\"vendor/x\",\"node_modules/x\",\"a/target/x\")]'";
     assert_eq!(run(vendor, 1, b"", false), "");
     assert!(temp.path().join("vendor/x/Cargo.toml").exists());
 
-    let both = "python3 -c '[open(p,\"a\").write(\"serde = \\\"1\\\"\\n\") for p in (\"Cargo.toml\",\"a/Cargo.toml\")]'";
-    let shown = run(both, 2, b"config parsing\n", true);
+    // Two changed manifests and one new manifest share one prompt.
+    let all = "python3 -c '[open(p,\"a\").write(\"[dependencies]\\nserde = \\\"1\\\"\\n\") for p in (\"Cargo.toml\",\"a/Cargo.toml\",\"new.Cargo.toml\")]; import os; os.mkdir(\"b\"); os.rename(\"new.Cargo.toml\",\"b/Cargo.toml\")'";
+    let shown = run(all, 2, b"config parsing\n", true);
     assert_eq!(shown.matches("Enter justification").count(), 1, "{shown}");
     assert!(shown.contains("a/Cargo.toml"), "{shown}");
+    assert!(shown.contains("b/Cargo.toml"), "{shown}");
+}
+
+#[test]
+fn dependency_in_a_manifest_that_a_command_creates_needs_approval() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b"".as_slice()), Vec::new(), false, true);
+    let mut log = ToolLog::new();
+    // An empty dependency table, as `cargo init` writes, needs no approval.
+    for (step, command, refused) in [
+        (
+            1,
+            "python3 -c 'open(\"Cargo.toml\",\"w\").write(\"[dependencies]\\n\")'",
+            false,
+        ),
+        (
+            2,
+            "python3 -c 'open(\"requirements.txt\",\"w\").write(\"requests\\n\")'",
+            true,
+        ),
+    ] {
+        let result = devcode::approval::execute_guarded_command(
+            temp.path(),
+            command,
+            "dep-created",
+            step,
+            30,
+            &mut prompt,
+            &mut log,
+        );
+        assert_eq!(result.is_err(), refused, "{command}: {result:?}");
+    }
+    let key = ("requirements.txt".to_string(), "requests".to_string());
+    assert!(log.unapproved_dependencies.contains(&key));
 }
