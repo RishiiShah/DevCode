@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.8-draft
+REVISION       : 0.4.11-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -203,7 +203,7 @@ Flow:
    - Qualifying changes: Tree-sitter-verified type annotations with zero runtime emit diff; LSP-verified local renames; deterministic import sorting.
    - v1 behavior-preserving refactors must touch or update an existing assertion, or take an audited `--skip-tests` bypass.
 3. **Class C (Inert Content)**:
-   - Qualifies only for verified documentation, plain text, or comment/whitespace-only changes with no executable or policy effect.
+   - The current classifier accepts unchanged text only. Changed text defaults to Class A until an impact verifier can establish inert content.
    - Checks: format and lint only.
    - File extensions and `docs/**` placement never establish exemption.
    - Executable examples, ignore rules, and embedded configuration require impact classification.
@@ -220,6 +220,9 @@ Flow:
    - Record the checked diff hash, commands, and outcomes.
    - Any later source, configuration, or test change invalidates affected results.
    - A new test file alone is insufficient: the configured runner must discover and execute the behavior assertion successfully.
+7. **Definition integrity**:
+   - A Python file with one top-level definition of a name must not gain a second top-level definition of that name.
+   - Decorated `@overload` declarations and generated artifacts are exempt.
 
 ### 5.2 Append-Only, Tamper-Evident Audit Log
 
@@ -396,6 +399,10 @@ Requirements:
 8. **Upgrade path**:
    - `devcode upgrade` reuses the same download and verification code.
 
+Implementation status follows [packaging](../packaging/README.md).
+The current POSIX installer uses `--rollback` and `--uninstall`, leaves shell profiles unchanged and preserves project state.
+CLI upgrade/uninstall commands and the Windows installer remain planned.
+
 Reference evidence:
 - codex ships `install.sh`/`install.ps1` with a `SHA256SUMS` check.
 - goose ships download scripts with no checksum and bash-only syntax.
@@ -479,7 +486,7 @@ Windows 11 native (x86_64) rules:
 
 **Budget**:
 - At most 5,000 guard-set files and unique blob bytes within the NFR-7 ceiling (shared with manifests).
-- Neither number has a test yet; both are starting values [guess]. NFR-9 sets the time limit.
+- Tests: file cap (`tests/m3_manifest.rs` `test_budget_exceeded_returns_error`, `tests/m48_snapshot_override.rs`), unique blob bytes (`tests/m3_manifest.rs` `snapshot_budget_counts_unique_blob_bytes_not_duplicates`). The 5,000-file cap is a starting value [guess]; NFR-9 sets the time limit.
 - If either limit exceeds or a file is unreadable (for example a Windows sharing violation), block the command (FR-3.5).
 - The user may approve running it **without rollback protection**. The harness appends `OVERRIDE_NO_SNAPSHOT` to the audit log (§5.2), listing the unprotected paths. The step manifest marks the step `rollback: unavailable`.
 
@@ -665,7 +672,7 @@ Progress snapshots:
   | `cancelled` | 130 |
 
 - CLI parser errors remain stderr diagnostics without a runtime record.
-- Only a successful deterministic gate with non-artifact net changes yields `verified`. Retain Class C test exemptions from §5.1 and expose their summary; do not claim tests ran. Completion without meaningful mutations yields `readonly`. Unfinished required tasks and Class A untested edits cannot yield success. Distinguish typed tool/policy denial from ordinary command failure.
+- Only a successful deterministic gate with non-artifact net changes yields `verified`. Retain Class C test exemptions from §5.1 and expose their summary; do not claim tests ran. Completion without declared scope or meaningful mutations yields `readonly`. A declared mutation scope with no meaningful net changes must not succeed; bounded completion nudges end in `failed` (`incomplete`). Repeated identical unsuccessful read/search calls halt as `no_progress`. Bounded verification or gate rejection recovery ends in `failed` (`verification_failed`). Unfinished required tasks and Class A untested edits cannot yield success. Distinguish typed tool/policy denial from ordinary command failure. A missing scope declaration is recoverable only after explicit declaration, a successful logged edit on each affected path and verified completion. Other policy denials remain binding.
 - JSONL mode never waits for approval or conversation-selection input. Require an explicit resume ID or `--continue`; absent explicit edit authorization, fail closed. `--yes` cannot authorize destructive shell operations or bypass profile/guard restrictions.
 - SIGINT and configured limits use the shared runtime; persist the same recoverable conversation state. JSON output is a local client transport, not telemetry; consumers must treat content/previews as workspace data.
 - Disable path: omit `--output jsonl`. Acceptance: MVP §M4.3.

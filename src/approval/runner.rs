@@ -23,6 +23,7 @@ pub struct CommandOutput {
 
 #[derive(Debug)]
 pub enum ExecutionError {
+    ScopeRequired,
     Denied(String),
     Rejected(String),
     Snapshot(ManifestError),
@@ -35,6 +36,7 @@ pub enum ExecutionError {
 impl fmt::Display for ExecutionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ExecutionError::ScopeRequired => write!(f, "declare_scope must be called before editing"),
             ExecutionError::Denied(reason) => write!(f, "command denied: {}", reason),
             ExecutionError::Rejected(reason) => write!(f, "command rejected: {}", reason),
             ExecutionError::Snapshot(err) => write!(f, "snapshot error: {}", err),
@@ -77,6 +79,104 @@ pub fn is_read_only_command(cmd: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// Strict read-only check safe for skipping guard-set snapshots.
+/// Rejects shell chaining, redirection, command substitution, and mutating flags.
+fn is_strictly_read_only_command(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '&' | '|' | '`' | '$' | '(' | ')' | '>' | '<' | '\n' | '\r' | '\'' | '"' | '\\'
+        )
+    }) {
+        // Quotes and backslashes can hide mutating flags from the whitespace tokenizer.
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    let Some((first_raw, rest)) = parts.split_first() else {
+        return true;
+    };
+    let first = Path::new(first_raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(first_raw);
+    match first {
+        "ls" | "cat" | "grep" | "head" | "tail" | "wc" | "pwd" | "echo" => true,
+        "rg" => !rest
+            .iter()
+            .any(|w| *w == "--pre" || w.starts_with("--pre=")),
+        "find" => !rest.iter().any(|w| {
+            matches!(
+                *w,
+                "-delete"
+                    | "-exec"
+                    | "-execdir"
+                    | "-ok"
+                    | "-okdir"
+                    | "-fprint"
+                    | "-fprint0"
+                    | "-fprintf"
+                    | "-fls"
+            )
+        }),
+        "git" => {
+            // Disallow config/dir overrides that could execute arbitrary pagers, hooks, or escape root.
+            if rest.iter().any(|w| {
+                matches!(
+                    *w,
+                    "-c" | "-C" | "--config-env" | "--exec-path" | "--git-dir" | "--work-tree"
+                ) || w.starts_with("-c")
+                    || w.starts_with("-C")
+                    || w.starts_with("--config-env=")
+                    || w.starts_with("--exec-path=")
+                    || w.starts_with("--git-dir=")
+                    || w.starts_with("--work-tree=")
+                    || *w == "--output"
+                    || w.starts_with("--output=")
+                    || matches!(*w, "--ext-diff" | "--textconv")
+            }) {
+                return false;
+            }
+            let Some(sub) = rest.iter().find(|w| !w.starts_with('-')) else {
+                return false;
+            };
+            match *sub {
+                "status" | "diff" | "log" | "show" => true,
+                "branch" => {
+                    let after_sub = rest.iter().skip_while(|w| **w != *sub).skip(1);
+                    after_sub.into_iter().all(|w| {
+                        matches!(
+                            *w,
+                            "-a" | "--all"
+                                | "-r"
+                                | "--remotes"
+                                | "-v"
+                                | "-vv"
+                                | "--verbose"
+                                | "--list"
+                                | "--show-current"
+                        )
+                    })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Only budget overruns and unreadable files may be overridden without rollback protection
+/// (ARCH §6.4.5). Storage and workspace-walk failures always fail closed.
+fn snapshot_override_eligible(err: &ManifestError) -> bool {
+    matches!(
+        err,
+        ManifestError::BudgetExceeded(_) | ManifestError::UnreadableFile { .. }
+    )
 }
 
 /// Executes a shell command guarded by lexical analysis, snapshot checkpointing,
@@ -133,6 +233,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     tool_log: &mut ToolLog,
     cancel: Option<&crate::agent::CancelToken>,
 ) -> Result<CommandOutput, ExecutionError> {
+    crate::manifest::validate_session_id(session_id).map_err(ExecutionError::Manifest)?;
     let guard_set_paths: Vec<PathBuf> = ignore::WalkBuilder::new(root)
         .hidden(false)
         .build()
@@ -159,8 +260,94 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
 
     let mut command = sandbox.command(root, "sh").map_err(ExecutionError::Io)?;
     command.args(["-c", cmd_str]);
+    let timeout = Duration::from_secs(sandbox.timeout_seconds);
+    if is_strictly_read_only_command(cmd_str) {
+        let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel)
+            .map_err(ExecutionError::Process)?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        tool_log.record_command(
+            cmd_str,
+            if res.timed_out { None } else { res.exit_code },
+            ts,
+        );
+        return Ok(CommandOutput {
+            stdout_stderr: res.output_text(),
+            exit_code: res.exit_code,
+            timed_out: res.timed_out,
+            reconciled: None,
+        });
+    }
+
     let before_lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
-    let snap_before = snapshot_guard_set(root, None).map_err(ExecutionError::Snapshot)?;
+    let snap_before = match snapshot_guard_set(root, None) {
+        Ok(snap) => snap,
+        Err(snap_err) => {
+            drop(before_lock);
+            if !snapshot_override_eligible(&snap_err) {
+                return Err(ExecutionError::Snapshot(snap_err));
+            }
+            let unprotected_paths = match crate::manifest::snapshot::list_guard_set_paths(root) {
+                Ok(paths) => paths,
+                Err(_) => return Err(ExecutionError::Snapshot(snap_err)),
+            };
+            let reason = snap_err.to_string();
+            let approved = prompt
+                .request_snapshot_override(cmd_str, &reason)
+                .map_err(ExecutionError::Io)?;
+            if !approved {
+                return Err(ExecutionError::Snapshot(snap_err));
+            }
+            crate::gate::audit::append_override_no_snapshot_audit(
+                root,
+                "user",
+                cmd_str,
+                &unprotected_paths,
+                &reason,
+            )
+            .map_err(ExecutionError::Io)?;
+            let ts_pre = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let lock =
+                crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
+            save_manifest(
+                root,
+                &StepManifest {
+                    session_id: session_id.to_string(),
+                    step_id,
+                    timestamp: ts_pre,
+                    pre_state: Vec::new(),
+                    post_state: Some(Vec::new()),
+                    rollback: Some("unavailable".to_string()),
+                },
+            )
+            .map_err(ExecutionError::Manifest)?;
+            drop(lock);
+
+            let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel)
+                .map_err(ExecutionError::Process)?;
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            tool_log.record_command_file_change("<OVERRIDE_NO_SNAPSHOT>", ts);
+            tool_log.record_command(
+                cmd_str,
+                if res.timed_out { None } else { res.exit_code },
+                ts,
+            );
+            return Ok(CommandOutput {
+                stdout_stderr: res.output_text(),
+                exit_code: res.exit_code,
+                timed_out: res.timed_out,
+                reconciled: None,
+            });
+        }
+    };
     let recovery_dir = crate::state::dir(root).join("recovery").join(session_id);
     fs::create_dir_all(&recovery_dir).map_err(ExecutionError::Io)?;
     let recovery_path = recovery_dir.join(format!("{step_id}.json"));
@@ -175,7 +362,6 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     crate::conversation::sync_directory(&recovery_dir).map_err(ExecutionError::Io)?;
     drop(before_lock);
 
-    let timeout = Duration::from_secs(sandbox.timeout_seconds);
     let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel).map_err(|e| {
         ExecutionError::Recovery {
             path: recovery_path.clone(),
@@ -316,6 +502,7 @@ pub(crate) fn save_reconciled_changes(
             timestamp: ts,
             pre_state,
             post_state: Some(post_state),
+            rollback: None,
         };
         save_manifest(root, &manifest).map_err(|e| ExecutionError::Recovery {
             path: recovery_path.to_path_buf(),
@@ -366,10 +553,49 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
         return Ok(false);
     }
 
-    if let Some(parent) = full_path.parent() {
-        fs::create_dir_all(parent).map_err(ExecutionError::Io)?;
+    let full_path = check_write_path(root, rel_path).map_err(ExecutionError::Process)?;
+    let current_after_prompt = match fs::read_to_string(&full_path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(ExecutionError::Io(e)),
+    };
+    if current_after_prompt != old_content {
+        let _lock = crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
+        let path = crate::state::dir(root)
+            .join("manifests")
+            .join(session_id)
+            .join(format!("{}.json", step_id));
+        if let Err(e) = fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(ExecutionError::Io(e));
+            }
+        }
+        return Err(ExecutionError::Manifest(
+            crate::manifest::ManifestError::Conflict {
+                path: rel_path.to_path_buf(),
+                reason: "file changed externally during approval prompt".to_string(),
+            },
+        ));
     }
-    fs::write(&full_path, new_content.as_bytes()).map_err(ExecutionError::Io)?;
+
+    let relative = full_path
+        .strip_prefix(&canonical_root)
+        .map_err(|_| ExecutionError::Denied("path outside workspace".into()))?;
+    crate::guard::write_workspace_file(root, relative, new_content.as_bytes(), None).map_err(
+        |source| {
+            let manifest = crate::state::dir(root)
+                .join("manifests")
+                .join(session_id)
+                .join(format!("{step_id}.json"));
+            ExecutionError::Io(std::io::Error::new(
+                source.kind(),
+                format!(
+                    "workspace write failed; pre-edit manifest retained at {}: {source}",
+                    manifest.display()
+                ),
+            ))
+        },
+    )?;
 
     crate::manifest::record::record_post(root, session_id, step_id)
         .map_err(ExecutionError::Manifest)?;

@@ -622,8 +622,18 @@ fn set_key_in(
         StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
             Get::Found(raw) => {
                 let mut slots = parse_index_slots(&raw)?;
+                // Merge any outage-saved file entries into the keyring before removing credentials.json.
+                let file_entries = load_file(dir)?;
+                let mut index_changed = false;
+                for (k, v) in file_entries {
+                    if k != name && !slots.contains(&k) {
+                        keyring.set_account(&slot_keyring_account(&k), &v)?;
+                        index_changed |= slots.insert(k);
+                    }
+                }
                 keyring.set_account(&slot_keyring_account(name), secret)?;
-                if slots.insert(name.to_owned()) {
+                index_changed |= slots.insert(name.to_owned());
+                if index_changed {
                     let list: Vec<&str> = slots.iter().map(String::as_str).collect();
                     let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
                     if let Err(err) = keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload) {
@@ -671,14 +681,28 @@ fn remove_key_in(
         StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
             Get::Found(raw) => {
                 let mut slots = parse_index_slots(&raw)?;
-                if !slots.remove(name) {
-                    return Ok(false);
+                let mut removed = false;
+                if slots.remove(name) {
+                    let list: Vec<&str> = slots.iter().map(String::as_str).collect();
+                    let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
+                    keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload)?;
+                    keyring.delete_account(&slot_keyring_account(name))?;
+                    removed = true;
                 }
-                let list: Vec<&str> = slots.iter().map(String::as_str).collect();
-                let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
-                keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload)?;
-                keyring.delete_account(&slot_keyring_account(name))?;
-                Ok(true)
+                let mut file_entries = load_file(dir)?;
+                if file_entries.remove(name).is_some() {
+                    if file_entries.is_empty() {
+                        match fs::remove_file(dir.join("credentials.json")) {
+                            Ok(()) => {}
+                            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                            Err(err) => return Err(err),
+                        }
+                    } else {
+                        save_file(dir, &file_entries)?;
+                    }
+                    removed = true;
+                }
+                Ok(removed)
             }
             Get::Missing => {
                 let mut entries = load_accounts_from(dir, StoreMode::Auto, keyring)?;

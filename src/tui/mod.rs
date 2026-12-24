@@ -443,12 +443,6 @@ fn init(app: &mut App, cmds: &mpsc::Sender<Cmd>, provider: &str) {
         }
     };
     let path = root.join(".devcode.json");
-    if path.exists() {
-        app.items.push(Item::Error(
-            ".devcode.json already exists; edit it directly".into(),
-        ));
-        return;
-    }
     let test_command = app::detect_test_command(&root);
     let Some(text) = app::init_template(provider, test_command) else {
         app.items.push(Item::Error(format!(
@@ -457,7 +451,25 @@ fn init(app: &mut App, cmds: &mpsc::Sender<Cmd>, provider: &str) {
         )));
         return;
     };
-    if let Err(e) = std::fs::write(&path, text) {
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            app.items.push(Item::Error(
+                ".devcode.json already exists; edit it directly".into(),
+            ));
+            return;
+        }
+        Err(e) => {
+            app.items
+                .push(Item::Error(format!("cannot write .devcode.json: {e}")));
+            return;
+        }
+    };
+    if let Err(e) = std::io::Write::write_all(&mut file, text.as_bytes()) {
         app.items
             .push(Item::Error(format!("cannot write .devcode.json: {e}")));
         return;

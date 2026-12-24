@@ -9,9 +9,14 @@ class Devcode < Formula
   # sha256 "SHA256_OF_THAT_TARBALL"
 
   depends_on "rust" => :build
+  on_linux do
+    depends_on "pkgconf" => :build
+    depends_on "dbus"
+  end
 
   def install
     system "cargo", "install", *std_cargo_args
+    pkgshare.install "devcode-THIRD-PARTY-NOTICES.txt"
   end
 
   test do

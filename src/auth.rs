@@ -502,11 +502,22 @@ fn save_login(
     client: &OAuthClient,
     tokens: GoogleTokens,
 ) -> Result<(), String> {
+    let previous = load_oauth_for(dir, connector).ok().flatten();
+    let same_client = previous.as_ref().is_some_and(|s| {
+        s.client_id.as_deref() == Some(client.client_id.as_str())
+            && s.token_url.as_deref() == Some(client.token_url.as_str())
+    });
     let stored = StoredOAuth {
-        project_id: load_oauth_for(dir, connector)
-            .ok()
-            .flatten()
-            .and_then(|s| s.project_id),
+        refresh_token: if same_client {
+            previous.as_ref().and_then(|s| s.refresh_token.clone())
+        } else {
+            None
+        },
+        project_id: if same_client {
+            previous.and_then(|s| s.project_id)
+        } else {
+            None
+        },
         client_id: Some(client.client_id.clone()),
         token_url: Some(client.token_url.clone()),
         ..StoredOAuth::default()
@@ -1020,6 +1031,14 @@ fn handle_callback_connection(
     }
     let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
     let params = parse_query(query);
+    if params.get("state").map(String::as_str) != Some(expected_state) {
+        let _ = write_http_html(
+            stream,
+            "400 Bad Request",
+            "<html><body>State mismatch. You may close this tab.</body></html>",
+        );
+        return None;
+    }
     if let Some(err) = params.get("error") {
         let desc = params
             .get("error_description")
@@ -1035,14 +1054,6 @@ fn handle_callback_connection(
         } else {
             format!("Google OAuth error: {err} ({desc})")
         }));
-    }
-    if params.get("state").map(String::as_str) != Some(expected_state) {
-        let _ = write_http_html(
-            stream,
-            "400 Bad Request",
-            "<html><body>State mismatch. You may close this tab.</body></html>",
-        );
-        return Some(Err("OAuth state mismatch".into()));
     }
     let Some(code) = params.get("code").filter(|c| !c.is_empty()) else {
         let _ = write_http_html(
@@ -1126,4 +1137,50 @@ pub fn open_browser(url: &str) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn();
+}
+
+#[cfg(test)]
+mod relogin_refresh_tests {
+    use super::*;
+
+    #[test]
+    fn relogin_without_refresh_token_preserves_existing_refresh_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = OAuthClient {
+            authorize_url: "https://example.test/auth".into(),
+            token_url: "https://example.test/token".into(),
+            device_auth_url: None,
+            client_id: "cid".into(),
+            client_secret: None,
+            redirect_uri: "http://127.0.0.1/callback".into(),
+            scopes: vec![],
+        };
+        save_login(
+            dir.path(),
+            "gemini",
+            &client,
+            GoogleTokens {
+                access_token: "A1".into(),
+                refresh_token: Some("R1".into()),
+                expires_in: Some(3600),
+            },
+        )
+        .unwrap();
+
+        save_login(
+            dir.path(),
+            "gemini",
+            &client,
+            GoogleTokens {
+                access_token: "A2".into(),
+                refresh_token: None,
+                expires_in: Some(3600),
+            },
+        )
+        .unwrap();
+
+        let stored = load_oauth_for(dir.path(), "gemini").unwrap().unwrap();
+        assert_eq!(stored.access_token, "A2");
+        assert_eq!(stored.refresh_token.as_deref(), Some("R1"));
+    }
 }

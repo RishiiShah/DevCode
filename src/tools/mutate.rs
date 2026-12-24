@@ -146,9 +146,7 @@ impl Tool for MutationTool {
         match self.kind {
             Kind::Write => "Write a file with approval",
             Kind::Edit => "Replace one exact string with approval",
-            Kind::Command => {
-                "Run a guarded shell command; stops at the configured timeout. Use start_process for development servers"
-            }
+            Kind::Command => "Run guarded shell command (use start_process for servers)",
         }
     }
     fn parameters_schema(&self) -> serde_json::Value {
@@ -239,8 +237,12 @@ impl Tool for MutationTool {
                             .map_err(classify_guard_error)?;
                         let old = std::fs::read_to_string(full)
                             .map_err(|e| ToolError::Execution(e.to_string()))?;
-                        if args.old_string.is_empty() || old.matches(&args.old_string).count() != 1
-                        {
+                        let unique_match = !args.old_string.is_empty()
+                            && old.find(&args.old_string).is_some_and(|pos| {
+                                let next = old[pos..].chars().next().map_or(1, char::len_utf8);
+                                !old[pos + next..].contains(&args.old_string)
+                            });
+                        if !unique_match {
                             return Err(ToolError::Execution(
                                 "old_string must match exactly once".into(),
                             ));
@@ -286,6 +288,9 @@ fn classify_guard_error(error: crate::guard::GuardError) -> crate::tools::ToolEr
 
 fn classify_execution_error(error: ExecutionError) -> crate::tools::ToolError {
     use crate::tools::ToolError;
+    if matches!(error, ExecutionError::ScopeRequired) {
+        return ToolError::ScopeRequired;
+    }
     let policy_denied = matches!(
         &error,
         ExecutionError::Denied(_)

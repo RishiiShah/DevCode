@@ -11,6 +11,8 @@ pub struct SessionState {
     pub log: ToolLog,
     pub manifest: Option<StepManifest>,
     pub changes: Vec<(PathBuf, String, String)>,
+    /// True when a snapshot blob is missing, so a changed file has no diff available.
+    pub missing_snapshot: bool,
 }
 
 pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
@@ -19,6 +21,7 @@ pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
             log: ToolLog::new(),
             manifest: None,
             changes: Vec::new(),
+            missing_snapshot: false,
         });
     };
     let ctx = shared
@@ -46,13 +49,17 @@ pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
         }
     }
     let mut changes = Vec::new();
+    let mut missing_snapshot = false;
     for (path, record) in pre {
         let old = match record.blob_ref {
             Some(hash) => match crate::manifest::read_blob(&ctx.root, &hash) {
                 Ok(bytes) => bytes,
                 // A snapshot deleted from `.devcode/blobs` (for example by `rm -rf`) must not
                 // fail every later step; that path just has no diff to show or restore.
-                Err(crate::manifest::ManifestError::BlobNotFound { .. }) => continue,
+                Err(crate::manifest::ManifestError::BlobNotFound { .. }) => {
+                    missing_snapshot = true;
+                    continue;
+                }
                 Err(e) => return Err(ModelError::Other(e.to_string())),
             },
             None => Vec::new(),
@@ -74,6 +81,7 @@ pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
         log: ctx.log.clone(),
         manifest,
         changes,
+        missing_snapshot,
     })
 }
 

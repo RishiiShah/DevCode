@@ -247,6 +247,7 @@ fn test_compaction_triggers_at_threshold_and_preserves_pinned_and_test_result() 
         session_id: "compact_sess_1".to_string(),
         step_id: 4,
         timestamp: 200,
+        rollback: None,
         pre_state: vec![PathRecord {
             path: PathBuf::from("src/lib.rs"),
             exists: true,

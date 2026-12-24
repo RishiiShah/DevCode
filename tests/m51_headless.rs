@@ -63,7 +63,7 @@ fn jsonl_build_without_changes_is_readonly_not_verified() {
 }
 
 #[test]
-fn jsonl_marks_only_successful_gate_as_verified() {
+fn jsonl_rejects_unverified_documentation_changes() {
     let scope = tool_call(
         "declare_scope",
         "{\"files\":[\"notes.md\"],\"reason\":\"test\"}",
@@ -84,7 +84,7 @@ fn jsonl_marks_only_successful_gate_as_verified() {
 
     assert_eq!(
         output.status.code(),
-        Some(0),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -96,8 +96,9 @@ fn jsonl_marks_only_successful_gate_as_verified() {
         .into_iter()
         .find(|r| r["type"] == "final")
         .unwrap();
-    assert_eq!(final_record["status"], "verified");
-    assert_eq!(final_record["verification"]["outcome"], "verified");
+    assert_eq!(final_record["status"], "unverified");
+    assert_eq!(final_record["exit_reason"], "completed");
+    assert_ne!(final_record["verification"]["outcome"], "verified");
 }
 
 #[test]
@@ -131,8 +132,10 @@ fn jsonl_reports_class_a_verified_only_after_local_test_passes() {
         "#[path=\"../src/value.rs\"] mod value;\n#[test]\nfn acceptance() { assert_eq!(value::value(), 3); }\n",
     )
     .unwrap();
-    let mut config: Value =
-        serde_json::from_slice(&std::fs::read(root.path().join(".devcode.json")).unwrap()).unwrap();
+    let mut config: Value = std::fs::read(root.path().join(".devcode.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({}));
     config["verification"] = json!({"test_command":command});
     std::fs::write(root.path().join(".devcode.json"), config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
@@ -237,7 +240,7 @@ fn jsonl_read_batch_keeps_outside_root_rejection_typed() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     std::fs::write(
-        root.join(".devcode.json"),
+        settings.path().join("settings.json"),
         json!({"provider":{"kind":"openai_compat","base_url":base,"api_key_env":"","model":"test","context_window":16384}}).to_string(),
     )
     .unwrap();
@@ -387,6 +390,119 @@ fn jsonl_yes_does_not_bypass_managed_process_approval() {
 }
 
 #[test]
+fn jsonl_scope_without_changes_fails_instead_of_readonly() {
+    let scope = tool_call(
+        "declare_scope",
+        "{\"files\":[\"new.txt\"],\"reason\":\"test\"}",
+    );
+    let (root, settings, server) =
+        fixture(vec![scope, answer("done"), answer("done"), answer("done")]);
+    let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .env("DEVCODE_STREAM", "0")
+        .args(["--output", "jsonl", "--profile", "build", "hello"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let final_record = records(&output.stdout)
+        .into_iter()
+        .find(|r| r["type"] == "final")
+        .unwrap();
+    assert_eq!(final_record["status"], "failed");
+    assert_eq!(final_record["exit_reason"], "incomplete");
+}
+
+#[test]
+fn jsonl_verification_failure_terminates_with_failed_status() {
+    let scope = tool_call(
+        "declare_scope",
+        "{\"files\":[\"new.txt\"],\"reason\":\"test\"}",
+    );
+    let baseline = tool_call("run_command", "{\"command\":\"false\"}");
+    let edit = tool_call("write_file", "{\"path\":\"new.txt\",\"content\":\"new\"}");
+    let (root, settings, server) = fixture(vec![
+        baseline.clone(),
+        scope,
+        edit,
+        baseline,
+        answer("done"),
+        answer("done"),
+        answer("done"),
+    ]);
+    let mut config: Value = std::fs::read(root.path().join(".devcode.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({}));
+    config["verification"] = json!({"test_command":"false"});
+    std::fs::write(root.path().join(".devcode.json"), config.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .env("DEVCODE_STREAM", "0")
+        .args(["--output", "jsonl", "--profile", "build", "--yes", "hello"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let final_record = records(&output.stdout)
+        .into_iter()
+        .find(|r| r["type"] == "final")
+        .unwrap();
+    assert_eq!(final_record["status"], "failed");
+    assert_eq!(final_record["exit_reason"], "verification_failed");
+}
+
+#[test]
+fn jsonl_repeated_failed_reads_fail_no_progress() {
+    let missing = tool_call("read_file", "{\"path\":\"missing.txt\"}");
+    let (root, settings, server) = fixture(vec![missing.clone(), missing.clone(), missing]);
+    let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .env("DEVCODE_STREAM", "0")
+        .args(["--output", "jsonl", "--profile", "build", "hello"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let final_record = records(&output.stdout)
+        .into_iter()
+        .find(|r| r["type"] == "final")
+        .unwrap();
+    assert_eq!(final_record["status"], "failed");
+    assert_eq!(final_record["exit_reason"], "no_progress");
+}
+
+#[test]
 fn jsonl_unverified_completion_uses_exit_three() {
     let scope = json!({
         "choices": [{"message": {"role": "assistant", "tool_calls": [{
@@ -439,8 +555,10 @@ fn jsonl_budget_exhaustion_uses_exit_124() {
     );
     first["usage"] = json!({"prompt_tokens":5,"completion_tokens":1});
     let (root, settings, server) = fixture(vec![first]);
-    let mut config: Value =
-        serde_json::from_slice(&std::fs::read(root.path().join(".devcode.json")).unwrap()).unwrap();
+    let mut config: Value = std::fs::read(root.path().join(".devcode.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({}));
     config["budget"] = json!({"max_total_tokens":1});
     std::fs::write(root.path().join(".devcode.json"), config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
@@ -512,7 +630,7 @@ fn fixture(
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     std::fs::write(
-        root.path().join(".devcode.json"),
+        settings.path().join("settings.json"),
         json!({"provider":{"kind":"openai_compat","base_url":base,"api_key_env":"","model":"test","context_window":16384}}).to_string(),
     )
     .unwrap();
@@ -581,7 +699,10 @@ fn session_honors_project_shell_timeout() {
     let run = tool_call("run_command", r#"{"command":"sleep 3"}"#);
     let (root, settings, server) = fixture(vec![run, answer("done")]);
     let path = root.path().join(".devcode.json");
-    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut config: Value = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_else(|| json!({}));
     config["sandbox"] = json!({"timeout_seconds":1});
     std::fs::write(path, config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_devcode"))

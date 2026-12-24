@@ -511,7 +511,7 @@ fn malformed_tool_arguments_rejected_across_adapters_and_tools_with_bounded_reco
             text: None,
             tool_calls: vec![ToolCall {
                 id: format!("c_{i}"),
-                name: "read_file".into(),
+                name: "write_file".into(),
                 arguments: "{}".into(),
                 thought_signature: None,
             }],

@@ -76,12 +76,18 @@ fn edit_before_test_refused() {
     let out = Output::default();
     let (dir, res) = run(
         Some("true"),
-        vec![response(vec![scope(), write()]), response(vec![])],
+        vec![
+            response(vec![scope(), write()]),
+            response(vec![]),
+            response(vec![]),
+            response(vec![]),
+        ],
         out.clone(),
         false,
     );
     assert!(!dir.path().join("a").exists());
     assert!(res.messages.iter().any(|m|m.content=="Run the configured test command first: true. This records whether the problem reproduces."));
+    assert_eq!(res.exit_reason, ExitReason::Incomplete);
     assert!(out.0.lock().unwrap().is_empty());
 }
 #[test]
@@ -135,6 +141,8 @@ fn edit_file_before_test_is_refused() {
                 ),
             ]),
             response(vec![]),
+            response(vec![]),
+            response(vec![]),
         ],
         output.clone(),
         false,
@@ -143,5 +151,6 @@ fn edit_file_before_test_is_refused() {
     assert!(result.messages.iter().any(|m| m
         .content
         .contains("Run the configured test command first: true.")));
+    assert_eq!(result.exit_reason, ExitReason::Incomplete);
     assert!(output.0.lock().unwrap().is_empty());
 }

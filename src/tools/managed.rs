@@ -313,12 +313,10 @@ impl Tool for ManagedTool {
     }
     fn description(&self) -> &str {
         match self.op {
-            Op::Start => {
-                "Start a background server with approval (returns when port responds; never use run_command for servers)"
-            }
-            Op::Status => "Check managed process status and recent output",
-            Op::Stop => "Stop a managed process and report file changes",
-            Op::List => "List managed processes",
+            Op::Start => "Start background server with approval; returns when port responds",
+            Op::Status => "Server status and log tail",
+            Op::Stop => "Stop server and report edits",
+            Op::List => "List servers",
         }
     }
     fn parameters_schema(&self) -> serde_json::Value {
@@ -466,6 +464,7 @@ fn start(
     crate::conversation::sync_directory(&dir).map_err(execution_error)?;
     drop(before_lock);
 
+    let pre_existing_listener = port_open(args.port);
     let out = File::create(&log_path).map_err(execution_error)?;
     let err = out.try_clone().map_err(execution_error)?;
     let child = command
@@ -503,12 +502,13 @@ fn start(
         if matches!(m.child.try_wait(), Ok(Some(_))) {
             break Err(format!("{id} exited before it was ready"));
         }
-        let logged = logged_port(&log_tail(&log_path)).filter(|&p| p != m.port);
+        let logged =
+            logged_port(&log_tail(&log_path)).filter(|&p| !pre_existing_listener || p != m.port);
         if let Some(port) = logged.filter(|&p| port_open(p)) {
             m.port = port;
             break Ok(true);
         }
-        if port_open(m.port) {
+        if !pre_existing_listener && port_open(m.port) {
             break Ok(true);
         }
         if Instant::now() >= deadline || started.cancel.is_cancelled() {

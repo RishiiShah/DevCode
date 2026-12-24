@@ -32,11 +32,26 @@ pub struct StepManifest {
     pub timestamp: u64,
     pub pre_state: Vec<PathRecord>,
     pub post_state: Option<Vec<PathRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback: Option<String>,
 }
 
 /// Records the exact pre-step or post-step state of a path on disk.
 /// For regular files, the content is captured and stored in blob storage.
 pub fn record_path(root: &Path, rel_path: &Path) -> Result<PathRecord, ManifestError> {
+    if rel_path.as_os_str().is_empty()
+        || rel_path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(ManifestError::Conflict {
+            path: rel_path.to_path_buf(),
+            reason: "invalid record path".into(),
+        });
+    }
+    crate::guard::canonicalize(root, rel_path.parent().unwrap_or_else(|| Path::new(""))).map_err(
+        |e| ManifestError::Io(std::io::Error::new(std::io::ErrorKind::PermissionDenied, e)),
+    )?;
     let full_path = root.join(rel_path);
 
     let meta = match fs::symlink_metadata(&full_path) {
@@ -78,7 +93,7 @@ pub fn record_path(root: &Path, rel_path: &Path) -> Result<PathRecord, ManifestE
             sha256: None,
             blob_ref: None,
         })
-    } else {
+    } else if meta.file_type().is_file() {
         let content = fs::read(&full_path).map_err(ManifestError::Io)?;
         let blob_hash = store_blob(root, &content)?;
         Ok(PathRecord {
@@ -89,6 +104,11 @@ pub fn record_path(root: &Path, rel_path: &Path) -> Result<PathRecord, ManifestE
             mode: Some(mode),
             sha256: Some(blob_hash.clone()),
             blob_ref: Some(blob_hash),
+        })
+    } else {
+        Err(ManifestError::Conflict {
+            path: rel_path.to_path_buf(),
+            reason: "unsupported file type".into(),
         })
     }
 }
@@ -101,6 +121,7 @@ pub fn capture(
     step_id: usize,
     paths: &[&Path],
 ) -> Result<StepManifest, ManifestError> {
+    super::validate_session_id(session_id)?;
     let _lock = super::StateLock::shared(root)?;
     let mut pre_state = Vec::new();
 
@@ -130,6 +151,7 @@ pub fn capture(
         timestamp,
         pre_state,
         post_state: None,
+        rollback: None,
     };
 
     save_manifest(root, &manifest)?;
@@ -157,6 +179,7 @@ pub fn record_post(
 }
 
 pub fn save_manifest(root: &Path, manifest: &StepManifest) -> Result<(), ManifestError> {
+    super::validate_session_id(&manifest.session_id)?;
     let manifest_dir = crate::state::dir(root)
         .join("manifests")
         .join(&manifest.session_id);
@@ -165,11 +188,28 @@ pub fn save_manifest(root: &Path, manifest: &StepManifest) -> Result<(), Manifes
     let manifest_path = manifest_dir.join(format!("{}.json", manifest.step_id));
     let json = serde_json::to_string_pretty(manifest).map_err(ManifestError::Serialization)?;
 
-    let mut file = fs::File::create(&manifest_path).map_err(ManifestError::Storage)?;
-    file.write_all(json.as_bytes())
-        .map_err(ManifestError::Storage)?;
-    file.flush().map_err(ManifestError::Storage)?;
-    file.sync_all().map_err(ManifestError::Storage)?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = manifest_dir.join(format!(
+        ".{}.json.tmp.{}.{}",
+        manifest.step_id,
+        std::process::id(),
+        nanos
+    ));
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(json.as_bytes())?;
+        file.flush()?;
+        file.sync_all()?;
+        fs::rename(&tmp_path, &manifest_path)?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ManifestError::Storage(err));
+    }
 
     if let Ok(dir) = fs::File::open(&manifest_dir) {
         let _ = dir.sync_all();
@@ -183,6 +223,7 @@ pub fn load_manifest(
     session_id: &str,
     step_id: usize,
 ) -> Result<StepManifest, ManifestError> {
+    super::validate_session_id(session_id)?;
     let manifest_path = crate::state::dir(root)
         .join("manifests")
         .join(session_id)
@@ -199,5 +240,13 @@ pub fn load_manifest(
         }
     })?;
 
-    serde_json::from_str(&content).map_err(ManifestError::Serialization)
+    let manifest: StepManifest =
+        serde_json::from_str(&content).map_err(ManifestError::Serialization)?;
+    if manifest.session_id != session_id || manifest.step_id != step_id {
+        return Err(ManifestError::Conflict {
+            path: manifest_path,
+            reason: "manifest identity mismatch".into(),
+        });
+    }
+    Ok(manifest)
 }

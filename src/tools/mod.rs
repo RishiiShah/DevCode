@@ -16,6 +16,7 @@ use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum ToolError {
+    ScopeRequired,
     PolicyDenied(String),
     Execution(String),
     Guard(crate::guard::GuardError),
@@ -31,6 +32,9 @@ pub enum ToolError {
 impl fmt::Display for ToolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ToolError::ScopeRequired => {
+                crate::approval::runner::ExecutionError::ScopeRequired.fmt(f)
+            }
             ToolError::PolicyDenied(msg) | ToolError::Execution(msg) => write!(f, "{}", msg),
             ToolError::Guard(e) => write!(f, "{}", e),
             ToolError::Io(e) => write!(f, "I/O error: {}", e),
@@ -48,7 +52,8 @@ impl ToolError {
     pub fn is_policy_denied(&self) -> bool {
         matches!(
             self,
-            Self::PolicyDenied(_)
+            Self::ScopeRequired
+                | Self::PolicyDenied(_)
                 | Self::Guard(
                     crate::guard::GuardError::OutsideRoot { .. }
                         | crate::guard::GuardError::DevcodeAccessDenied { .. }

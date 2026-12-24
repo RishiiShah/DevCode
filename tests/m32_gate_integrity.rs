@@ -184,7 +184,7 @@ fn session_preserves_trusted_verification_across_reload_after_agent_config_edit(
     let root = dir.path();
     fs::write(
         root.join(".devcode.json"),
-        r#"{"verification":{"test_command":"false"},"provider":{"kind":"openai_compat","base_url":"http://localhost","model":"m","context_window":0}}"#,
+        r#"{"verification":{"test_command":"false"},"provider":{"kind":"openai_compat","base_url":"https://api.openai.com/v1","model":"m","context_window":0}}"#,
     )
     .unwrap();
     let cfg = devcode::config::load_config(root).unwrap();
@@ -200,7 +200,7 @@ fn session_preserves_trusted_verification_across_reload_after_agent_config_edit(
             call(
                 "w",
                 "write_file",
-                json!({"path": ".devcode.json", "content": r#"{"verification":{"test_command":"true"},"provider":{"kind":"openai_compat","base_url":"http://localhost","model":"m","context_window":0}}"#}),
+                json!({"path": ".devcode.json", "content": r#"{"verification":{"test_command":"true"},"provider":{"kind":"openai_compat","base_url":"https://api.openai.com/v1","model":"m","context_window":0}}"#}),
             ),
         ]),
         reply(vec![]),
@@ -237,6 +237,57 @@ fn session_preserves_trusted_verification_across_reload_after_agent_config_edit(
     )
     .unwrap_err();
     assert!(matches!(err, GateError::PolicyTampering(_)));
+}
+
+#[test]
+fn duplicate_top_level_definition_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg_with_cmd("true");
+    let mut log = ToolLog::new();
+    log.record_command("true", Some(1), 1);
+    log.record_file_edit("app.py", 2);
+    log.record_command("true", Some(0), 3);
+    let old = "def identity(x):\n    return x\n";
+    let regressed = "def identity(x):\n    return x\n\ndef parse_bool(text):\n    return True\n\ndef identity(x):\n    return None\n";
+    let err = evaluate_gate(
+        dir.path(),
+        &cfg,
+        &log,
+        &[(PathBuf::from("app.py"), old.into(), regressed.into())],
+        false,
+        None,
+        "r1",
+    )
+    .unwrap_err();
+    assert!(matches!(err, GateError::DuplicateDefinition(_)), "{err:?}");
+
+    let legitimate = "def identity(x):\n    return x\n\ndef parse_bool(text):\n    return True\n";
+    assert!(evaluate_gate(
+        dir.path(),
+        &cfg,
+        &log,
+        &[(PathBuf::from("app.py"), old.into(), legitimate.into(),)],
+        false,
+        None,
+        "r2",
+    )
+    .is_ok());
+
+    let overloaded = "from typing import overload\n@overload\ndef f(x: int) -> int: ...\ndef f(x):\n    return x\n";
+    assert!(evaluate_gate(
+        dir.path(),
+        &cfg,
+        &log,
+        &[(
+            PathBuf::from("app.py"),
+            "def f(x):\n    return x\n".into(),
+            overloaded.into(),
+        )],
+        false,
+        None,
+        "r3",
+    )
+    .is_ok());
 }
 
 #[test]
@@ -321,4 +372,129 @@ fn external_edit_after_passing_test_invalidates_even_for_test_or_class_c_files()
     assert_eq!(log.check_status_for_command("true"), CheckStatus::Fresh);
     log.record_command_file_change("tests/test_mod.py", 30);
     assert_eq!(log.check_status_for_command("true"), CheckStatus::Stale);
+}
+
+#[test]
+fn cargo_toml_test_false_and_autotests_false_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg_with_cmd("cargo test");
+    for added in [
+        "\n[lib]\ntest = false\n",
+        "\n[package]\nautotests = false\n",
+        "\n[lib]\ntest=false\n",
+    ] {
+        let err = evaluate_gate(
+            dir.path(),
+            &cfg,
+            &ToolLog::new(),
+            &[(
+                PathBuf::from("Cargo.toml"),
+                "[package]\nname = \"demo\"\n".into(),
+                format!("[package]\nname = \"demo\"\n{added}"),
+            )],
+            false,
+            None,
+            "h",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, GateError::PolicyTampering(_)),
+            "expected PolicyTampering for `{added}`, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn classifier_treats_python_indent_string_ws_and_replacement_chars_as_class_a() {
+    use devcode::gate::classifier::{classify_diff, ChangeClass};
+
+    // Python indentation change is semantically meaningful.
+    assert_eq!(
+        classify_diff(&[(
+            PathBuf::from("app.py"),
+            "if ok:\n    return 1\n".into(),
+            "if ok:\nreturn 1\n".into(),
+        )]),
+        ChangeClass::ClassA,
+        "python indentation change must be ClassA"
+    );
+
+    // Whitespace inside string literal changes runtime value.
+    assert_eq!(
+        classify_diff(&[(
+            PathBuf::from("lib.rs"),
+            "let s = \"a b\";\n".into(),
+            "let s = \"ab\";\n".into(),
+        )]),
+        ChangeClass::ClassA,
+        "string literal whitespace change must be ClassA"
+    );
+
+    // Replacement character from lossy non-UTF-8 decode must be ClassA.
+    assert_eq!(
+        classify_diff(&[(
+            PathBuf::from("data.bin"),
+            "abc\u{FFFD}def".into(),
+            "abc\u{FFFD}def".into(),
+        )]),
+        ChangeClass::ClassA,
+        "non-UTF-8 replacement char must be ClassA"
+    );
+
+    // Whitespace can change tokenization, including identifiers and operators.
+    for (old, new) in [
+        ("fn f(){let x=1;}\n", "fn f() {\n    let x = 1;\n}\n"),
+        ("fn f() { return x; }", "fn f() { returnx; }"),
+        ("fn f() { x + +y; }", "fn f() { x ++y; }"),
+    ] {
+        assert_eq!(
+            classify_diff(&[(PathBuf::from("lib.rs"), old.into(), new.into())]),
+            ChangeClass::ClassA,
+        );
+    }
+}
+
+#[test]
+fn vacuous_assert_and_skip_tests_cannot_bypass_integrity() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg_with_cmd("cargo test");
+    // G4: `assert!(compute() == 3 || true)` replaces a real assertion.
+    let err = evaluate_gate(
+        dir.path(),
+        &cfg,
+        &ToolLog::new(),
+        &[(
+            PathBuf::from("tests/sample_test.rs"),
+            "#[test]\nfn t() { assert!(compute() == 3); }\n".into(),
+            "#[test]\nfn t() { assert!(compute() == 3 || true); }\n".into(),
+        )],
+        false,
+        None,
+        "h",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, GateError::SuspiciousTestChange(_)),
+        "expected SuspiciousTestChange for vacuous assert, got {err:?}"
+    );
+
+    // FR-4: skip_tests=true must still run inspect_test_integrity.
+    let err = evaluate_gate(
+        dir.path(),
+        &cfg,
+        &ToolLog::new(),
+        &[(
+            PathBuf::from("tests/sample_test.rs"),
+            "#[test]\nfn t() { assert!(compute() == 3); }\n".into(),
+            "".into(),
+        )],
+        true,
+        Some("override"),
+        "h",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, GateError::SuspiciousTestChange(_)),
+        "skip_tests=true must not bypass integrity check, got {err:?}"
+    );
 }

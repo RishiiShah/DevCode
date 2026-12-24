@@ -74,7 +74,7 @@ impl Tool for GlobTool {
     }
 
     fn description(&self) -> &str {
-        "Find files matching a glob pattern; supports offset/limit pagination"
+        "Find files by glob pattern (paginated)"
     }
 
     fn is_read_only(&self) -> bool {

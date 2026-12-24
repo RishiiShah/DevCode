@@ -41,7 +41,7 @@ fn plain_scenario(scenario: Scenario) {
     let settings = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    std::fs::write(root.path().join(".devcode.json"), json!({
+    std::fs::write(settings.path().join("settings.json"), json!({
         "provider":{"kind":"openai_compat","base_url":base,"api_key_env":"","model":"test","context_window":16384}
     }).to_string()).unwrap();
     let (finish_tx, finish_rx) = mpsc::channel();

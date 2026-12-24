@@ -1306,15 +1306,8 @@ impl App {
             .is_some_and(|s| s.files_edited > 0 || s.files_changed_by_commands > 0);
         if let Some(v) = result.verification.as_ref().filter(|_| changed) {
             let v = v.trim_start_matches("Verification Summary:").trim();
-            if v.starts_with("UNVERIFIED. No test command") {
-                self.items.push(Item::Note(
-                    "unverified: no test command (set verification.test_command in .devcode.json)"
-                        .into(),
-                ));
-            } else {
-                for line in v.lines().filter(|l| !l.trim().is_empty()) {
-                    self.items.push(Item::Note(line.trim().to_string()));
-                }
+            for line in v.lines().filter(|l| !l.trim().is_empty()) {
+                self.items.push(Item::Note(line.trim().to_string()));
             }
         }
         if let Some(s) = &result.summary {
@@ -1356,6 +1349,12 @@ impl App {
         }
         match result.exit_reason {
             ExitReason::Completed | ExitReason::NoProgress => {}
+            ExitReason::Incomplete | ExitReason::VerificationFailed => {
+                self.items.push(Item::Error(format!(
+                    "stopped early: {other:?}",
+                    other = result.exit_reason
+                )))
+            }
             ExitReason::Cancelled => self.items.push(Item::Info(
                 "cancelled (completed edits stay; /rollback undoes them)".into(),
             )),
@@ -2148,7 +2147,11 @@ impl App {
                     self.modal = Some(Modal::Text { text, input });
                     Vec::new()
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     input.push(c);
                     self.modal = Some(Modal::Text { text, input });
                     Vec::new()
@@ -2174,7 +2177,11 @@ impl App {
                     self.modal = Some(Modal::Secret { name, input });
                     Vec::new()
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     input.push(c);
                     self.modal = Some(Modal::Secret { name, input });
                     Vec::new()
@@ -2346,7 +2353,12 @@ impl App {
                         filter.pop();
                         selected = 0;
                     }
-                    KeyCode::Char(c) if !c.is_control() => {
+                    KeyCode::Char(c)
+                        if !c.is_control()
+                            && !key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
                         filter.push(c);
                         selected = 0;
                     }
@@ -3238,7 +3250,10 @@ pub const STATUSLINE_ITEMS: &[(&str, &str)] = &[
 
 /// Current git branch (or short commit when detached), read from `.git/HEAD` without git.
 pub fn git_branch() -> Option<String> {
-    let cwd = std::env::current_dir().ok()?;
+    git_branch_at(&std::env::current_dir().ok()?)
+}
+
+fn git_branch_at(cwd: &std::path::Path) -> Option<String> {
     let dot_git = cwd
         .ancestors()
         .map(|d| d.join(".git"))
@@ -3333,21 +3348,7 @@ pub fn init_template(provider: &str, test_command: Option<&str>) -> Option<Strin
     serde_json::to_string_pretty(&value).ok().map(|s| s + "\n")
 }
 
-/// Guesses a test command from marker files; None when unsure.
-pub fn detect_test_command(root: &std::path::Path) -> Option<&'static str> {
-    let has = |name: &str| root.join(name).exists();
-    if has("Cargo.toml") {
-        Some("cargo test")
-    } else if has("package.json") {
-        Some("npm test")
-    } else if has("go.mod") {
-        Some("go test ./...")
-    } else if has("pyproject.toml") || has("pytest.ini") {
-        Some("python3 -m pytest -q")
-    } else {
-        None
-    }
-}
+pub use crate::config::detect_test_command;
 
 fn format_user_with_images(text: &str, images: &[crate::agent::ImageAttachment]) -> String {
     if images.is_empty() {
@@ -3816,6 +3817,35 @@ mod tests {
         a.on_key(key(KeyCode::Left));
         a.on_key(key(KeyCode::Backspace));
         assert_eq!(a.input, "hélo");
+    }
+
+    #[test]
+    fn unverified_result_keeps_corrective_command_visible() {
+        let mut a = app();
+        a.on_event(Ev::Done(Box::new(crate::agent::LoopResult {
+            exit_reason: ExitReason::Completed,
+            steps: 1,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            usage: Default::default(),
+            last_request_usage: None,
+            compactions: 0,
+            messages: Vec::new(),
+            full_messages: None,
+            summary: Some(crate::discipline::TaskSummary {
+                files_edited: 1,
+                ..Default::default()
+            }),
+            verification: Some("Verification Summary: UNVERIFIED. No test command is configured. Review `cargo test`.".into()),
+            verification_outcome: crate::agent::VerificationOutcome::Unverified,
+            policy_rejected: false,
+            no_progress: None,
+            fallback_models: Vec::new(),
+        })));
+        assert!(a
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Note(s) if s.contains("`cargo test`"))));
     }
 
     #[test]
@@ -5151,9 +5181,15 @@ mod tests {
     }
 
     #[test]
-    fn git_branch_reads_this_repository() {
-        // Tests run from the crate root, which is a git checkout.
-        assert!(git_branch().is_some_and(|b| !b.is_empty()));
+    fn git_branch_reads_repository_head() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join(".git")).unwrap();
+        std::fs::write(
+            root.path().join(".git/HEAD"),
+            "ref: refs/heads/test-branch\n",
+        )
+        .unwrap();
+        assert_eq!(git_branch_at(root.path()).as_deref(), Some("test-branch"));
     }
 
     #[test]

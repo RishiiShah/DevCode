@@ -1,0 +1,903 @@
+target	package	license
+aarch64-apple-darwin	adler2 v2.0.1	0BSD OR MIT OR Apache-2.0
+aarch64-apple-darwin	aho-corasick v1.1.5	Unlicense OR MIT
+aarch64-apple-darwin	allocator-api2 v0.2.21	MIT OR Apache-2.0
+aarch64-apple-darwin	anstream v1.0.0	MIT OR Apache-2.0
+aarch64-apple-darwin	anstyle v1.0.14	MIT OR Apache-2.0
+aarch64-apple-darwin	anstyle-parse v1.0.0	MIT OR Apache-2.0
+aarch64-apple-darwin	anstyle-query v1.1.5	MIT OR Apache-2.0
+aarch64-apple-darwin	base64 v0.22.1	MIT OR Apache-2.0
+aarch64-apple-darwin	bit-set v0.8.0	Apache-2.0 OR MIT
+aarch64-apple-darwin	bit-vec v0.8.0	Apache-2.0 OR MIT
+aarch64-apple-darwin	bitflags v2.13.2	MIT OR Apache-2.0
+aarch64-apple-darwin	block-buffer v0.10.4	MIT OR Apache-2.0
+aarch64-apple-darwin	bstr v1.14.0	MIT OR Apache-2.0
+aarch64-apple-darwin	castaway v0.2.4	MIT
+aarch64-apple-darwin	cc v1.11.3	MIT OR Apache-2.0
+aarch64-apple-darwin	cfg-if v1.0.5	MIT OR Apache-2.0
+aarch64-apple-darwin	clap v4.6.9	MIT OR Apache-2.0
+aarch64-apple-darwin	clap_builder v4.6.7	MIT OR Apache-2.0
+aarch64-apple-darwin	clap_derive v4.6.9 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	clap_lex v1.1.2	MIT OR Apache-2.0
+aarch64-apple-darwin	colorchoice v1.0.5	MIT OR Apache-2.0
+aarch64-apple-darwin	compact_str v0.9.1	MIT
+aarch64-apple-darwin	convert_case v0.10.0	MIT
+aarch64-apple-darwin	core-foundation v0.10.1	MIT OR Apache-2.0
+aarch64-apple-darwin	core-foundation-sys v0.8.7	MIT OR Apache-2.0
+aarch64-apple-darwin	cpufeatures v0.2.17	MIT OR Apache-2.0
+aarch64-apple-darwin	crc32fast v1.5.5	MIT OR Apache-2.0
+aarch64-apple-darwin	critical-section v1.2.0	MIT OR Apache-2.0
+aarch64-apple-darwin	crossbeam-deque v0.8.8	MIT OR Apache-2.0
+aarch64-apple-darwin	crossbeam-epoch v0.9.21	MIT OR Apache-2.0
+aarch64-apple-darwin	crossbeam-utils v0.8.23	MIT OR Apache-2.0
+aarch64-apple-darwin	crossterm v0.29.0	MIT
+aarch64-apple-darwin	crypto-common v0.1.7	MIT OR Apache-2.0
+aarch64-apple-darwin	darling v0.24.1	MIT
+aarch64-apple-darwin	darling_core v0.24.1	MIT
+aarch64-apple-darwin	darling_macro v0.24.1 (proc-macro)	MIT
+aarch64-apple-darwin	deranged v0.5.9	MIT OR Apache-2.0
+aarch64-apple-darwin	derive_more v2.1.1	MIT
+aarch64-apple-darwin	derive_more-impl v2.1.1 (proc-macro)	MIT
+aarch64-apple-darwin	digest v0.10.7	MIT OR Apache-2.0
+aarch64-apple-darwin	displaydoc v0.2.7 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	document-features v0.2.12 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	either v1.19.0	MIT OR Apache-2.0
+aarch64-apple-darwin	equivalent v1.0.3	Apache-2.0 OR MIT
+aarch64-apple-darwin	errno v0.3.15	MIT OR Apache-2.0
+aarch64-apple-darwin	fancy-regex v0.20.2	MIT
+aarch64-apple-darwin	fastrand v2.5.0	Apache-2.0 OR MIT
+aarch64-apple-darwin	find-msvc-tools v0.1.15	MIT OR Apache-2.0
+aarch64-apple-darwin	flate2 v1.1.11	MIT OR Apache-2.0
+aarch64-apple-darwin	foldhash v0.2.0	Zlib
+aarch64-apple-darwin	form_urlencoded v1.2.3	MIT OR Apache-2.0
+aarch64-apple-darwin	generic-array v0.14.7	MIT
+aarch64-apple-darwin	getrandom v0.2.17	MIT OR Apache-2.0
+aarch64-apple-darwin	getrandom v0.4.3	MIT OR Apache-2.0
+aarch64-apple-darwin	globset v0.4.22	Unlicense OR MIT
+aarch64-apple-darwin	hashbrown v0.17.2	MIT OR Apache-2.0
+aarch64-apple-darwin	heck v0.5.0	MIT OR Apache-2.0
+aarch64-apple-darwin	httpdate v1.0.3	MIT OR Apache-2.0
+aarch64-apple-darwin	icu_collections v2.4.0	Unicode-3.0
+aarch64-apple-darwin	icu_locale_core v2.4.0	Unicode-3.0
+aarch64-apple-darwin	icu_normalizer v2.4.0	Unicode-3.0
+aarch64-apple-darwin	icu_normalizer_data v2.4.0	Unicode-3.0
+aarch64-apple-darwin	icu_properties v2.4.0	Unicode-3.0
+aarch64-apple-darwin	icu_properties_data v2.4.0	Unicode-3.0
+aarch64-apple-darwin	icu_provider v2.4.0	Unicode-3.0
+aarch64-apple-darwin	ident_case v1.0.1	MIT/Apache-2.0
+aarch64-apple-darwin	idna v1.1.0	MIT OR Apache-2.0
+aarch64-apple-darwin	idna_adapter v1.2.2	Apache-2.0 OR MIT
+aarch64-apple-darwin	ignore v0.4.35	Unlicense OR MIT
+aarch64-apple-darwin	indoc v2.0.8 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	instability v0.3.14 (proc-macro)	MIT
+aarch64-apple-darwin	is_terminal_polyfill v1.70.2	MIT OR Apache-2.0
+aarch64-apple-darwin	itertools v0.14.0	MIT OR Apache-2.0
+aarch64-apple-darwin	itoa v1.0.19	MIT OR Apache-2.0
+aarch64-apple-darwin	kasuari v0.4.13	MIT OR Apache-2.0
+aarch64-apple-darwin	keyring v3.6.3	MIT OR Apache-2.0
+aarch64-apple-darwin	libc v0.2.191	MIT OR Apache-2.0
+aarch64-apple-darwin	line-clipping v0.3.8	MIT OR Apache-2.0
+aarch64-apple-darwin	litemap v0.8.3	Unicode-3.0
+aarch64-apple-darwin	litrs v1.1.0	MIT OR Apache-2.0
+aarch64-apple-darwin	lock_api v0.4.14	MIT OR Apache-2.0
+aarch64-apple-darwin	log v0.4.35	MIT OR Apache-2.0
+aarch64-apple-darwin	lru v0.18.5	MIT
+aarch64-apple-darwin	memchr v2.8.3	Unlicense OR MIT
+aarch64-apple-darwin	miniz_oxide v0.9.1	MIT OR Zlib OR Apache-2.0
+aarch64-apple-darwin	mio v1.2.5	MIT
+aarch64-apple-darwin	num-conv v0.2.2	MIT OR Apache-2.0
+aarch64-apple-darwin	num_threads v0.1.8	MIT OR Apache-2.0
+aarch64-apple-darwin	once_cell v1.21.4	MIT OR Apache-2.0
+aarch64-apple-darwin	parking_lot v0.12.5	MIT OR Apache-2.0
+aarch64-apple-darwin	parking_lot_core v0.9.12	MIT OR Apache-2.0
+aarch64-apple-darwin	pastey v0.2.3 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	percent-encoding v2.3.2	MIT OR Apache-2.0
+aarch64-apple-darwin	potential_utf v0.1.6	Unicode-3.0
+aarch64-apple-darwin	powerfmt v0.2.1	MIT OR Apache-2.0
+aarch64-apple-darwin	proc-macro2 v1.0.107	MIT OR Apache-2.0
+aarch64-apple-darwin	quote v1.0.47	MIT OR Apache-2.0
+aarch64-apple-darwin	ratatui v0.30.2	MIT
+aarch64-apple-darwin	ratatui-core v0.1.2	MIT
+aarch64-apple-darwin	ratatui-crossterm v0.1.2	MIT
+aarch64-apple-darwin	ratatui-macros v0.7.2	MIT
+aarch64-apple-darwin	ratatui-widgets v0.3.2	MIT
+aarch64-apple-darwin	regex v1.13.2	MIT OR Apache-2.0
+aarch64-apple-darwin	regex-automata v0.4.19	MIT OR Apache-2.0
+aarch64-apple-darwin	regex-syntax v0.8.12	MIT OR Apache-2.0
+aarch64-apple-darwin	ring v0.17.14	Apache-2.0 AND ISC
+aarch64-apple-darwin	rustc_version v0.4.1	MIT OR Apache-2.0
+aarch64-apple-darwin	rustix v1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+aarch64-apple-darwin	rustls v0.23.46	Apache-2.0 OR ISC OR MIT
+aarch64-apple-darwin	rustls-pki-types v1.16.0	MIT OR Apache-2.0
+aarch64-apple-darwin	rustls-webpki v0.103.17	ISC
+aarch64-apple-darwin	rustversion v1.0.23 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	ryu v1.0.23	Apache-2.0 OR BSL-1.0
+aarch64-apple-darwin	same-file v1.0.6	Unlicense/MIT
+aarch64-apple-darwin	scopeguard v1.2.0	MIT OR Apache-2.0
+aarch64-apple-darwin	security-framework v3.7.0	MIT OR Apache-2.0
+aarch64-apple-darwin	security-framework-sys v2.17.0	MIT OR Apache-2.0
+aarch64-apple-darwin	semver v1.0.28	MIT OR Apache-2.0
+aarch64-apple-darwin	serde v1.0.230	MIT OR Apache-2.0
+aarch64-apple-darwin	serde-wincode v0.1.2	Apache-2.0
+aarch64-apple-darwin	serde_core v1.0.230	MIT OR Apache-2.0
+aarch64-apple-darwin	serde_derive v1.0.230 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	serde_json v1.0.157	MIT OR Apache-2.0
+aarch64-apple-darwin	sha2 v0.10.9	MIT OR Apache-2.0
+aarch64-apple-darwin	shlex v2.0.1	MIT OR Apache-2.0
+aarch64-apple-darwin	signal-hook v0.3.18	Apache-2.0/MIT
+aarch64-apple-darwin	signal-hook-mio v0.2.5	MIT OR Apache-2.0
+aarch64-apple-darwin	signal-hook-registry v1.4.8	MIT OR Apache-2.0
+aarch64-apple-darwin	simd-adler32 v0.3.10	MIT
+aarch64-apple-darwin	similar v2.7.0	Apache-2.0
+aarch64-apple-darwin	smallvec v1.16.6	MIT OR Apache-2.0
+aarch64-apple-darwin	stable_deref_trait v1.2.1	MIT OR Apache-2.0
+aarch64-apple-darwin	static_assertions v1.1.0	MIT OR Apache-2.0
+aarch64-apple-darwin	strsim v0.11.1	MIT
+aarch64-apple-darwin	strum v0.28.0	MIT
+aarch64-apple-darwin	strum_macros v0.28.0 (proc-macro)	MIT
+aarch64-apple-darwin	subtle v2.6.1	BSD-3-Clause
+aarch64-apple-darwin	syn v2.0.119	MIT OR Apache-2.0
+aarch64-apple-darwin	syn v3.0.10	MIT OR Apache-2.0
+aarch64-apple-darwin	synstructure v0.14.0	MIT
+aarch64-apple-darwin	syntect v5.3.0 (https://github.com/trishume/syntect.git?rev=8e5b9a72db01a99037efde3e8852e217947d929d#8e5b9a72)	MIT
+aarch64-apple-darwin	tempfile v3.27.0	MIT OR Apache-2.0
+aarch64-apple-darwin	thiserror v2.0.21	MIT OR Apache-2.0
+aarch64-apple-darwin	thiserror-impl v2.0.21 (proc-macro)	MIT OR Apache-2.0
+aarch64-apple-darwin	time v0.3.55	MIT OR Apache-2.0
+aarch64-apple-darwin	time-core v0.1.9	MIT OR Apache-2.0
+aarch64-apple-darwin	tinystr v0.8.5	Unicode-3.0
+aarch64-apple-darwin	typenum v1.20.1	MIT OR Apache-2.0
+aarch64-apple-darwin	unicode-ident v1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0
+aarch64-apple-darwin	unicode-segmentation v1.13.3	MIT OR Apache-2.0
+aarch64-apple-darwin	unicode-truncate v2.0.1	MIT OR Apache-2.0
+aarch64-apple-darwin	unicode-width v0.2.3	MIT OR Apache-2.0
+aarch64-apple-darwin	untrusted v0.9.0	ISC
+aarch64-apple-darwin	ureq v2.12.1	MIT OR Apache-2.0
+aarch64-apple-darwin	url v2.5.9	MIT OR Apache-2.0
+aarch64-apple-darwin	utf8_iter v1.1.0	Apache-2.0 OR MIT
+aarch64-apple-darwin	utf8parse v0.2.2	Apache-2.0 OR MIT
+aarch64-apple-darwin	utf_types v1.0.0	Apache-2.0 OR MIT
+aarch64-apple-darwin	version_check v0.9.5	MIT/Apache-2.0
+aarch64-apple-darwin	walkdir v2.5.1	Unlicense/MIT
+aarch64-apple-darwin	webpki-roots v0.26.11	CDLA-Permissive-2.0
+aarch64-apple-darwin	webpki-roots v1.0.12	CDLA-Permissive-2.0
+aarch64-apple-darwin	wincode v0.6.3	Apache-2.0
+aarch64-apple-darwin	writeable v0.6.4	Unicode-3.0
+aarch64-apple-darwin	yoke v0.8.4	Unicode-3.0
+aarch64-apple-darwin	yoke-derive v0.8.4 (proc-macro)	Unicode-3.0
+aarch64-apple-darwin	zerofrom v0.1.8	Unicode-3.0
+aarch64-apple-darwin	zerofrom-derive v0.1.8 (proc-macro)	Unicode-3.0
+aarch64-apple-darwin	zeroize v1.9.2	Apache-2.0 OR MIT
+aarch64-apple-darwin	zerotrie v0.2.5	Unicode-3.0
+aarch64-apple-darwin	zerovec v0.11.9	Unicode-3.0
+aarch64-apple-darwin	zerovec-derive v0.11.7 (proc-macro)	Unicode-3.0
+aarch64-apple-darwin	zmij v1.0.23	MIT
+x86_64-apple-darwin	adler2 v2.0.1	0BSD OR MIT OR Apache-2.0
+x86_64-apple-darwin	aho-corasick v1.1.5	Unlicense OR MIT
+x86_64-apple-darwin	allocator-api2 v0.2.21	MIT OR Apache-2.0
+x86_64-apple-darwin	anstream v1.0.0	MIT OR Apache-2.0
+x86_64-apple-darwin	anstyle v1.0.14	MIT OR Apache-2.0
+x86_64-apple-darwin	anstyle-parse v1.0.0	MIT OR Apache-2.0
+x86_64-apple-darwin	anstyle-query v1.1.5	MIT OR Apache-2.0
+x86_64-apple-darwin	base64 v0.22.1	MIT OR Apache-2.0
+x86_64-apple-darwin	bit-set v0.8.0	Apache-2.0 OR MIT
+x86_64-apple-darwin	bit-vec v0.8.0	Apache-2.0 OR MIT
+x86_64-apple-darwin	bitflags v2.13.2	MIT OR Apache-2.0
+x86_64-apple-darwin	block-buffer v0.10.4	MIT OR Apache-2.0
+x86_64-apple-darwin	bstr v1.14.0	MIT OR Apache-2.0
+x86_64-apple-darwin	castaway v0.2.4	MIT
+x86_64-apple-darwin	cc v1.11.3	MIT OR Apache-2.0
+x86_64-apple-darwin	cfg-if v1.0.5	MIT OR Apache-2.0
+x86_64-apple-darwin	clap v4.6.9	MIT OR Apache-2.0
+x86_64-apple-darwin	clap_builder v4.6.7	MIT OR Apache-2.0
+x86_64-apple-darwin	clap_derive v4.6.9 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	clap_lex v1.1.2	MIT OR Apache-2.0
+x86_64-apple-darwin	colorchoice v1.0.5	MIT OR Apache-2.0
+x86_64-apple-darwin	compact_str v0.9.1	MIT
+x86_64-apple-darwin	convert_case v0.10.0	MIT
+x86_64-apple-darwin	core-foundation v0.10.1	MIT OR Apache-2.0
+x86_64-apple-darwin	core-foundation-sys v0.8.7	MIT OR Apache-2.0
+x86_64-apple-darwin	cpufeatures v0.2.17	MIT OR Apache-2.0
+x86_64-apple-darwin	crc32fast v1.5.5	MIT OR Apache-2.0
+x86_64-apple-darwin	critical-section v1.2.0	MIT OR Apache-2.0
+x86_64-apple-darwin	crossbeam-deque v0.8.8	MIT OR Apache-2.0
+x86_64-apple-darwin	crossbeam-epoch v0.9.21	MIT OR Apache-2.0
+x86_64-apple-darwin	crossbeam-utils v0.8.23	MIT OR Apache-2.0
+x86_64-apple-darwin	crossterm v0.29.0	MIT
+x86_64-apple-darwin	crypto-common v0.1.7	MIT OR Apache-2.0
+x86_64-apple-darwin	darling v0.24.1	MIT
+x86_64-apple-darwin	darling_core v0.24.1	MIT
+x86_64-apple-darwin	darling_macro v0.24.1 (proc-macro)	MIT
+x86_64-apple-darwin	deranged v0.5.9	MIT OR Apache-2.0
+x86_64-apple-darwin	derive_more v2.1.1	MIT
+x86_64-apple-darwin	derive_more-impl v2.1.1 (proc-macro)	MIT
+x86_64-apple-darwin	digest v0.10.7	MIT OR Apache-2.0
+x86_64-apple-darwin	displaydoc v0.2.7 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	document-features v0.2.12 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	either v1.19.0	MIT OR Apache-2.0
+x86_64-apple-darwin	equivalent v1.0.3	Apache-2.0 OR MIT
+x86_64-apple-darwin	errno v0.3.15	MIT OR Apache-2.0
+x86_64-apple-darwin	fancy-regex v0.20.2	MIT
+x86_64-apple-darwin	fastrand v2.5.0	Apache-2.0 OR MIT
+x86_64-apple-darwin	find-msvc-tools v0.1.15	MIT OR Apache-2.0
+x86_64-apple-darwin	flate2 v1.1.11	MIT OR Apache-2.0
+x86_64-apple-darwin	foldhash v0.2.0	Zlib
+x86_64-apple-darwin	form_urlencoded v1.2.3	MIT OR Apache-2.0
+x86_64-apple-darwin	generic-array v0.14.7	MIT
+x86_64-apple-darwin	getrandom v0.2.17	MIT OR Apache-2.0
+x86_64-apple-darwin	getrandom v0.4.3	MIT OR Apache-2.0
+x86_64-apple-darwin	globset v0.4.22	Unlicense OR MIT
+x86_64-apple-darwin	hashbrown v0.17.2	MIT OR Apache-2.0
+x86_64-apple-darwin	heck v0.5.0	MIT OR Apache-2.0
+x86_64-apple-darwin	httpdate v1.0.3	MIT OR Apache-2.0
+x86_64-apple-darwin	icu_collections v2.4.0	Unicode-3.0
+x86_64-apple-darwin	icu_locale_core v2.4.0	Unicode-3.0
+x86_64-apple-darwin	icu_normalizer v2.4.0	Unicode-3.0
+x86_64-apple-darwin	icu_normalizer_data v2.4.0	Unicode-3.0
+x86_64-apple-darwin	icu_properties v2.4.0	Unicode-3.0
+x86_64-apple-darwin	icu_properties_data v2.4.0	Unicode-3.0
+x86_64-apple-darwin	icu_provider v2.4.0	Unicode-3.0
+x86_64-apple-darwin	ident_case v1.0.1	MIT/Apache-2.0
+x86_64-apple-darwin	idna v1.1.0	MIT OR Apache-2.0
+x86_64-apple-darwin	idna_adapter v1.2.2	Apache-2.0 OR MIT
+x86_64-apple-darwin	ignore v0.4.35	Unlicense OR MIT
+x86_64-apple-darwin	indoc v2.0.8 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	instability v0.3.14 (proc-macro)	MIT
+x86_64-apple-darwin	is_terminal_polyfill v1.70.2	MIT OR Apache-2.0
+x86_64-apple-darwin	itertools v0.14.0	MIT OR Apache-2.0
+x86_64-apple-darwin	itoa v1.0.19	MIT OR Apache-2.0
+x86_64-apple-darwin	kasuari v0.4.13	MIT OR Apache-2.0
+x86_64-apple-darwin	keyring v3.6.3	MIT OR Apache-2.0
+x86_64-apple-darwin	libc v0.2.191	MIT OR Apache-2.0
+x86_64-apple-darwin	line-clipping v0.3.8	MIT OR Apache-2.0
+x86_64-apple-darwin	litemap v0.8.3	Unicode-3.0
+x86_64-apple-darwin	litrs v1.1.0	MIT OR Apache-2.0
+x86_64-apple-darwin	lock_api v0.4.14	MIT OR Apache-2.0
+x86_64-apple-darwin	log v0.4.35	MIT OR Apache-2.0
+x86_64-apple-darwin	lru v0.18.5	MIT
+x86_64-apple-darwin	memchr v2.8.3	Unlicense OR MIT
+x86_64-apple-darwin	miniz_oxide v0.9.1	MIT OR Zlib OR Apache-2.0
+x86_64-apple-darwin	mio v1.2.5	MIT
+x86_64-apple-darwin	num-conv v0.2.2	MIT OR Apache-2.0
+x86_64-apple-darwin	num_threads v0.1.8	MIT OR Apache-2.0
+x86_64-apple-darwin	once_cell v1.21.4	MIT OR Apache-2.0
+x86_64-apple-darwin	parking_lot v0.12.5	MIT OR Apache-2.0
+x86_64-apple-darwin	parking_lot_core v0.9.12	MIT OR Apache-2.0
+x86_64-apple-darwin	pastey v0.2.3 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	percent-encoding v2.3.2	MIT OR Apache-2.0
+x86_64-apple-darwin	potential_utf v0.1.6	Unicode-3.0
+x86_64-apple-darwin	powerfmt v0.2.1	MIT OR Apache-2.0
+x86_64-apple-darwin	proc-macro2 v1.0.107	MIT OR Apache-2.0
+x86_64-apple-darwin	quote v1.0.47	MIT OR Apache-2.0
+x86_64-apple-darwin	ratatui v0.30.2	MIT
+x86_64-apple-darwin	ratatui-core v0.1.2	MIT
+x86_64-apple-darwin	ratatui-crossterm v0.1.2	MIT
+x86_64-apple-darwin	ratatui-macros v0.7.2	MIT
+x86_64-apple-darwin	ratatui-widgets v0.3.2	MIT
+x86_64-apple-darwin	regex v1.13.2	MIT OR Apache-2.0
+x86_64-apple-darwin	regex-automata v0.4.19	MIT OR Apache-2.0
+x86_64-apple-darwin	regex-syntax v0.8.12	MIT OR Apache-2.0
+x86_64-apple-darwin	ring v0.17.14	Apache-2.0 AND ISC
+x86_64-apple-darwin	rustc_version v0.4.1	MIT OR Apache-2.0
+x86_64-apple-darwin	rustix v1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+x86_64-apple-darwin	rustls v0.23.46	Apache-2.0 OR ISC OR MIT
+x86_64-apple-darwin	rustls-pki-types v1.16.0	MIT OR Apache-2.0
+x86_64-apple-darwin	rustls-webpki v0.103.17	ISC
+x86_64-apple-darwin	rustversion v1.0.23 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	ryu v1.0.23	Apache-2.0 OR BSL-1.0
+x86_64-apple-darwin	same-file v1.0.6	Unlicense/MIT
+x86_64-apple-darwin	scopeguard v1.2.0	MIT OR Apache-2.0
+x86_64-apple-darwin	security-framework v3.7.0	MIT OR Apache-2.0
+x86_64-apple-darwin	security-framework-sys v2.17.0	MIT OR Apache-2.0
+x86_64-apple-darwin	semver v1.0.28	MIT OR Apache-2.0
+x86_64-apple-darwin	serde v1.0.230	MIT OR Apache-2.0
+x86_64-apple-darwin	serde-wincode v0.1.2	Apache-2.0
+x86_64-apple-darwin	serde_core v1.0.230	MIT OR Apache-2.0
+x86_64-apple-darwin	serde_derive v1.0.230 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	serde_json v1.0.157	MIT OR Apache-2.0
+x86_64-apple-darwin	sha2 v0.10.9	MIT OR Apache-2.0
+x86_64-apple-darwin	shlex v2.0.1	MIT OR Apache-2.0
+x86_64-apple-darwin	signal-hook v0.3.18	Apache-2.0/MIT
+x86_64-apple-darwin	signal-hook-mio v0.2.5	MIT OR Apache-2.0
+x86_64-apple-darwin	signal-hook-registry v1.4.8	MIT OR Apache-2.0
+x86_64-apple-darwin	simd-adler32 v0.3.10	MIT
+x86_64-apple-darwin	similar v2.7.0	Apache-2.0
+x86_64-apple-darwin	smallvec v1.16.6	MIT OR Apache-2.0
+x86_64-apple-darwin	stable_deref_trait v1.2.1	MIT OR Apache-2.0
+x86_64-apple-darwin	static_assertions v1.1.0	MIT OR Apache-2.0
+x86_64-apple-darwin	strsim v0.11.1	MIT
+x86_64-apple-darwin	strum v0.28.0	MIT
+x86_64-apple-darwin	strum_macros v0.28.0 (proc-macro)	MIT
+x86_64-apple-darwin	subtle v2.6.1	BSD-3-Clause
+x86_64-apple-darwin	syn v2.0.119	MIT OR Apache-2.0
+x86_64-apple-darwin	syn v3.0.10	MIT OR Apache-2.0
+x86_64-apple-darwin	synstructure v0.14.0	MIT
+x86_64-apple-darwin	syntect v5.3.0 (https://github.com/trishume/syntect.git?rev=8e5b9a72db01a99037efde3e8852e217947d929d#8e5b9a72)	MIT
+x86_64-apple-darwin	tempfile v3.27.0	MIT OR Apache-2.0
+x86_64-apple-darwin	thiserror v2.0.21	MIT OR Apache-2.0
+x86_64-apple-darwin	thiserror-impl v2.0.21 (proc-macro)	MIT OR Apache-2.0
+x86_64-apple-darwin	time v0.3.55	MIT OR Apache-2.0
+x86_64-apple-darwin	time-core v0.1.9	MIT OR Apache-2.0
+x86_64-apple-darwin	tinystr v0.8.5	Unicode-3.0
+x86_64-apple-darwin	typenum v1.20.1	MIT OR Apache-2.0
+x86_64-apple-darwin	unicode-ident v1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0
+x86_64-apple-darwin	unicode-segmentation v1.13.3	MIT OR Apache-2.0
+x86_64-apple-darwin	unicode-truncate v2.0.1	MIT OR Apache-2.0
+x86_64-apple-darwin	unicode-width v0.2.3	MIT OR Apache-2.0
+x86_64-apple-darwin	untrusted v0.9.0	ISC
+x86_64-apple-darwin	ureq v2.12.1	MIT OR Apache-2.0
+x86_64-apple-darwin	url v2.5.9	MIT OR Apache-2.0
+x86_64-apple-darwin	utf8_iter v1.1.0	Apache-2.0 OR MIT
+x86_64-apple-darwin	utf8parse v0.2.2	Apache-2.0 OR MIT
+x86_64-apple-darwin	utf_types v1.0.0	Apache-2.0 OR MIT
+x86_64-apple-darwin	version_check v0.9.5	MIT/Apache-2.0
+x86_64-apple-darwin	walkdir v2.5.1	Unlicense/MIT
+x86_64-apple-darwin	webpki-roots v0.26.11	CDLA-Permissive-2.0
+x86_64-apple-darwin	webpki-roots v1.0.12	CDLA-Permissive-2.0
+x86_64-apple-darwin	wincode v0.6.3	Apache-2.0
+x86_64-apple-darwin	writeable v0.6.4	Unicode-3.0
+x86_64-apple-darwin	yoke v0.8.4	Unicode-3.0
+x86_64-apple-darwin	yoke-derive v0.8.4 (proc-macro)	Unicode-3.0
+x86_64-apple-darwin	zerofrom v0.1.8	Unicode-3.0
+x86_64-apple-darwin	zerofrom-derive v0.1.8 (proc-macro)	Unicode-3.0
+x86_64-apple-darwin	zeroize v1.9.2	Apache-2.0 OR MIT
+x86_64-apple-darwin	zerotrie v0.2.5	Unicode-3.0
+x86_64-apple-darwin	zerovec v0.11.9	Unicode-3.0
+x86_64-apple-darwin	zerovec-derive v0.11.7 (proc-macro)	Unicode-3.0
+x86_64-apple-darwin	zmij v1.0.23	MIT
+aarch64-unknown-linux-gnu	adler2 v2.0.1	0BSD OR MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	aes v0.8.4	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	aho-corasick v1.1.5	Unlicense OR MIT
+aarch64-unknown-linux-gnu	allocator-api2 v0.2.21	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	anstream v1.0.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	anstyle v1.0.14	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	anstyle-parse v1.0.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	anstyle-query v1.1.5	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	autocfg v1.5.1	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	base64 v0.22.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	bit-set v0.8.0	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	bit-vec v0.8.0	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	bitflags v2.13.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	block-buffer v0.10.4	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	block-padding v0.3.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	bstr v1.14.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	castaway v0.2.4	MIT
+aarch64-unknown-linux-gnu	cbc v0.1.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	cc v1.11.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	cfg-if v1.0.5	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	cipher v0.4.4	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	clap v4.6.9	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	clap_builder v4.6.7	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	clap_derive v4.6.9 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	clap_lex v1.1.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	colorchoice v1.0.5	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	compact_str v0.9.1	MIT
+aarch64-unknown-linux-gnu	convert_case v0.10.0	MIT
+aarch64-unknown-linux-gnu	cpufeatures v0.2.17	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	crc32fast v1.5.5	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	critical-section v1.2.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	crossbeam-deque v0.8.8	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	crossbeam-epoch v0.9.21	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	crossbeam-utils v0.8.23	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	crossterm v0.29.0	MIT
+aarch64-unknown-linux-gnu	crypto-common v0.1.7	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	darling v0.24.1	MIT
+aarch64-unknown-linux-gnu	darling_core v0.24.1	MIT
+aarch64-unknown-linux-gnu	darling_macro v0.24.1 (proc-macro)	MIT
+aarch64-unknown-linux-gnu	dbus v0.9.12	Apache-2.0/MIT
+aarch64-unknown-linux-gnu	dbus-secret-service v4.2.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	dbus-secret-service-keyring-store v1.1.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	deranged v0.5.9	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	derive_more v2.1.1	MIT
+aarch64-unknown-linux-gnu	derive_more-impl v2.1.1 (proc-macro)	MIT
+aarch64-unknown-linux-gnu	digest v0.10.7	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	displaydoc v0.2.7 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	document-features v0.2.12 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	either v1.19.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	equivalent v1.0.3	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	errno v0.3.15	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	fancy-regex v0.20.2	MIT
+aarch64-unknown-linux-gnu	fastrand v2.5.0	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	find-msvc-tools v0.1.15	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	flate2 v1.1.11	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	foldhash v0.2.0	Zlib
+aarch64-unknown-linux-gnu	form_urlencoded v1.2.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	generic-array v0.14.7	MIT
+aarch64-unknown-linux-gnu	getrandom v0.2.17	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	getrandom v0.4.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	globset v0.4.22	Unlicense OR MIT
+aarch64-unknown-linux-gnu	hashbrown v0.17.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	heck v0.5.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	hkdf v0.12.4	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	hmac v0.12.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	httpdate v1.0.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	icu_collections v2.4.0	Unicode-3.0
+aarch64-unknown-linux-gnu	icu_locale_core v2.4.0	Unicode-3.0
+aarch64-unknown-linux-gnu	icu_normalizer v2.4.0	Unicode-3.0
+aarch64-unknown-linux-gnu	icu_normalizer_data v2.4.0	Unicode-3.0
+aarch64-unknown-linux-gnu	icu_properties v2.4.0	Unicode-3.0
+aarch64-unknown-linux-gnu	icu_properties_data v2.4.0	Unicode-3.0
+aarch64-unknown-linux-gnu	icu_provider v2.4.0	Unicode-3.0
+aarch64-unknown-linux-gnu	ident_case v1.0.1	MIT/Apache-2.0
+aarch64-unknown-linux-gnu	idna v1.1.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	idna_adapter v1.2.2	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	ignore v0.4.35	Unlicense OR MIT
+aarch64-unknown-linux-gnu	indoc v2.0.8 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	inout v0.1.4	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	instability v0.3.14 (proc-macro)	MIT
+aarch64-unknown-linux-gnu	is_terminal_polyfill v1.70.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	itertools v0.14.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	itoa v1.0.19	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	kasuari v0.4.13	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	keyring-core v1.1.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	libc v0.2.191	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	libdbus-sys v0.2.7	Apache-2.0/MIT
+aarch64-unknown-linux-gnu	line-clipping v0.3.8	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	linux-raw-sys v0.12.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	litemap v0.8.3	Unicode-3.0
+aarch64-unknown-linux-gnu	litrs v1.1.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	lock_api v0.4.14	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	log v0.4.35	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	lru v0.18.5	MIT
+aarch64-unknown-linux-gnu	memchr v2.8.3	Unlicense OR MIT
+aarch64-unknown-linux-gnu	miniz_oxide v0.9.1	MIT OR Zlib OR Apache-2.0
+aarch64-unknown-linux-gnu	mio v1.2.5	MIT
+aarch64-unknown-linux-gnu	num v0.4.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num-bigint v0.4.8	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num-complex v0.4.6	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num-conv v0.2.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num-integer v0.1.47	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num-iter v0.1.46	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num-rational v0.4.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num-traits v0.2.19	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	num_threads v0.1.8	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	once_cell v1.21.4	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	parking_lot v0.12.5	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	parking_lot_core v0.9.12	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	pastey v0.2.3 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	percent-encoding v2.3.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	pkg-config v0.3.34	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	potential_utf v0.1.6	Unicode-3.0
+aarch64-unknown-linux-gnu	powerfmt v0.2.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	proc-macro2 v1.0.107	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	quote v1.0.47	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	ratatui v0.30.2	MIT
+aarch64-unknown-linux-gnu	ratatui-core v0.1.2	MIT
+aarch64-unknown-linux-gnu	ratatui-crossterm v0.1.2	MIT
+aarch64-unknown-linux-gnu	ratatui-macros v0.7.2	MIT
+aarch64-unknown-linux-gnu	ratatui-widgets v0.3.2	MIT
+aarch64-unknown-linux-gnu	regex v1.13.2	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	regex-automata v0.4.19	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	regex-syntax v0.8.12	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	ring v0.17.14	Apache-2.0 AND ISC
+aarch64-unknown-linux-gnu	rustc_version v0.4.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	rustix v1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	rustls v0.23.46	Apache-2.0 OR ISC OR MIT
+aarch64-unknown-linux-gnu	rustls-pki-types v1.16.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	rustls-webpki v0.103.17	ISC
+aarch64-unknown-linux-gnu	rustversion v1.0.23 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	ryu v1.0.23	Apache-2.0 OR BSL-1.0
+aarch64-unknown-linux-gnu	same-file v1.0.6	Unlicense/MIT
+aarch64-unknown-linux-gnu	scopeguard v1.2.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	semver v1.0.28	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	serde v1.0.230	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	serde-wincode v0.1.2	Apache-2.0
+aarch64-unknown-linux-gnu	serde_core v1.0.230	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	serde_derive v1.0.230 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	serde_json v1.0.157	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	sha2 v0.10.9	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	shlex v2.0.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	signal-hook v0.3.18	Apache-2.0/MIT
+aarch64-unknown-linux-gnu	signal-hook-mio v0.2.5	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	signal-hook-registry v1.4.8	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	simd-adler32 v0.3.10	MIT
+aarch64-unknown-linux-gnu	similar v2.7.0	Apache-2.0
+aarch64-unknown-linux-gnu	smallvec v1.16.6	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	stable_deref_trait v1.2.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	static_assertions v1.1.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	strsim v0.11.1	MIT
+aarch64-unknown-linux-gnu	strum v0.28.0	MIT
+aarch64-unknown-linux-gnu	strum_macros v0.28.0 (proc-macro)	MIT
+aarch64-unknown-linux-gnu	subtle v2.6.1	BSD-3-Clause
+aarch64-unknown-linux-gnu	syn v2.0.119	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	syn v3.0.10	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	synstructure v0.14.0	MIT
+aarch64-unknown-linux-gnu	syntect v5.3.0 (https://github.com/trishume/syntect.git?rev=8e5b9a72db01a99037efde3e8852e217947d929d#8e5b9a72)	MIT
+aarch64-unknown-linux-gnu	tempfile v3.27.0	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	thiserror v2.0.21	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	thiserror-impl v2.0.21 (proc-macro)	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	time v0.3.55	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	time-core v0.1.9	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	tinystr v0.8.5	Unicode-3.0
+aarch64-unknown-linux-gnu	typenum v1.20.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	unicode-ident v1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0
+aarch64-unknown-linux-gnu	unicode-segmentation v1.13.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	unicode-truncate v2.0.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	unicode-width v0.2.3	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	untrusted v0.9.0	ISC
+aarch64-unknown-linux-gnu	ureq v2.12.1	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	url v2.5.9	MIT OR Apache-2.0
+aarch64-unknown-linux-gnu	utf8_iter v1.1.0	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	utf8parse v0.2.2	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	utf_types v1.0.0	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	version_check v0.9.5	MIT/Apache-2.0
+aarch64-unknown-linux-gnu	walkdir v2.5.1	Unlicense/MIT
+aarch64-unknown-linux-gnu	webpki-roots v0.26.11	CDLA-Permissive-2.0
+aarch64-unknown-linux-gnu	webpki-roots v1.0.12	CDLA-Permissive-2.0
+aarch64-unknown-linux-gnu	wincode v0.6.3	Apache-2.0
+aarch64-unknown-linux-gnu	writeable v0.6.4	Unicode-3.0
+aarch64-unknown-linux-gnu	yoke v0.8.4	Unicode-3.0
+aarch64-unknown-linux-gnu	yoke-derive v0.8.4 (proc-macro)	Unicode-3.0
+aarch64-unknown-linux-gnu	zerofrom v0.1.8	Unicode-3.0
+aarch64-unknown-linux-gnu	zerofrom-derive v0.1.8 (proc-macro)	Unicode-3.0
+aarch64-unknown-linux-gnu	zeroize v1.9.2	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	zeroize_derive v1.5.0 (proc-macro)	Apache-2.0 OR MIT
+aarch64-unknown-linux-gnu	zerotrie v0.2.5	Unicode-3.0
+aarch64-unknown-linux-gnu	zerovec v0.11.9	Unicode-3.0
+aarch64-unknown-linux-gnu	zerovec-derive v0.11.7 (proc-macro)	Unicode-3.0
+aarch64-unknown-linux-gnu	zmij v1.0.23	MIT
+x86_64-unknown-linux-gnu	adler2 v2.0.1	0BSD OR MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	aes v0.8.4	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	aho-corasick v1.1.5	Unlicense OR MIT
+x86_64-unknown-linux-gnu	allocator-api2 v0.2.21	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	anstream v1.0.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	anstyle v1.0.14	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	anstyle-parse v1.0.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	anstyle-query v1.1.5	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	autocfg v1.5.1	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	base64 v0.22.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	bit-set v0.8.0	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	bit-vec v0.8.0	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	bitflags v2.13.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	block-buffer v0.10.4	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	block-padding v0.3.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	bstr v1.14.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	castaway v0.2.4	MIT
+x86_64-unknown-linux-gnu	cbc v0.1.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	cc v1.11.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	cfg-if v1.0.5	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	cipher v0.4.4	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	clap v4.6.9	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	clap_builder v4.6.7	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	clap_derive v4.6.9 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	clap_lex v1.1.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	colorchoice v1.0.5	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	compact_str v0.9.1	MIT
+x86_64-unknown-linux-gnu	convert_case v0.10.0	MIT
+x86_64-unknown-linux-gnu	cpufeatures v0.2.17	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	crc32fast v1.5.5	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	critical-section v1.2.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	crossbeam-deque v0.8.8	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	crossbeam-epoch v0.9.21	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	crossbeam-utils v0.8.23	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	crossterm v0.29.0	MIT
+x86_64-unknown-linux-gnu	crypto-common v0.1.7	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	darling v0.24.1	MIT
+x86_64-unknown-linux-gnu	darling_core v0.24.1	MIT
+x86_64-unknown-linux-gnu	darling_macro v0.24.1 (proc-macro)	MIT
+x86_64-unknown-linux-gnu	dbus v0.9.12	Apache-2.0/MIT
+x86_64-unknown-linux-gnu	dbus-secret-service v4.2.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	dbus-secret-service-keyring-store v1.1.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	deranged v0.5.9	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	derive_more v2.1.1	MIT
+x86_64-unknown-linux-gnu	derive_more-impl v2.1.1 (proc-macro)	MIT
+x86_64-unknown-linux-gnu	digest v0.10.7	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	displaydoc v0.2.7 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	document-features v0.2.12 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	either v1.19.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	equivalent v1.0.3	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	errno v0.3.15	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	fancy-regex v0.20.2	MIT
+x86_64-unknown-linux-gnu	fastrand v2.5.0	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	find-msvc-tools v0.1.15	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	flate2 v1.1.11	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	foldhash v0.2.0	Zlib
+x86_64-unknown-linux-gnu	form_urlencoded v1.2.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	generic-array v0.14.7	MIT
+x86_64-unknown-linux-gnu	getrandom v0.2.17	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	getrandom v0.4.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	globset v0.4.22	Unlicense OR MIT
+x86_64-unknown-linux-gnu	hashbrown v0.17.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	heck v0.5.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	hkdf v0.12.4	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	hmac v0.12.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	httpdate v1.0.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	icu_collections v2.4.0	Unicode-3.0
+x86_64-unknown-linux-gnu	icu_locale_core v2.4.0	Unicode-3.0
+x86_64-unknown-linux-gnu	icu_normalizer v2.4.0	Unicode-3.0
+x86_64-unknown-linux-gnu	icu_normalizer_data v2.4.0	Unicode-3.0
+x86_64-unknown-linux-gnu	icu_properties v2.4.0	Unicode-3.0
+x86_64-unknown-linux-gnu	icu_properties_data v2.4.0	Unicode-3.0
+x86_64-unknown-linux-gnu	icu_provider v2.4.0	Unicode-3.0
+x86_64-unknown-linux-gnu	ident_case v1.0.1	MIT/Apache-2.0
+x86_64-unknown-linux-gnu	idna v1.1.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	idna_adapter v1.2.2	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	ignore v0.4.35	Unlicense OR MIT
+x86_64-unknown-linux-gnu	indoc v2.0.8 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	inout v0.1.4	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	instability v0.3.14 (proc-macro)	MIT
+x86_64-unknown-linux-gnu	is_terminal_polyfill v1.70.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	itertools v0.14.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	itoa v1.0.19	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	kasuari v0.4.13	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	keyring-core v1.1.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	libc v0.2.191	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	libdbus-sys v0.2.7	Apache-2.0/MIT
+x86_64-unknown-linux-gnu	line-clipping v0.3.8	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	linux-raw-sys v0.12.1	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	litemap v0.8.3	Unicode-3.0
+x86_64-unknown-linux-gnu	litrs v1.1.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	lock_api v0.4.14	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	log v0.4.35	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	lru v0.18.5	MIT
+x86_64-unknown-linux-gnu	memchr v2.8.3	Unlicense OR MIT
+x86_64-unknown-linux-gnu	miniz_oxide v0.9.1	MIT OR Zlib OR Apache-2.0
+x86_64-unknown-linux-gnu	mio v1.2.5	MIT
+x86_64-unknown-linux-gnu	num v0.4.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num-bigint v0.4.8	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num-complex v0.4.6	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num-conv v0.2.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num-integer v0.1.47	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num-iter v0.1.46	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num-rational v0.4.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num-traits v0.2.19	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	num_threads v0.1.8	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	once_cell v1.21.4	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	parking_lot v0.12.5	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	parking_lot_core v0.9.12	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	pastey v0.2.3 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	percent-encoding v2.3.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	pkg-config v0.3.34	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	potential_utf v0.1.6	Unicode-3.0
+x86_64-unknown-linux-gnu	powerfmt v0.2.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	proc-macro2 v1.0.107	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	quote v1.0.47	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	ratatui v0.30.2	MIT
+x86_64-unknown-linux-gnu	ratatui-core v0.1.2	MIT
+x86_64-unknown-linux-gnu	ratatui-crossterm v0.1.2	MIT
+x86_64-unknown-linux-gnu	ratatui-macros v0.7.2	MIT
+x86_64-unknown-linux-gnu	ratatui-widgets v0.3.2	MIT
+x86_64-unknown-linux-gnu	regex v1.13.2	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	regex-automata v0.4.19	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	regex-syntax v0.8.12	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	ring v0.17.14	Apache-2.0 AND ISC
+x86_64-unknown-linux-gnu	rustc_version v0.4.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	rustix v1.1.6	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	rustls v0.23.46	Apache-2.0 OR ISC OR MIT
+x86_64-unknown-linux-gnu	rustls-pki-types v1.16.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	rustls-webpki v0.103.17	ISC
+x86_64-unknown-linux-gnu	rustversion v1.0.23 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	ryu v1.0.23	Apache-2.0 OR BSL-1.0
+x86_64-unknown-linux-gnu	same-file v1.0.6	Unlicense/MIT
+x86_64-unknown-linux-gnu	scopeguard v1.2.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	semver v1.0.28	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	serde v1.0.230	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	serde-wincode v0.1.2	Apache-2.0
+x86_64-unknown-linux-gnu	serde_core v1.0.230	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	serde_derive v1.0.230 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	serde_json v1.0.157	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	sha2 v0.10.9	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	shlex v2.0.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	signal-hook v0.3.18	Apache-2.0/MIT
+x86_64-unknown-linux-gnu	signal-hook-mio v0.2.5	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	signal-hook-registry v1.4.8	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	simd-adler32 v0.3.10	MIT
+x86_64-unknown-linux-gnu	similar v2.7.0	Apache-2.0
+x86_64-unknown-linux-gnu	smallvec v1.16.6	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	stable_deref_trait v1.2.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	static_assertions v1.1.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	strsim v0.11.1	MIT
+x86_64-unknown-linux-gnu	strum v0.28.0	MIT
+x86_64-unknown-linux-gnu	strum_macros v0.28.0 (proc-macro)	MIT
+x86_64-unknown-linux-gnu	subtle v2.6.1	BSD-3-Clause
+x86_64-unknown-linux-gnu	syn v2.0.119	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	syn v3.0.10	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	synstructure v0.14.0	MIT
+x86_64-unknown-linux-gnu	syntect v5.3.0 (https://github.com/trishume/syntect.git?rev=8e5b9a72db01a99037efde3e8852e217947d929d#8e5b9a72)	MIT
+x86_64-unknown-linux-gnu	tempfile v3.27.0	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	thiserror v2.0.21	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	thiserror-impl v2.0.21 (proc-macro)	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	time v0.3.55	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	time-core v0.1.9	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	tinystr v0.8.5	Unicode-3.0
+x86_64-unknown-linux-gnu	typenum v1.20.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	unicode-ident v1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0
+x86_64-unknown-linux-gnu	unicode-segmentation v1.13.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	unicode-truncate v2.0.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	unicode-width v0.2.3	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	untrusted v0.9.0	ISC
+x86_64-unknown-linux-gnu	ureq v2.12.1	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	url v2.5.9	MIT OR Apache-2.0
+x86_64-unknown-linux-gnu	utf8_iter v1.1.0	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	utf8parse v0.2.2	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	utf_types v1.0.0	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	version_check v0.9.5	MIT/Apache-2.0
+x86_64-unknown-linux-gnu	walkdir v2.5.1	Unlicense/MIT
+x86_64-unknown-linux-gnu	webpki-roots v0.26.11	CDLA-Permissive-2.0
+x86_64-unknown-linux-gnu	webpki-roots v1.0.12	CDLA-Permissive-2.0
+x86_64-unknown-linux-gnu	wincode v0.6.3	Apache-2.0
+x86_64-unknown-linux-gnu	writeable v0.6.4	Unicode-3.0
+x86_64-unknown-linux-gnu	yoke v0.8.4	Unicode-3.0
+x86_64-unknown-linux-gnu	yoke-derive v0.8.4 (proc-macro)	Unicode-3.0
+x86_64-unknown-linux-gnu	zerofrom v0.1.8	Unicode-3.0
+x86_64-unknown-linux-gnu	zerofrom-derive v0.1.8 (proc-macro)	Unicode-3.0
+x86_64-unknown-linux-gnu	zeroize v1.9.2	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	zeroize_derive v1.5.0 (proc-macro)	Apache-2.0 OR MIT
+x86_64-unknown-linux-gnu	zerotrie v0.2.5	Unicode-3.0
+x86_64-unknown-linux-gnu	zerovec v0.11.9	Unicode-3.0
+x86_64-unknown-linux-gnu	zerovec-derive v0.11.7 (proc-macro)	Unicode-3.0
+x86_64-unknown-linux-gnu	zmij v1.0.23	MIT
+x86_64-pc-windows-msvc	adler2 v2.0.1	0BSD OR MIT OR Apache-2.0
+x86_64-pc-windows-msvc	aho-corasick v1.1.5	Unlicense OR MIT
+x86_64-pc-windows-msvc	allocator-api2 v0.2.21	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	anstream v1.0.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	anstyle v1.0.14	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	anstyle-parse v1.0.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	anstyle-query v1.1.5	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	anstyle-wincon v3.0.11	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	base64 v0.22.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	bit-set v0.8.0	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	bit-vec v0.8.0	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	bitflags v2.13.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	block-buffer v0.10.4	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	bstr v1.14.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	byteorder v1.5.1	Unlicense OR MIT
+x86_64-pc-windows-msvc	castaway v0.2.4	MIT
+x86_64-pc-windows-msvc	cc v1.11.3	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	cfg-if v1.0.5	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	clap v4.6.9	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	clap_builder v4.6.7	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	clap_derive v4.6.9 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	clap_lex v1.1.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	colorchoice v1.0.5	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	compact_str v0.9.1	MIT
+x86_64-pc-windows-msvc	convert_case v0.10.0	MIT
+x86_64-pc-windows-msvc	cpufeatures v0.2.17	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	crc32fast v1.5.5	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	critical-section v1.2.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	crossbeam-deque v0.8.8	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	crossbeam-epoch v0.9.21	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	crossbeam-utils v0.8.23	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	crossterm v0.29.0	MIT
+x86_64-pc-windows-msvc	crossterm_winapi v0.9.1	MIT
+x86_64-pc-windows-msvc	crypto-common v0.1.7	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	darling v0.24.1	MIT
+x86_64-pc-windows-msvc	darling_core v0.24.1	MIT
+x86_64-pc-windows-msvc	darling_macro v0.24.1 (proc-macro)	MIT
+x86_64-pc-windows-msvc	deranged v0.5.9	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	derive_more v2.1.1	MIT
+x86_64-pc-windows-msvc	derive_more-impl v2.1.1 (proc-macro)	MIT
+x86_64-pc-windows-msvc	digest v0.10.7	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	displaydoc v0.2.7 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	document-features v0.2.12 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	either v1.19.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	equivalent v1.0.3	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	fancy-regex v0.20.2	MIT
+x86_64-pc-windows-msvc	fastrand v2.5.0	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	find-msvc-tools v0.1.15	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	flate2 v1.1.11	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	foldhash v0.2.0	Zlib
+x86_64-pc-windows-msvc	form_urlencoded v1.2.3	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	generic-array v0.14.7	MIT
+x86_64-pc-windows-msvc	getrandom v0.2.17	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	getrandom v0.3.4	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	getrandom v0.4.3	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	globset v0.4.22	Unlicense OR MIT
+x86_64-pc-windows-msvc	hashbrown v0.17.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	heck v0.5.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	httpdate v1.0.3	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	icu_collections v2.4.0	Unicode-3.0
+x86_64-pc-windows-msvc	icu_locale_core v2.4.0	Unicode-3.0
+x86_64-pc-windows-msvc	icu_normalizer v2.4.0	Unicode-3.0
+x86_64-pc-windows-msvc	icu_normalizer_data v2.4.0	Unicode-3.0
+x86_64-pc-windows-msvc	icu_properties v2.4.0	Unicode-3.0
+x86_64-pc-windows-msvc	icu_properties_data v2.4.0	Unicode-3.0
+x86_64-pc-windows-msvc	icu_provider v2.4.0	Unicode-3.0
+x86_64-pc-windows-msvc	ident_case v1.0.1	MIT/Apache-2.0
+x86_64-pc-windows-msvc	idna v1.1.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	idna_adapter v1.2.2	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	ignore v0.4.35	Unlicense OR MIT
+x86_64-pc-windows-msvc	indoc v2.0.8 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	instability v0.3.14 (proc-macro)	MIT
+x86_64-pc-windows-msvc	is_terminal_polyfill v1.70.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	itertools v0.14.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	itoa v1.0.19	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	kasuari v0.4.13	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	keyring v3.6.3	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	libc v0.2.191	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	line-clipping v0.3.8	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	litemap v0.8.3	Unicode-3.0
+x86_64-pc-windows-msvc	litrs v1.1.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	lock_api v0.4.14	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	log v0.4.35	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	lru v0.18.5	MIT
+x86_64-pc-windows-msvc	memchr v2.8.3	Unlicense OR MIT
+x86_64-pc-windows-msvc	miniz_oxide v0.9.1	MIT OR Zlib OR Apache-2.0
+x86_64-pc-windows-msvc	num-conv v0.2.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	once_cell v1.21.4	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	once_cell_polyfill v1.70.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	parking_lot v0.12.5	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	parking_lot_core v0.9.12	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	pastey v0.2.3 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	percent-encoding v2.3.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	potential_utf v0.1.6	Unicode-3.0
+x86_64-pc-windows-msvc	powerfmt v0.2.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	proc-macro2 v1.0.107	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	quote v1.0.47	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	ratatui v0.30.2	MIT
+x86_64-pc-windows-msvc	ratatui-core v0.1.2	MIT
+x86_64-pc-windows-msvc	ratatui-crossterm v0.1.2	MIT
+x86_64-pc-windows-msvc	ratatui-macros v0.7.2	MIT
+x86_64-pc-windows-msvc	ratatui-widgets v0.3.2	MIT
+x86_64-pc-windows-msvc	regex v1.13.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	regex-automata v0.4.19	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	regex-syntax v0.8.12	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	ring v0.17.14	Apache-2.0 AND ISC
+x86_64-pc-windows-msvc	rustc_version v0.4.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	rustls v0.23.46	Apache-2.0 OR ISC OR MIT
+x86_64-pc-windows-msvc	rustls-pki-types v1.16.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	rustls-webpki v0.103.17	ISC
+x86_64-pc-windows-msvc	rustversion v1.0.23 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	ryu v1.0.23	Apache-2.0 OR BSL-1.0
+x86_64-pc-windows-msvc	same-file v1.0.6	Unlicense/MIT
+x86_64-pc-windows-msvc	scopeguard v1.2.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	semver v1.0.28	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	serde v1.0.230	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	serde-wincode v0.1.2	Apache-2.0
+x86_64-pc-windows-msvc	serde_core v1.0.230	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	serde_derive v1.0.230 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	serde_json v1.0.157	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	sha2 v0.10.9	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	shlex v2.0.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	simd-adler32 v0.3.10	MIT
+x86_64-pc-windows-msvc	similar v2.7.0	Apache-2.0
+x86_64-pc-windows-msvc	smallvec v1.16.6	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	stable_deref_trait v1.2.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	static_assertions v1.1.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	strsim v0.11.1	MIT
+x86_64-pc-windows-msvc	strum v0.28.0	MIT
+x86_64-pc-windows-msvc	strum_macros v0.28.0 (proc-macro)	MIT
+x86_64-pc-windows-msvc	subtle v2.6.1	BSD-3-Clause
+x86_64-pc-windows-msvc	syn v2.0.119	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	syn v3.0.10	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	synstructure v0.14.0	MIT
+x86_64-pc-windows-msvc	syntect v5.3.0 (https://github.com/trishume/syntect.git?rev=8e5b9a72db01a99037efde3e8852e217947d929d#8e5b9a72)	MIT
+x86_64-pc-windows-msvc	tempfile v3.27.0	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	thiserror v2.0.21	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	thiserror-impl v2.0.21 (proc-macro)	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	time v0.3.55	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	time-core v0.1.9	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	tinystr v0.8.5	Unicode-3.0
+x86_64-pc-windows-msvc	typenum v1.20.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	unicode-ident v1.0.27	(MIT OR Apache-2.0) AND Unicode-3.0
+x86_64-pc-windows-msvc	unicode-segmentation v1.13.3	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	unicode-truncate v2.0.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	unicode-width v0.2.3	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	untrusted v0.9.0	ISC
+x86_64-pc-windows-msvc	ureq v2.12.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	url v2.5.9	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	utf8_iter v1.1.0	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	utf8parse v0.2.2	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	utf_types v1.0.0	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	version_check v0.9.5	MIT/Apache-2.0
+x86_64-pc-windows-msvc	walkdir v2.5.1	Unlicense/MIT
+x86_64-pc-windows-msvc	webpki-roots v0.26.11	CDLA-Permissive-2.0
+x86_64-pc-windows-msvc	webpki-roots v1.0.12	CDLA-Permissive-2.0
+x86_64-pc-windows-msvc	winapi v0.3.9	MIT/Apache-2.0
+x86_64-pc-windows-msvc	winapi-util v0.1.11	Unlicense OR MIT
+x86_64-pc-windows-msvc	wincode v0.6.3	Apache-2.0
+x86_64-pc-windows-msvc	windows-link v0.2.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	windows-sys v0.60.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	windows-sys v0.61.2	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	windows-targets v0.53.5	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	windows_x86_64_msvc v0.53.1	MIT OR Apache-2.0
+x86_64-pc-windows-msvc	writeable v0.6.4	Unicode-3.0
+x86_64-pc-windows-msvc	yoke v0.8.4	Unicode-3.0
+x86_64-pc-windows-msvc	yoke-derive v0.8.4 (proc-macro)	Unicode-3.0
+x86_64-pc-windows-msvc	zerofrom v0.1.8	Unicode-3.0
+x86_64-pc-windows-msvc	zerofrom-derive v0.1.8 (proc-macro)	Unicode-3.0
+x86_64-pc-windows-msvc	zeroize v1.9.2	Apache-2.0 OR MIT
+x86_64-pc-windows-msvc	zerotrie v0.2.5	Unicode-3.0
+x86_64-pc-windows-msvc	zerovec v0.11.9	Unicode-3.0
+x86_64-pc-windows-msvc	zerovec-derive v0.11.7 (proc-macro)	Unicode-3.0
+x86_64-pc-windows-msvc	zmij v1.0.23	MIT

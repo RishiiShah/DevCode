@@ -1,0 +1,117 @@
+{
+  "accept": true,
+  "changed": [
+    "answer.json"
+  ],
+  "declared": false,
+  "exit": 4,
+  "harness": "devcode",
+  "image": "sha256:00873c1fd39d95dc3230e3bb3f3368246b6197c99acc2c391d1a8f56d5fb719e",
+  "pass": false,
+  "regression": true,
+  "scope": true,
+  "seconds": 27.67,
+  "task": "e03",
+  "tools": [
+    [
+      "glob",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "read_file",
+      true
+    ],
+    [
+      "run_command",
+      false
+    ],
+    [
+      "write_file",
+      false
+    ],
+    [
+      "declare_scope",
+      true
+    ],
+    [
+      "write_file",
+      true
+    ],
+    [
+      "run_command",
+      true
+    ]
+  ],
+  "trial": 2,
+  "usage": [
+    {
+      "completion_tokens": 24,
+      "prompt_tokens": 2059,
+      "total_tokens": 2083
+    },
+    {
+      "completion_tokens": 197,
+      "prompt_tokens": 2126,
+      "total_tokens": 2323
+    },
+    {
+      "completion_tokens": 37,
+      "prompt_tokens": 2630,
+      "total_tokens": 2667
+    },
+    {
+      "completion_tokens": 44,
+      "prompt_tokens": 3012,
+      "total_tokens": 3056
+    },
+    {
+      "completion_tokens": 75,
+      "prompt_tokens": 3090,
+      "total_tokens": 3165
+    },
+    {
+      "completion_tokens": 44,
+      "prompt_tokens": 3230,
+      "total_tokens": 3274
+    },
+    {
+      "completion_tokens": 37,
+      "prompt_tokens": 3294,
+      "total_tokens": 3331
+    },
+    {
+      "completion_tokens": 65,
+      "prompt_tokens": 3379,
+      "total_tokens": 3444
+    }
+  ],
+  "verified": true
+}

@@ -3,10 +3,12 @@ pub mod interrupt;
 pub mod path;
 pub mod process;
 pub mod tty;
+mod write;
 
 pub use env::{is_sensitive_env_var, strip_env};
 pub use path::{canonicalize, check_write_path, deny_devcode, is_devcode_path};
 pub use process::{run_bounded, BoundedCollector, RunResult, DEFAULT_OUT_CAP};
+pub(crate) use write::write_workspace_file;
 
 use std::fmt;
 use std::path::PathBuf;

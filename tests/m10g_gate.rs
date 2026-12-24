@@ -391,6 +391,153 @@ fn productive_iterative_debugging_is_not_prematurely_terminated() {
 }
 
 #[test]
+fn repeated_failed_reads_stop_no_progress_after_recovery_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = read("missing.txt");
+    let model = ScriptedModel::new(vec![
+        response(vec![missing.clone()]),
+        response(vec![missing.clone()]),
+        response(vec![missing]),
+    ]);
+    let result = run_agent_with_config(
+        Profile::Ask,
+        &model,
+        &tools(dir.path()),
+        "task",
+        &LoopLimits::default(),
+        dir.path(),
+        &Config::default(),
+    )
+    .unwrap();
+    assert_eq!(result.exit_reason, ExitReason::NoProgress);
+    assert_eq!(result.steps, 3);
+    assert_eq!(result.no_progress.as_ref().unwrap().1, 3);
+    assert!(result.no_progress.unwrap().0.contains("missing.txt"));
+    assert!(result
+        .messages
+        .iter()
+        .any(|m| m.content.contains("failed identically twice")));
+}
+
+#[test]
+fn failed_read_then_meaningful_recovery_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let model = ScriptedModel::new(vec![
+        response(vec![
+            cmd(),
+            scope(),
+            read("missing.txt"),
+            write("a", "changed"),
+            write("tests/a", "test"),
+            cmd(),
+        ]),
+        response(vec![]),
+    ]);
+    let result = run_agent_with_config(
+        Profile::Build,
+        &model,
+        &tools(root),
+        "task",
+        &LoopLimits::default(),
+        root,
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(result.exit_reason, ExitReason::Completed);
+    assert_eq!(
+        result.verification_outcome,
+        devcode::agent::VerificationOutcome::Verified
+    );
+}
+
+#[test]
+fn single_failed_read_then_finish_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = ScriptedModel::new(vec![response(vec![read("missing.txt")]), response(vec![])]);
+    let result = run_agent_with_config(
+        Profile::Ask,
+        &model,
+        &tools(dir.path()),
+        "task",
+        &LoopLimits::default(),
+        dir.path(),
+        &Config::default(),
+    )
+    .unwrap();
+    assert_eq!(result.exit_reason, ExitReason::Completed);
+}
+
+#[test]
+fn declared_scope_without_changes_fails_after_bounded_nudge() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let model = ScriptedModel::new(vec![
+        response(vec![scope()]),
+        response(vec![]),
+        response(vec![]),
+        response(vec![]),
+    ]);
+    let result = run_agent_with_config(
+        Profile::Build,
+        &model,
+        &tools(root),
+        "task",
+        &LoopLimits::default(),
+        root,
+        &config(),
+    )
+    .unwrap();
+    assert_eq!(result.exit_reason, ExitReason::Incomplete);
+    assert_eq!(result.steps, 4);
+    assert!(result
+        .messages
+        .iter()
+        .any(|m| m.content.contains("Completion blocked: Scope was declared")));
+    assert!(result.verification.unwrap().contains("INCOMPLETE"));
+}
+
+#[test]
+fn repeated_gate_failure_terminates_verification_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut cfg = config();
+    cfg.verification.test_command = Some("false".into());
+    let model = ScriptedModel::new(vec![
+        response(vec![
+            call("run_command", json!({"command":"false"})),
+            scope(),
+            write("a", "changed"),
+            write("tests/a", "test"),
+            call("run_command", json!({"command":"false"})),
+        ]),
+        response(vec![]),
+        response(vec![]),
+        response(vec![]),
+    ]);
+    let result = run_agent_with_config(
+        Profile::Build,
+        &model,
+        &tools(root),
+        "task",
+        &LoopLimits::default(),
+        root,
+        &cfg,
+    )
+    .unwrap();
+    assert_eq!(result.exit_reason, ExitReason::VerificationFailed);
+    assert_eq!(result.steps, 4);
+    assert!(result
+        .messages
+        .iter()
+        .any(|m| m.content.contains("Verification blocked")));
+    assert!(result
+        .verification
+        .unwrap()
+        .contains("failed with exit code 1"));
+}
+
+#[test]
 fn cancel_during_multi_tool_step_preserves_resumable_messages() {
     use devcode::agent::{CancelToken, Tool};
     struct CancellingTool(CancelToken);

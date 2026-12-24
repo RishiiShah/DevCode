@@ -19,6 +19,15 @@ pub trait Tool: Send + Sync {
         self.execute(arguments)
             .map_err(crate::tools::ToolError::Execution)
     }
+
+    /// Typed execution path that receives the active cancellation token when one exists.
+    fn execute_classified_cancellable(
+        &self,
+        arguments: &str,
+        _cancel: Option<&crate::agent::CancelToken>,
+    ) -> Result<String, crate::tools::ToolError> {
+        self.execute_classified(arguments)
+    }
 }
 
 #[derive(Default)]
@@ -126,7 +135,8 @@ impl ToolRegistry {
                 .map_err(|err| {
                     crate::tools::ToolError::Execution(format!("invalid arguments: {err}"))
                 })?;
-                tool.execute_classified(&call.arguments)
+                let cancel = self.cancel_token();
+                tool.execute_classified_cancellable(&call.arguments, cancel.as_ref())
             }
             None => Err(crate::tools::ToolError::Execution(format!(
                 "unknown tool '{}'",

@@ -23,6 +23,10 @@ pub enum ExitReason {
     NoProgress,
     BudgetExceeded,
     Cancelled,
+    /// Declared scope was not followed by any meaningful workspace change.
+    Incomplete,
+    /// Completion stayed blocked by verification or gate failures after bounded recovery.
+    VerificationFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,10 +186,155 @@ mod backoff_tests {
     }
 }
 
-/// Connection-level failures are worth retrying; HTTP status errors were already retried (or
-/// are final, like 401) inside the provider.
+/// H4b progressive observation aging for outgoing requests.
+/// Never mutates `full_messages`; preserves recent tool outputs, short outputs,
+/// and all error/failure/approval/safety diagnostics verbatim.
+fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
+    use sha2::{Digest, Sha256};
+    const RECENT_KEEP: usize = 2;
+    const AGE_MIN_BYTES: usize = 600;
+
+    let tool_positions: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (m.role == Role::Tool).then_some(i))
+        .collect();
+    if tool_positions.len() <= RECENT_KEEP {
+        return messages.to_vec();
+    }
+    let cutoff = tool_positions[tool_positions.len() - RECENT_KEEP];
+
+    // Pair each Role::Tool message with its matching preceding tool call by FIFO
+    // occurrence per id, so repeated tool-call IDs across turns never overwrite
+    // earlier file path hints or mutate historical aged placeholders.
+    let mut pending_meta = std::collections::HashMap::<
+        String,
+        std::collections::VecDeque<(String, Option<String>)>,
+    >::new();
+    let mut resolved_meta: Vec<(String, Option<String>)> =
+        vec![("tool".to_owned(), None); messages.len()];
+    for (idx, msg) in messages.iter().enumerate() {
+        for tc in &msg.tool_calls {
+            let path = if tc.name == "read_file" {
+                serde_json::from_str::<serde_json::Value>(&tc.arguments)
+                    .ok()
+                    .and_then(|v| v.get("path").and_then(|p| p.as_str()).map(str::to_owned))
+            } else {
+                None
+            };
+            pending_meta
+                .entry(tc.id.clone())
+                .or_default()
+                .push_back((tc.name.clone(), path));
+        }
+        if msg.role == Role::Tool {
+            if let Some(id) = msg.tool_call_id.as_deref() {
+                if let Some(queue) = pending_meta.get_mut(id) {
+                    if let Some(meta) = queue.pop_front() {
+                        resolved_meta[idx] = meta;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut seen_hashes = std::collections::HashMap::<String, String>::new();
+    let mut out = messages.to_vec();
+
+    // Pre-seed seen_hashes from recent (verbatim) tool outputs so older duplicates reference them cleanly.
+    for (idx, msg) in out.iter().enumerate() {
+        if msg.role == Role::Tool && idx >= cutoff && msg.content.len() >= AGE_MIN_BYTES {
+            let tool_name = resolved_meta[idx].0.as_str();
+            let digest = format!("{:x}", Sha256::digest(msg.content.as_bytes()));
+            seen_hashes
+                .entry(digest)
+                .or_insert_with(|| tool_name.to_owned());
+        }
+    }
+
+    for (idx, msg) in out.iter_mut().enumerate().take(cutoff) {
+        if msg.role != Role::Tool || msg.content.len() < AGE_MIN_BYTES {
+            continue;
+        }
+        let tool_name = resolved_meta[idx].0.as_str();
+        let file_path = resolved_meta[idx].1.as_deref();
+        let lower = msg.content.to_ascii_lowercase();
+        let has_nonzero_exit = lower.lines().any(|line| {
+            line.split_once("exit code:")
+                .is_some_and(|(_, rest)| !rest.trim_start().starts_with('0'))
+        });
+        let keep_verbatim = has_nonzero_exit
+            || [
+                "error",
+                "failed",
+                "timed out: true",
+                "denied",
+                "rejected",
+                "conflict",
+                "approval",
+                "panic",
+                "traceback",
+                "exception",
+                "permission",
+                "assertion",
+            ]
+            .iter()
+            .any(|kw| lower.contains(kw))
+            || msg.content.contains("[aged ");
+        if keep_verbatim {
+            continue;
+        }
+        let digest = format!("{:x}", Sha256::digest(msg.content.as_bytes()));
+        let hash8 = digest[..8].to_owned();
+        let hint = match file_path {
+            Some(p) => format!("re-read {p} with read_file"),
+            None => "call read_file/read_tool_output for full content".to_owned(),
+        };
+        if let Some(prev_tool) = seen_hashes.get(&digest) {
+            msg.content = format!(
+                "[aged duplicate observation: sha256={hash8}, {} bytes; identical to {prev_tool} output — {hint}]",
+                msg.content.len()
+            );
+        } else {
+            seen_hashes.insert(digest, tool_name.to_owned());
+            let line_count = msg.content.lines().count();
+            let head = preview_lines(&msg.content);
+            let head_short: String = head.chars().take(120).collect();
+            msg.content = format!(
+                "[aged {tool_name} output: sha256={hash8}, {} bytes, {line_count} lines; head: {head_short:?}; {hint}]",
+                msg.content.len()
+            );
+        }
+    }
+    out
+}
+
+fn compute_diff_sha(changes: &[(std::path::PathBuf, String, String)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for (path, old, new) in changes {
+        hasher.update(path.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        hasher.update(old.as_bytes());
+        hasher.update([0]);
+        hasher.update(new.as_bytes());
+        hasher.update([0]);
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Connection-level failures are worth retrying; HTTP status errors and non-transient
+/// SSE error types were already retried or are final.
 fn retryable_network_error(reason: &str) -> bool {
     !reason.contains("HTTP ")
+        && ![
+            "invalid_request_error",
+            "authentication_error",
+            "permission_error",
+            "not_found_error",
+        ]
+        .iter()
+        .any(|kind| reason.contains(kind))
 }
 
 /// Cloneable callback wrapper so `LoopLimits` keeps `Debug` and `Clone`.
@@ -495,12 +644,19 @@ fn run_loop(
     context: Option<(&std::path::Path, &crate::config::Config)>,
 ) -> Result<LoopResult, ModelError> {
     let mut verification = None;
+    if let Some((root, _)) = context {
+        if let Err(err) = crate::gate::verify_audit_chain(root) {
+            return Err(ModelError::Other(err.to_string()));
+        }
+    }
     let mut verification_outcome = if matches!(profile, Profile::Ask | Profile::Plan) {
         VerificationOutcome::NotApplicable
     } else {
         VerificationOutcome::Unverified
     };
     let mut policy_rejected = false;
+    let mut scope_retries = std::collections::HashSet::new();
+    let mut retried_scope = false;
     let mut no_progress = None;
     let mut seen = std::collections::HashMap::<(String, String), usize>::new();
     let mut tracker = ProgressTracker::default();
@@ -529,6 +685,9 @@ fn run_loop(
     let mut total_format_errors = 0usize;
     let max_total_format_errors = limits.max_consecutive_format_errors.saturating_mul(3);
     let mut task_nudges = 0usize;
+    let mut gate_nudges = 0usize;
+    let mut completion_nudges = 0usize;
+    let mut declared_scope = false;
     let start_time = Instant::now();
     let mut last_compaction_step: Option<usize> = None;
     let mut used_fallback_models = Vec::new();
@@ -668,8 +827,14 @@ fn run_loop(
             }
         }
 
+        let request_messages = age_tool_outputs(&messages);
         let sys_tokens = crate::discipline::compaction::estimate_tokens(&system_prompt);
         let schema_tokens = crate::discipline::compaction::estimate_tokens(&tool_schemas_json);
+        let request_input_tokens = crate::discipline::compaction::estimate_request_tokens(
+            &system_prompt,
+            &request_messages,
+            &tool_schemas_json,
+        );
         let msg_tokens = request_input_tokens
             .saturating_sub(sys_tokens)
             .saturating_sub(schema_tokens);
@@ -682,7 +847,7 @@ fn run_loop(
 
         let req = Request {
             system_prompt: system_prompt.clone(),
-            messages: messages.clone(),
+            messages: request_messages,
             tools: tool_schemas.clone(),
         };
 
@@ -953,7 +1118,7 @@ fn run_loop(
                     verification = Some(format!(
                         "Verification Summary: UNVERIFIED. Unfinished required tasks:\n{details}"
                     ));
-                    break ExitReason::Completed;
+                    break ExitReason::VerificationFailed;
                 }
                 if let Some((root, config)) = context {
                     let state = crate::agent::session::session_state(tools)?;
@@ -978,7 +1143,23 @@ fn run_loop(
                             messages.push(msg);
                             continue;
                         }
-                        break ExitReason::Completed;
+                        break ExitReason::VerificationFailed;
+                    }
+                    if !policy_rejected
+                        && declared_scope
+                        && !has_meaningful_changes(&state.changes)
+                        && !state.missing_snapshot
+                    {
+                        let reason = "Scope was declared, but no files changed. Apply the requested edit before finishing.";
+                        verification = Some(format!("Verification Summary: INCOMPLETE. {reason}"));
+                        if completion_nudges < 2 {
+                            completion_nudges += 1;
+                            let msg = Message::user(format!("Completion blocked: {reason}"));
+                            full_messages.push(msg.clone());
+                            messages.push(msg);
+                            continue;
+                        }
+                        break ExitReason::Incomplete;
                     }
                     if let Some(hash) = &state.log.test_workspace_hash {
                         if config
@@ -991,14 +1172,22 @@ fn run_loop(
                             })
                             && *hash != crate::agent::session::workspace_hash(root)?
                         {
-                            let reason = "Workspace changed since the test command ran. Run the test command again.";
+                            let reason = format!(
+                                "Workspace changed since the test command ran. Run `{}` again.",
+                                config.verification.test_command.as_deref().unwrap()
+                            );
                             verification = Some(format!("Verification Summary: {}", reason));
-                            let msg = Message::user(reason);
-                            full_messages.push(msg.clone());
-                            messages.push(msg);
-                            continue;
+                            if gate_nudges < 2 {
+                                gate_nudges += 1;
+                                let msg = Message::user(&reason);
+                                full_messages.push(msg.clone());
+                                messages.push(msg);
+                                continue;
+                            }
+                            break ExitReason::VerificationFailed;
                         }
                     }
+                    let diff_sha = compute_diff_sha(&state.changes);
                     match crate::gate::evaluate_gate(
                         root,
                         config,
@@ -1006,7 +1195,7 @@ fn run_loop(
                         &state.changes,
                         false,
                         None,
-                        "",
+                        &diff_sha,
                     ) {
                         Ok(summary) => {
                             let has_meaningful_changes = has_meaningful_changes(&state.changes);
@@ -1019,13 +1208,13 @@ fn run_loop(
                         }
                         // No test command configured: the model cannot satisfy the gate, so
                         // finish honestly as unverified instead of looping until the step limit.
-                        Err(crate::gate::GateError::TestCommandNotRun)
+                        Err(e @ crate::gate::GateError::TestCommandNotRun)
                             if config.verification.test_command.is_none() =>
                         {
-                            verification = Some(
-                                "Verification Summary: UNVERIFIED. No test command is configured. Set verification.test_command in .devcode.json."
-                                    .to_string(),
-                            );
+                            verification = Some(format!(
+                                "Verification Summary: UNVERIFIED. {}",
+                                e.guidance(root, None)
+                            ));
                         }
                         Err(e) => {
                             if matches!(
@@ -1035,11 +1224,17 @@ fn run_loop(
                             ) {
                                 policy_rejected = true;
                             }
-                            verification = Some(format!("Verification Summary: {}", e));
-                            let msg = Message::user(format!("Verification blocked: {}", e));
-                            full_messages.push(msg.clone());
-                            messages.push(msg);
-                            continue;
+                            let reason =
+                                e.guidance(root, config.verification.test_command.as_deref());
+                            verification = Some(format!("Verification Summary: {reason}"));
+                            if gate_nudges < 2 {
+                                gate_nudges += 1;
+                                let msg = Message::user(format!("Verification blocked: {reason}"));
+                                full_messages.push(msg.clone());
+                                messages.push(msg);
+                                continue;
+                            }
+                            break ExitReason::VerificationFailed;
                         }
                     }
                 }
@@ -1219,7 +1414,13 @@ fn run_loop(
                         Ok(output) => output,
                         Err(err) => {
                             tool_ok = false;
-                            policy_rejected |= err.is_policy_denied();
+                            if let (crate::tools::ToolError::ScopeRequired, Some(path)) =
+                                (&err, &edit_path)
+                            {
+                                scope_retries.insert(path.clone());
+                            } else {
+                                policy_rejected |= err.is_policy_denied();
+                            }
                             format!("Error executing tool '{}': {}", call.name, err)
                         }
                     },
@@ -1227,6 +1428,9 @@ fn run_loop(
             };
 
             let observation = model.redact_sensitive(&observation);
+            if tool_ok && call.name == "declare_scope" {
+                declared_scope = true;
+            }
             let diff = if is_read_only_call {
                 None
             } else {
@@ -1282,6 +1486,9 @@ fn run_loop(
                             .skip(edits_before)
                             .any(|e| e.kind == crate::gate::ToolKind::FileEdit)
                         {
+                            if tool_ok && declared_scope {
+                                retried_scope |= scope_retries.remove(&path);
+                            }
                             if let Some(hash) = before {
                                 seen.entry((path.clone(), hash)).or_insert(1);
                             }
@@ -1463,7 +1670,9 @@ fn run_loop(
         summary: Some(summary),
         verification,
         verification_outcome,
-        policy_rejected,
+        policy_rejected: policy_rejected
+            || !scope_retries.is_empty()
+            || (retried_scope && verification_outcome != VerificationOutcome::Verified),
         no_progress,
         fallback_models: used_fallback_models,
     })
@@ -1990,7 +2199,7 @@ impl ProgressTracker {
         let obs_hash = sha256_str(observation);
         let is_read_search = matches!(call.name.as_str(), "read_file" | "glob" | "grep");
 
-        if tool_ok && is_read_search {
+        if is_read_search {
             let fp = (call.name.clone(), args.clone(), obs_hash.clone());
             if self.last_fingerprint.as_ref() == Some(&fp) {
                 self.identical_streak += 1;
@@ -2008,11 +2217,19 @@ impl ProgressTracker {
         }
 
         let mut note = (self.identical_streak == 2).then(|| {
-            format!(
-                "Note: repeated identical '{} {}' with unchanged output. Use the prior result or try a different target.",
-                call.name,
-                call_summary(&call.arguments)
-            )
+            if tool_ok {
+                format!(
+                    "Note: repeated identical '{} {}' with unchanged output. Use the prior result or try a different target.",
+                    call.name,
+                    call_summary(&call.arguments)
+                )
+            } else {
+                format!(
+                    "Note: '{} {}' failed identically twice. Check the path or arguments, or change approach.",
+                    call.name,
+                    call_summary(&call.arguments)
+                )
+            }
         });
 
         if tool_ok && is_read_search {

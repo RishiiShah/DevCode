@@ -188,11 +188,30 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
     )
     .unwrap();
     stream2.flush().unwrap();
-    assert!(handle2
-        .join()
-        .unwrap()
-        .unwrap_err()
-        .contains("state mismatch"));
+    let mut bad_resp = String::new();
+    let _ = stream2.read_to_string(&mut bad_resp);
+    assert!(bad_resp.contains("400 Bad Request"), "{bad_resp}");
+
+    let mut error_stream = TcpStream::connect(&addr2).unwrap();
+    write!(
+        error_stream,
+        "GET /oauth2callback?error=access_denied HTTP/1.1\r\nHost: {addr2}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    error_stream.flush().unwrap();
+    let mut error_resp = String::new();
+    let _ = error_stream.read_to_string(&mut error_resp);
+    assert!(error_resp.contains("State mismatch"), "{error_resp}");
+
+    // A stray bad-state callback must not abort the login; the real callback still succeeds.
+    let mut stream3 = TcpStream::connect(&addr2).unwrap();
+    write!(
+        stream3,
+        "GET /oauth2callback?code=real-after-bad&state=expected-state HTTP/1.1\r\nHost: {addr2}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    stream3.flush().unwrap();
+    assert_eq!(handle2.join().unwrap().unwrap(), "real-after-bad");
 }
 
 #[test]

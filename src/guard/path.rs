@@ -1,5 +1,4 @@
 use crate::guard::GuardError;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Canonicalizes `path` relative to `root`, resolving symlinks and `..`.
@@ -54,20 +53,15 @@ pub fn canonicalize(root: &Path, path: &Path) -> Result<PathBuf, GuardError> {
                     current = canonical_cand;
                 } else if let Ok(meta) = candidate.symlink_metadata() {
                     if meta.file_type().is_symlink() {
-                        let link_target = fs::read_link(&candidate).map_err(GuardError::Io)?;
-                        let resolved = if link_target.is_absolute() {
-                            link_target
-                        } else {
-                            current.join(link_target)
-                        };
-                        let normalized = normalize_path(&resolved);
-                        if !normalized.starts_with(&canonical_root) {
+                        // A dangling target may contain other symlinks. Reject until it resolves.
+                        let resolved = candidate.canonicalize().map_err(GuardError::Io)?;
+                        if !resolved.starts_with(&canonical_root) {
                             return Err(GuardError::OutsideRoot {
-                                path: normalized,
+                                path: resolved,
                                 root: canonical_root,
                             });
                         }
-                        current = normalized;
+                        current = resolved;
                     } else {
                         current = candidate;
                     }
@@ -87,22 +81,6 @@ pub fn canonicalize(root: &Path, path: &Path) -> Result<PathBuf, GuardError> {
     }
 
     Ok(current)
-}
-
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(c) => out.push(c),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::RootDir => out.push(Component::RootDir),
-            Component::Prefix(p) => out.push(Component::Prefix(p)),
-        }
-    }
-    out
 }
 
 /// Checks whether a path resolves into `.devcode` under root (case-insensitively).

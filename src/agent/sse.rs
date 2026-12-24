@@ -382,6 +382,12 @@ impl SseParser {
         bytes: &[u8],
         on_event: &mut dyn FnMut(&str, &str) -> Result<bool, ModelError>,
     ) -> Result<bool, ModelError> {
+        const MAX_SSE_BUFFER_BYTES: usize = 8 * 1024 * 1024;
+        if self.buf.len().saturating_add(bytes.len()) > MAX_SSE_BUFFER_BYTES {
+            return Err(ModelError::FormatError(
+                "SSE line buffer exceeded 8 MiB limit".into(),
+            ));
+        }
         self.buf.extend_from_slice(bytes);
         while let Some(line) = next_line(&mut self.buf)? {
             if !self.handle_line(&line, on_event)? {
@@ -614,6 +620,14 @@ mod tests {
             events,
             vec![("".to_string(), "one\ntwo\n three".to_string())]
         );
+    }
+
+    #[test]
+    fn sse_rejects_oversized_line_buffer() {
+        let mut decoder = SseParser::new();
+        let chunk = vec![b'a'; 9 * 1024 * 1024];
+        let err = decoder.push(&chunk, &mut |_, _| Ok(true)).unwrap_err();
+        assert!(matches!(err, ModelError::FormatError(_)));
     }
 
     #[test]

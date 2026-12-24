@@ -6,6 +6,7 @@ build-backend = "maturin"
 name = "devcode"
 description = "Coding-agent harness: minimal, verified, reversible changes"
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.8"
 dynamic = ["version"]
 classifiers = ["Programming Language :: Rust", "Environment :: Console"]
@@ -16,3 +17,4 @@ Repository = "https://github.com/RishiiShah/DevCode"
 [tool.maturin]
 # Ships the Rust binary as a script: `pip install devcode` or `pipx install devcode` puts `devcode` on PATH.
 bindings = "bin"
+include = [{ path = "devcode-THIRD-PARTY-NOTICES.txt", format = ["wheel", "sdist"] }]

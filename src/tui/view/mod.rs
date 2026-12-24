@@ -188,9 +188,10 @@ pub(super) fn short_model_name(provider: &str, model: &str) -> String {
 }
 
 fn strip_date_suffix(s: &str) -> Option<&str> {
-    if s.len() > 11 {
-        let (head, tail) = s.split_at(s.len() - 11);
-        let b = tail.as_bytes();
+    let bytes = s.as_bytes();
+    if bytes.len() > 11 {
+        let split = bytes.len() - 11;
+        let b = &bytes[split..];
         if b[0] == b'-'
             && b[5] == b'-'
             && b[8] == b'-'
@@ -198,17 +199,30 @@ fn strip_date_suffix(s: &str) -> Option<&str> {
             && b[6..8].iter().all(u8::is_ascii_digit)
             && b[9..11].iter().all(u8::is_ascii_digit)
         {
-            return Some(head);
+            return s.get(..split);
         }
     }
-    if s.len() > 9 {
-        let (head, tail) = s.split_at(s.len() - 9);
-        let b = tail.as_bytes();
+    if bytes.len() > 9 {
+        let split = bytes.len() - 9;
+        let b = &bytes[split..];
         if b[0] == b'-' && b[1..].iter().all(u8::is_ascii_digit) {
-            return Some(head);
+            return s.get(..split);
         }
     }
     None
+}
+
+#[cfg(test)]
+mod strip_date_suffix_tests {
+    use super::strip_date_suffix;
+
+    #[test]
+    fn strip_date_suffix_handles_non_ascii_without_panicking() {
+        assert_eq!(strip_date_suffix("é12345678901"), None);
+        assert_eq!(strip_date_suffix("modél-2026-01-01"), Some("modél"));
+        assert_eq!(strip_date_suffix("modél-20260101"), Some("modél"));
+        assert_eq!(strip_date_suffix("éééééé"), None);
+    }
 }
 
 fn strip_noise_suffix(s: &str) -> &str {

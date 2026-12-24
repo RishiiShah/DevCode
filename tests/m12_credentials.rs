@@ -123,7 +123,8 @@ fn auth_default_connector_and_no_tty_refusal() {
     let root = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();
     let dir = storage.path().join("config");
-    std::fs::write(root.path().join(".devcode.json"),r#"{"provider":{"kind":"openai_compat","connector":"named","model":"x","context_window":10}}"#).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"provider":{"kind":"openai_compat","connector":"named","model":"x","context_window":10}}"#).unwrap();
     let no_tty = auth(root.path(), &dir, &["auth", "login"], None);
     assert!(!no_tty.status.success());
     let login = auth(

@@ -400,6 +400,8 @@ fn exit_reason_name(reason: ExitReason) -> &'static str {
         ExitReason::NoProgress => "no_progress",
         ExitReason::BudgetExceeded => "budget_exceeded",
         ExitReason::Cancelled => "cancelled",
+        ExitReason::Incomplete => "incomplete",
+        ExitReason::VerificationFailed => "verification_failed",
     }
 }
 

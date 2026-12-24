@@ -102,7 +102,8 @@ fn non_tty_connect_refused_and_missing_model_explained() {
     let root = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();
     let config = storage.path().join("config");
-    fs::write(root.path().join(".devcode.json"),r#"{"provider":{"kind":"openai_compat","connector":"nim","api_key_env":"M13_MISSING_TEST_KEY","model":"fake","context_window":100}}"#).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("settings.json"), r#"{"provider":{"kind":"openai_compat","connector":"nim","api_key_env":"M13_MISSING_TEST_KEY","model":"fake","context_window":100}}"#).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_devcode"))
         .current_dir(root.path())
         .env("DEVCODE_CONFIG_DIR", &config)
@@ -121,9 +122,9 @@ fn non_tty_connect_refused_and_missing_model_explained() {
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&out.stderr).contains("requires a TTY"));
-    assert!(!config.exists());
+    assert!(!config.join("credentials.json").exists());
     fs::write(
-        root.path().join(".devcode.json"),
+        config.join("settings.json"),
         r#"{"provider":{"kind":"openai_compat","connector":"nim"}}"#,
     )
     .unwrap();
@@ -169,7 +170,8 @@ fn tty_connect_rebuilds_provider_for_next_request() {
     let root = tempfile::tempdir().unwrap();
     let storage = tempfile::tempdir().unwrap();
     let config = storage.path().join("config");
-    fs::write(root.path().join(".devcode.json"),serde_json::json!({"provider":{"kind":"openai_compat","connector":"nim","api_key_env":"M13_MISSING_TEST_KEY","base_url":url,"model":"fake","context_window":10000}}).to_string()).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("settings.json"), serde_json::json!({"provider":{"kind":"openai_compat","connector":"nim","api_key_env":"M13_MISSING_TEST_KEY","base_url":url,"model":"fake","context_window":10000}}).to_string()).unwrap();
     let (mut master, slave) = pty();
     let mut child = PtyChild(
         Command::new(env!("CARGO_BIN_EXE_devcode"))

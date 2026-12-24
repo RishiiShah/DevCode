@@ -883,7 +883,9 @@ pub fn notification_for_event(ev: &super::worker::Ev) -> Option<(&'static str, &
             ExitReason::TimeLimitExceeded => Some(("DevCode", "Time limit reached")),
             ExitReason::FormatErrorLimitExceeded
             | ExitReason::RateLimited
-            | ExitReason::NoProgress => Some(("DevCode", "Run stopped")),
+            | ExitReason::NoProgress
+            | ExitReason::Incomplete
+            | ExitReason::VerificationFailed => Some(("DevCode", "Run stopped")),
         },
         Ev::Shell(_) => Some(("DevCode", "Shell command finished")),
         Ev::Failed(_) => Some(("DevCode", "Run failed")),

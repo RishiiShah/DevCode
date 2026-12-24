@@ -13,6 +13,10 @@ pub const GENESIS_PREV_SHA: &str =
 pub struct AuditEntry {
     pub timestamp: u64,
     pub actor: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub skipped_checks: Vec<String>,
     pub files: Vec<PathBuf>,
     pub diff_sha: String,
     pub prev_entry_sha: String,
@@ -26,9 +30,11 @@ fn sha256_digest(input: &str) -> String {
 }
 
 /// Appends a hash-chained JSON entry to `audit.log` in the project state dir.
-pub fn append_skip_tests_audit(
+fn append_audit_entry(
     root: &Path,
     actor: &str,
+    action: &str,
+    skipped_checks: Vec<String>,
     files: &[PathBuf],
     diff_sha: &str,
     reason: &str,
@@ -57,6 +63,8 @@ pub fn append_skip_tests_audit(
     let entry = AuditEntry {
         timestamp,
         actor: actor.to_string(),
+        action: action.to_string(),
+        skipped_checks,
         files: files.to_vec(),
         diff_sha: diff_sha.to_string(),
         prev_entry_sha: prev_sha,
@@ -79,6 +87,44 @@ pub fn append_skip_tests_audit(
     }
 
     Ok(())
+}
+
+/// Appends a hash-chained `skip_tests` override entry to `audit.log`.
+pub fn append_skip_tests_audit(
+    root: &Path,
+    actor: &str,
+    files: &[PathBuf],
+    diff_sha: &str,
+    reason: &str,
+) -> std::io::Result<()> {
+    append_audit_entry(
+        root,
+        actor,
+        "skip_tests",
+        vec!["test_command".to_string()],
+        files,
+        diff_sha,
+        reason,
+    )
+}
+
+/// Appends a hash-chained `OVERRIDE_NO_SNAPSHOT` entry to `audit.log` (ARCH §6.4.5, PRD FR-3.2).
+pub fn append_override_no_snapshot_audit(
+    root: &Path,
+    actor: &str,
+    command: &str,
+    unprotected_paths: &[PathBuf],
+    reason: &str,
+) -> std::io::Result<()> {
+    append_audit_entry(
+        root,
+        actor,
+        "OVERRIDE_NO_SNAPSHOT",
+        vec!["guard_set_snapshot".to_string()],
+        unprotected_paths,
+        &sha256_digest(command),
+        reason,
+    )
 }
 
 /// Returns an error if any entry was tampered with, deleted, or corrupted.

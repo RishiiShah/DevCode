@@ -144,9 +144,18 @@ where
         };
         if out.len() + entry.len() + suffix.len() > TOOL_OUTPUT_CAP {
             if last_included < start {
-                // Single enormous line: fall back to safe byte truncation with suffix.
-                let body_cap = TOOL_OUTPUT_CAP.saturating_sub(suffix.len());
+                // Single enormous line: fall back to safe byte truncation with explicit notice.
+                let notice = format!(
+                    "\n[single line truncated; original line is {} bytes]",
+                    entry.len()
+                );
+                let body_cap = TOOL_OUTPUT_CAP
+                    .saturating_sub(suffix.len())
+                    .saturating_sub(notice.len());
                 let mut clipped = truncate_output(&entry, body_cap);
+                if clipped.len() + notice.len() <= TOOL_OUTPUT_CAP {
+                    clipped.push_str(&notice);
+                }
                 if clipped.len() + suffix.len() <= TOOL_OUTPUT_CAP {
                     clipped.push_str(&suffix);
                 }
@@ -216,7 +225,7 @@ impl crate::agent::Tool for ReadToolOutputTool {
     }
 
     fn description(&self) -> &str {
-        "Read paginated lines from a truncated tool output ref_id"
+        "Read lines from truncated output ref_id"
     }
 
     fn is_read_only(&self) -> bool {

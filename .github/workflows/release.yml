@@ -1,10 +1,10 @@
 name: release
 
-# Builds binaries and Python wheels for a version tag (for example v0.1.0) and stages them in a draft
-# GitHub Release. It does not publish to PyPI or Homebrew; see packaging/README.md.
+# Binary-only beta. A tag stages a draft for offline signing and owner approval.
 on:
   push:
-    tags: ["v*"]
+    # The first beta ships as source only, without a binary draft.
+    tags: ["v*", "!v0.1.0-beta.1"]
 
 permissions:
   contents: read
@@ -12,20 +12,24 @@ permissions:
 jobs:
   binaries:
     permissions:
-      contents: write
+      contents: read
       id-token: write
       attestations: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin, host: Darwin-arm64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, host: Linux-aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Require native runner and matching tag
+        run: |
+          set -eu
+          test "$(uname -s)-$(uname -m)" = '${{ matrix.host }}'
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          test "$GITHUB_REF_NAME" = "v$version"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -33,13 +37,22 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - run: cargo build --release --locked --target ${{ matrix.target }}
-      - name: Package
+      - name: Package and smoke-test native binary
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          test "$GITHUB_REF_NAME" = "v$version"
-          name=devcode-${{ matrix.target }}.tar.gz
-          tar -czf "$name" -C target/${{ matrix.target }}/release devcode
+          set -eu
+          target='${{ matrix.target }}'
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          binary="target/$target/release/devcode"
+          test "$("$binary" --version)" = "devcode $version"
+          file "$binary" | grep -Eq 'arm64|aarch64'
+          name="devcode-$target.tar.gz"
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$name" -C "target/$target/release" devcode -C "$GITHUB_WORKSPACE" devcode-THIRD-PARTY-NOTICES.txt
           if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
+          temp=$(mktemp -d)
+          trap 'rm -rf "$temp"' EXIT
+          tar -xzf "$name" -C "$temp"
+          test "$("$temp/devcode" --version)" = "devcode $version"
+          cmp devcode-THIRD-PARTY-NOTICES.txt "$temp/devcode-THIRD-PARTY-NOTICES.txt"
       - name: Attest binary archive
         uses: actions/attest@v4
         with:
@@ -50,71 +63,22 @@ jobs:
           path: devcode-${{ matrix.target }}.tar.gz*
           if-no-files-found: error
 
-  wheels:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - name: Install Linux keyring headers
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python3 -m pip install 'maturin>=1.5,<2'
-      - run: python3 -m maturin build --release --locked --target ${{ matrix.target }} --out dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheel-${{ matrix.target }}
-          if-no-files-found: error
-          path: dist/*.whl
-
-  sdist:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python3 -m pip install 'maturin>=1.5,<2'
-      - run: python3 -m maturin sdist --out dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sdist
-          if-no-files-found: error
-          path: dist/*.tar.gz
-
   draft:
-    needs: [binaries, wheels, sdist]
+    needs: [binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      attestations: read
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
           path: dist
-      - name: Check artifacts and stage for offline signing
+      - name: Verify artifacts and stage draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd dist
-          sha256sum -c *.sha256
-          shopt -s nullglob
-          archives=(devcode-*.tar.gz.sha256)
-          wheels=(*.whl)
-          test "${#archives[@]}" -eq 4
-          test "${#wheels[@]}" -eq 4
-          tarballs=(devcode-*.tar.gz)
-          test "${#tarballs[@]}" -eq 5
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes ./*
+          set -eu
+          python3 -B packaging/verify-release.py dist "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --generate-notes dist/*.tar.gz dist/*.tar.gz.sha256

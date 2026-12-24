@@ -100,7 +100,7 @@ fn failed_post_snapshot_preserves_recovery_data() {
 fn find_delete_is_reconciled_and_rolled_back() {
     let temp = tempfile::tempdir().unwrap();
     fs::write(temp.path().join("victim"), "original").unwrap();
-    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b"yes\n"), Vec::new(), true, true);
     let mut log = ToolLog::new();
     let result = execute_guarded_command(
         temp.path(),
@@ -582,4 +582,181 @@ fn guarded_shell_requires_virtualenv_for_pip() {
     )
     .unwrap();
     assert_eq!(result.exit_code, Some(0));
+}
+
+#[test]
+fn git_global_flags_do_not_bypass_destructive_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "git -C . clean -fdx",
+        "git -c core.autocrlf=false reset --hard",
+        "git --git-dir .git restore .",
+        "git --work-tree . stash",
+        "git -C src checkout -- main.rs",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "expected Ask for `{cmd}`, got {:?}",
+            check(cmd)
+        );
+    }
+}
+
+#[test]
+fn powershell_scripts_require_explicit_approval() {
+    let root = tempfile::tempdir().unwrap();
+    for command in [
+        "powershell.exe -NoProfile -Command 'Remove-Item x'",
+        "pwsh -Command 'Write-Output x'",
+    ] {
+        assert!(matches!(
+            check_shell_command(command, root.path(), &[]),
+            CommandCheck::Ask(_)
+        ));
+    }
+}
+
+#[test]
+fn command_execution_flags_require_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    for cmd in [
+        "rg --pre sh pattern file",
+        "rg --pre=sh pattern file",
+        "find . -exec sh {} +",
+        "find . -execdir sh {} +",
+        "find . -name victim -delete",
+    ] {
+        assert!(
+            matches!(
+                check_shell_command(cmd, dir.path(), &[]),
+                CommandCheck::Ask(_)
+            ),
+            "{cmd}"
+        );
+    }
+    assert_eq!(
+        check_shell_command("rg pattern file", dir.path(), &[]),
+        CommandCheck::Allowed
+    );
+}
+
+#[test]
+fn guarded_edit_detects_concurrent_user_edit_during_prompt() {
+    struct RacingWriter {
+        target: std::path::PathBuf,
+        mutated: bool,
+    }
+    impl std::io::Write for RacingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.mutated {
+                self.mutated = true;
+                fs::write(&self.target, "user concurrent edit\n")?;
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("file.txt");
+    fs::write(&target, "original\n").unwrap();
+
+    let writer = RacingWriter {
+        target: target.clone(),
+        mutated: false,
+    };
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b"y\n"), writer, true, false);
+    let res = apply_guarded_file_edit(
+        temp.path(),
+        Path::new("file.txt"),
+        "agent\n",
+        "race-sess",
+        1,
+        &mut prompt,
+        &mut ToolLog::new(),
+    );
+    assert!(
+        res.is_err(),
+        "concurrent edit during approval prompt must fail with conflict: {res:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "user concurrent edit\n"
+    );
+}
+
+#[test]
+fn readonly_command_succeeds_over_snapshot_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let sub = temp.path().join("many");
+    fs::create_dir_all(&sub).unwrap();
+    for i in 0..=devcode::manifest::MAX_GUARD_SET_FILES {
+        fs::write(sub.join(format!("f_{i}.txt")), "x").unwrap();
+    }
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let res = execute_guarded_command(
+        temp.path(),
+        "ls many",
+        "ro-over-budget",
+        1,
+        5,
+        &mut prompt,
+        &mut ToolLog::new(),
+    );
+    assert!(
+        res.is_ok(),
+        "strictly read-only command must not be blocked by snapshot budget: {res:?}"
+    );
+    assert_eq!(res.unwrap().exit_code, Some(0));
+
+    // Chained mutating command disguised as read-only must still be snapshotted (and blocked over budget).
+    let sneaky = execute_guarded_command(
+        temp.path(),
+        "ls many; touch pwned.txt",
+        "ro-sneaky",
+        2,
+        5,
+        &mut prompt,
+        &mut ToolLog::new(),
+    );
+    assert!(
+        sneaky.is_err(),
+        "chained command must NOT skip snapshot budget: {sneaky:?}"
+    );
+    assert!(!temp.path().join("pwned.txt").exists());
+}
+
+#[test]
+fn lexical_guard_blocks_low_severity_bypasses_s1_to_s7() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        // S1: quoted credentials and oauth-*.json
+        r#"cat ~/.config/devcode/"credentials.json""#,
+        r#"cat ~/.config/devcode/oauth-gemini.json"#,
+        // S3: bash heredoc executing destructive command on .devcode
+        "bash <<'EOF'\nrm -rf .devcode/x\nEOF",
+        // S4: unlink, truncate, find -delete on .devcode
+        "unlink .devcode/manifest.json",
+        "truncate -s 0 .devcode/manifest.json",
+        "find .devcode -delete",
+        // S5: >& targeting .devcode path
+        "echo x >&.devcode/x",
+        // S6: |& pipe into tee targeting .devcode
+        "cat x |& tee .devcode/y",
+        // S7: cp -t / --target-directory targeting .devcode
+        "cp -t .devcode/ notes.md",
+        "cp --target-directory=.devcode/ notes.md",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "expected Denied for `{cmd}`, got {:?}",
+            check(cmd)
+        );
+    }
+    // Control: fd dup `2>&1` remains Allowed.
+    assert_eq!(check("ls 2>&1"), CommandCheck::Allowed);
 }

@@ -98,6 +98,40 @@ impl<R: BufRead, W: Write> ApprovalPrompt<R, W> {
             _ => Ok(false),
         }
     }
+
+    /// Requests explicit per-command authorization to run without rollback protection (ARCH §6.4.5).
+    /// Never inherits edit auto-approval or session-wide permissions. Strictly denied without a TTY.
+    pub fn request_snapshot_override(
+        &mut self,
+        command: &str,
+        reason: &str,
+    ) -> Result<bool, std::io::Error> {
+        if !self.is_tty {
+            writeln!(
+                self.writer,
+                "Snapshot override rejected: no TTY (rollback protection unavailable)"
+            )?;
+            return Ok(false);
+        }
+
+        write!(
+            self.writer,
+            "Snapshot unavailable ({}). Run '{}' WITHOUT rollback protection (audited OVERRIDE_NO_SNAPSHOT)? [y]es / [n]o: ",
+            reason, command
+        )?;
+        self.writer.flush()?;
+
+        let mut input = String::new();
+        if self.reader.read_line(&mut input)? == 0 {
+            return Ok(false);
+        }
+
+        let trimmed = input.trim().to_lowercase();
+        match trimmed.as_str() {
+            "y" | "yes" | "once" | "o" => Ok(true),
+            _ => Ok(false),
+        }
+    }
 }
 
 pub fn terminal_prompt(

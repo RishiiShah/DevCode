@@ -268,17 +268,14 @@ impl Tool for UpdateTasksTool {
     }
 
     fn description(&self) -> &str {
-        "Optional task tracker for multi-step work. Use only when a task has multiple distinct steps; skip for trivial requests."
+        "Track multi-step tasks"
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "replace": {
-                    "type": "boolean",
-                    "description": "Replace the full task list instead of upserting"
-                },
+                "replace": { "type": "boolean" },
                 "tasks": {
                     "type": "array",
                     "items": {

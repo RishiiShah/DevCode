@@ -49,9 +49,7 @@ pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
     }
 
     if !scope.is_declared() {
-        return Err(ExecutionError::Denied(
-            "declare_scope must be called before editing".into(),
-        ));
+        return Err(ExecutionError::ScopeRequired);
     }
     let in_scope = scope.is_in_scope(rel_path, root);
     if !in_scope {

@@ -4,6 +4,20 @@
 
 ---
 
+## Try the source beta
+
+[DevCode v0.1.0-beta.1](https://github.com/RishiiShah/DevCode/releases/tag/v0.1.0-beta.1) is available for testing from source. Use a current stable Rust toolchain, Git and platform build tools. On Debian or Ubuntu, install `build-essential`, `pkg-config` and `libdbus-1-dev` first.
+
+```sh
+cargo install --locked --git https://github.com/RishiiShah/DevCode.git --tag v0.1.0-beta.1 --root "$HOME/.local/share/devcode-beta" devcode
+export PATH="$HOME/.local/share/devcode-beta/bin:$PATH"
+devcode --version
+```
+
+Try a disposable project first. Prompts and tool output can reach your model provider, which may charge for usage. Review permissions and commands before approving them. Keep secrets out of the workspace.
+
+Remove this installation with `cargo uninstall --root "$HOME/.local/share/devcode-beta" devcode`. Report [issues](https://github.com/RishiiShah/DevCode/issues) with your OS, DevCode version, reproduction steps and sanitized output.
+
 ## Quickstart
 
 On Linux, install `pkg-config` and D-Bus development headers (`libdbus-1-dev` on Debian or Ubuntu) first. Release binaries require glibc and `libdbus-1.so.3`.
@@ -61,7 +75,7 @@ Specifications live under [`docs/`](docs/) in the **ATSE-1000 series**. Each fac
 | :--- | :--- | :--- | :--- |
 | **`ask`** | Codebase Q&A: explain, locate, compare | Strictly Read-Only | None (answers only; no edits, no artifact) |
 | **`plan`** | Architectural discovery; task breakdown; dependency mapping | Strictly Read-Only | Structured Technical Specification |
-| **`build`** | Test-driven implementation; surgical edits; verification | Scoped Read/Write | Class-Based Test Gate + Linters + Compilers |
+| **`build`** | Test-driven implementation; surgical edits; verification | Scoped Read/Write | Class-Based Test Gate (configured `test_command`) |
 | **`debug`** (not built) | Root-cause isolation; regression-free resolution | Scoped Read/Write | Reproducer Test (Red $\rightarrow$ Green) |
 | **`security`** (not built) | Audit; secrets; CVE scan | Read-Only (Local DBs) | Gitleaks + Semgrep (SAST) |
 
@@ -71,7 +85,7 @@ Pass a prompt directly, for example `devcode --profile ask "where is the retry l
 
 For scripts/CI, run `devcode --output jsonl --profile ask "where is the retry logic?"`. Stdout contains version-1 progress records and one final record. Use `type` and `event` to dispatch them. Final status distinguishes verified changes, read-only completion, unverified changes, policy rejection, cancellation and limits. Exit-code contract: [ARCH §7.7](docs/devcode.md#77-headless-execution-dc-018). Set execution/time/token budgets in project configuration. JSONL never prompts for approval or session selection; resume with `--continue` or `--resume ID`. Grant edit approval explicitly with `--yes` when appropriate. Destructive shell operations remain denied.
 
-For a custom OpenAI-compatible endpoint, set `base_url`, `api_key_env`, and a tool-capable `model` under `provider` in `.devcode.json`. `context_window: 0` (what presets and `/init` write) resolves the window from provider `/models` metadata, then a built-in table, then 128k. `/status` names the source.
+For a custom OpenAI-compatible endpoint, set `base_url`, `api_key_env`, and a tool-capable `model` under `provider` in user settings (`~/.config/devcode/settings.json`; repo `.devcode.json` only accepts built-in presets). `context_window: 0` (what presets and `/init` write) resolves the window from provider `/models` metadata, then a built-in table, then 128k. `/status` names the source.
 
 Provider APIs include OpenAI-compatible chat completions, native Anthropic Messages (SSE with JSON fallback), and Gemini Code Assist. Built-in connectors include NIM, OpenAI, OpenRouter, Anthropic, and Gemini.
 
@@ -114,7 +128,8 @@ devcode auth login nim            # hidden prompt; or --with-stdin
 devcode auth login nim:work       # named slot (one colon, alias [A-Za-z0-9_-]+)
 devcode auth switch nim:work      # select the stored key; beats the env var for that connector
 devcode auth login gemini --oauth # Google browser/loopback OAuth (or NO_BROWSER=1 paste-code) -> oauth-gemini.json (Code Assist)
-devcode auth list | logout NAME
+devcode auth list
+devcode auth logout NAME
 ```
 
 DevCode defaults to private plaintext files (mode `0600`) in its config directory. API keys use `credentials.json` and Gemini OAuth uses `oauth-gemini.json`. Interactive startup uses the cached model catalog.
@@ -127,13 +142,34 @@ An explicit `auth switch` or `/connect NAME:alias` wins over the environment var
 
 ## Install
 
-Works today. Needs a Rust toolchain. No published release exists yet.
+Install from a checkout with a Rust toolchain.
 
 ```sh
-cargo install --locked --git https://github.com/RishiiShah/DevCode
+cargo install --locked --path .
 ```
 
-Prepared but not yet published, see [`packaging/README.md`](packaging/README.md). It holds `install.sh` for release binaries, a Homebrew formula, and `pip`/`pipx` wheels built with maturin. Planned Tier 1 platforms and installer requirements: `ATSE-1001-PRD` FR-6 and `ATSE-1000-ARCH` §6.3. Defer Windows and release hosting (`ATSE-1006-FUTURE`).
+The beta targets Apple Silicon macOS and glibc Linux ARM64. Signed binaries and the installer are deferred.
+DevCode is licensed under [Apache-2.0](LICENSE). See [third-party notices](devcode-THIRD-PARTY-NOTICES.txt).
+Homebrew, Python packages, Windows and x86_64 releases remain deferred.
+See [packaging](packaging/README.md) for signing and installation procedures.
+
+### Configuration
+
+Run `devcode auth login nim` for the masked credential prompt, then `devcode --provider nim --profile ask "Explain the test setup"`.
+Use `/init` in the interactive interface to scaffold project settings.
+Set `verification.test_command` in `.devcode.json` to your project's test command.
+Interactive `/init` suggests a command from root project files and writes it into a new configuration when detected.
+Review the command before running it. Existing configurations are never overwritten.
+For monorepos without a root test target, set the command explicitly.
+For example, use `{"verification":{"test_command":"cargo test --locked"}}` for a Rust project.
+For Class A changes, add or update a test, or record a failing configured test before editing.
+Run the configured test again after the edit.
+Verification errors identify the configured command when a fresh run is needed.
+Fix failing tests before retrying. Policy or test-integrity rejections require addressing the reported issue.
+Project provider settings take precedence over user settings, then `--provider` applies the selected preset.
+User settings live under `DEVCODE_CONFIG_DIR`, then `XDG_CONFIG_HOME/devcode`, then the platform config directory.
+An explicit account switch takes precedence over the provider's environment key.
+See [configuration](docs/devcode.md#74-configuration-schema-devcodejson) and [account handling](docs/research/account-connect.md).
 
 ## Delivery Priorities
 

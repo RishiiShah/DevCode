@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -94,20 +94,14 @@ fn can_reuse_fingerprint(
         .is_some_and(|h| existing_blobs.contains(h))
 }
 
-/// Snapshots non-ignored workspace files, excluding .devcode/, within 5,000-file and 50 MB budgets.
-/// Reuses previous snapshot metadata to skip hashing unchanged paths.
-pub fn snapshot_guard_set(
-    root: &Path,
-    previous: Option<&GuardSetSnapshot>,
-) -> Result<GuardSetSnapshot, ManifestError> {
+fn guard_set_walker(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder.hidden(false);
     builder.git_ignore(true);
     builder.git_global(true);
     builder.git_exclude(true);
 
-    let is_git = root.join(".git").exists();
-    if !is_git {
+    if !root.join(".git").exists() {
         let mut ov = ignore::overrides::OverrideBuilder::new(root);
         for dir in DERIVED_DIRS {
             let _ = ov.add(&format!("!{}/**", dir));
@@ -117,14 +111,69 @@ pub fn snapshot_guard_set(
             builder.overrides(built);
         }
     }
+    builder
+}
 
-    let blobs_dir_probe = crate::state::dir(root).join("blobs");
-    let existing_blobs = load_existing_blobs(&blobs_dir_probe);
+fn excluded_guard_path(rel_path: &Path) -> bool {
+    let is_devcode = rel_path.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(".devcode")
+    });
+    let is_git = rel_path
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy() == ".git");
+    is_devcode || is_git
+}
+
+/// Lists every guard-set path without reading file contents or writing blobs.
+/// Used to report the real unprotected paths when an approved no-snapshot run is allowed.
+pub fn list_guard_set_paths(root: &Path) -> Result<Vec<PathBuf>, ManifestError> {
+    let mut paths = Vec::new();
+    for result in guard_set_walker(root).build() {
+        let entry = result.map_err(|e| ManifestError::Io(std::io::Error::other(e)))?;
+        let path = entry.path();
+        let rel_path = match path.strip_prefix(root) {
+            Ok(rel) if !rel.as_os_str().is_empty() => rel,
+            _ => continue,
+        };
+        if excluded_guard_path(rel_path) {
+            continue;
+        }
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(_) => {
+                fs::symlink_metadata(path).map_err(|source| ManifestError::UnreadableFile {
+                    path: rel_path.to_path_buf(),
+                    source,
+                })?
+            }
+        };
+        if meta.file_type().is_dir() {
+            continue;
+        }
+        paths.push(rel_path.to_path_buf());
+    }
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Snapshots non-ignored workspace files, excluding .devcode/, within 5,000-file and 50 MB budgets.
+/// Reuses previous snapshot metadata to skip hashing unchanged paths.
+pub fn snapshot_guard_set(
+    root: &Path,
+    previous: Option<&GuardSetSnapshot>,
+) -> Result<GuardSetSnapshot, ManifestError> {
+    let builder = guard_set_walker(root);
+    let existing_blobs = load_existing_blobs(&crate::state::dir(root).join("blobs"));
 
     let mut current_files: HashMap<PathBuf, FileFingerprint> = previous
         .map(|p| HashMap::with_capacity(p.files.len()))
         .unwrap_or_default();
-    let base_blob_bytes = previous.map(|p| p.total_blob_bytes).unwrap_or(0);
+    // Count only newly stored unique blob bytes per snapshot so post-command
+    // reconciliation does not double-count `previous.total_blob_bytes`.
+    let base_blob_bytes = 0;
     let mut pending: Vec<PendingFile> = Vec::new();
 
     for result in builder.build() {
@@ -140,32 +189,30 @@ pub fn snapshot_guard_set(
             continue;
         }
 
-        // Exclude .devcode/ case-insensitively
-        let is_devcode = rel_path.components().any(|c| {
-            c.as_os_str()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(".devcode")
-        });
-        if is_devcode {
-            continue;
-        }
-
-        let is_git_dir = rel_path
-            .components()
-            .any(|c| c.as_os_str().to_string_lossy() == ".git");
-        if is_git_dir {
+        if excluded_guard_path(rel_path) {
             continue;
         }
 
         let meta = match entry.metadata() {
             Ok(m) => m,
-            Err(_) => fs::symlink_metadata(path).map_err(ManifestError::Io)?,
+            Err(_) => {
+                fs::symlink_metadata(path).map_err(|source| ManifestError::UnreadableFile {
+                    path: rel_path.to_path_buf(),
+                    source,
+                })?
+            }
         };
 
         if meta.file_type().is_dir() {
             continue;
         }
 
+        if !meta.file_type().is_file() && !meta.file_type().is_symlink() {
+            return Err(ManifestError::Conflict {
+                path: rel_path.to_path_buf(),
+                reason: "unsupported file type".into(),
+            });
+        }
         if current_files.len() + pending.len() >= MAX_GUARD_SET_FILES {
             return Err(ManifestError::BudgetExceeded(format!(
                 "guard set exceeded file count ceiling of {}",
@@ -217,7 +264,12 @@ pub fn snapshot_guard_set(
                     inode,
                     mode,
                     sha256: None,
-                    symlink_target: Some(fs::read_link(path).map_err(ManifestError::Io)?),
+                    symlink_target: Some(fs::read_link(path).map_err(|source| {
+                        ManifestError::UnreadableFile {
+                            path: rel_path.to_path_buf(),
+                            source,
+                        }
+                    })?),
                 },
             );
             continue;
@@ -261,9 +313,8 @@ pub fn snapshot_guard_set(
         } else {
             None
         };
-        let known_blobs = Mutex::new(existing_blobs);
+        let known_blobs = Mutex::new(std::collections::HashSet::new());
         let budget_counter = AtomicU64::new(base_blob_bytes);
-        let wrote_any = AtomicBool::new(false);
         let cursor = AtomicUsize::new(0);
         let worker_count = std::thread::available_parallelism()
             .map_or(2, |n| n.get().clamp(2, MAX_HASH_WORKERS))
@@ -286,7 +337,6 @@ pub fn snapshot_guard_set(
                             blobs_dir.as_deref().expect("blobs_dir"),
                             &known_blobs,
                             &budget_counter,
-                            &wrote_any,
                         )
                     };
                     if let Ok(mut slot) = results[idx].lock() {
@@ -303,10 +353,8 @@ pub fn snapshot_guard_set(
             current_files.insert(rel, fp);
         }
 
-        if wrote_any.load(Ordering::Relaxed) {
-            if let Some(dir) = &blobs_dir {
-                sync_blobs_dir(dir)?;
-            }
+        if let Some(dir) = &blobs_dir {
+            sync_blobs_dir(dir)?;
         }
         total_blob_bytes = budget_counter.load(Ordering::Relaxed);
     }
@@ -319,11 +367,15 @@ pub fn snapshot_guard_set(
 
 fn hash_large_file(item: &PendingFile) -> Result<(PathBuf, FileFingerprint), ManifestError> {
     use sha2::{Digest, Sha256};
-    let mut file = fs::File::open(&item.full_path).map_err(ManifestError::Io)?;
+    let unreadable = |source| ManifestError::UnreadableFile {
+        path: item.rel_path.clone(),
+        source,
+    };
+    let mut file = fs::File::open(&item.full_path).map_err(unreadable)?;
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 8192];
     loop {
-        let count = file.read(&mut buffer).map_err(ManifestError::Io)?;
+        let count = file.read(&mut buffer).map_err(unreadable)?;
         if count == 0 {
             break;
         }
@@ -349,19 +401,21 @@ fn process_regular_file(
     blobs_dir: &Path,
     known_blobs: &Mutex<std::collections::HashSet<String>>,
     budget_counter: &AtomicU64,
-    wrote_any: &AtomicBool,
 ) -> Result<(PathBuf, FileFingerprint), ManifestError> {
-    let content = fs::read(&item.full_path).map_err(ManifestError::Io)?;
+    let content = fs::read(&item.full_path).map_err(|source| ManifestError::UnreadableFile {
+        path: item.rel_path.clone(),
+        source,
+    })?;
     let len = content.len() as u64;
-    let prev = budget_counter.fetch_add(len, Ordering::Relaxed);
-    if prev.saturating_add(len) > MAX_TOTAL_BLOB_BYTES {
-        return Err(ManifestError::BudgetExceeded(
-            "total blob bytes exceeded ceiling of 50 MB".to_string(),
-        ));
-    }
     let hash = hash_bytes(&content);
+    // Count only unique newly stored blob bytes (ARCH §6.4.5).
     if store_blob_batched(blobs_dir, &hash, &content, known_blobs)? {
-        wrote_any.store(true, Ordering::Relaxed);
+        let prev = budget_counter.fetch_add(len, Ordering::Relaxed);
+        if prev.saturating_add(len) > MAX_TOTAL_BLOB_BYTES {
+            return Err(ManifestError::BudgetExceeded(
+                "total blob bytes exceeded ceiling of 50 MB".to_string(),
+            ));
+        }
     }
     Ok((
         item.rel_path.clone(),

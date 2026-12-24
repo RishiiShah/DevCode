@@ -84,7 +84,7 @@ impl Tool for DeclareScopeTool {
     }
 
     fn description(&self) -> &str {
-        "Declare intended relative files and reason before editing in build mode"
+        "Declare relative files and reason before build edits"
     }
 
     fn parameters_schema(&self) -> serde_json::Value {

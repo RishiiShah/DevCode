@@ -45,7 +45,7 @@ impl fmt::Display for VerificationSummary {
         writeln!(f, "  Test Command: '{}' -> [{}]", cmd, status_str)?;
         let class_str = match self.classification {
             ChangeClass::ClassA => "Class A (Behavior/API/Config: tests required)",
-            ChangeClass::ClassC => "Class C (Whitespace/Inert: exempt from tests)",
+            ChangeClass::ClassC => "Class C (Unchanged: exempt from tests)",
         };
         writeln!(f, "  Classification: {}", class_str)?;
         if !self.test_files_touched.is_empty() {
@@ -104,6 +104,7 @@ pub enum GateError {
     NoTestCommandConfigured,
     SuspiciousTestChange(String),
     PolicyTampering(String),
+    DuplicateDefinition(String),
     Io(std::io::Error),
 }
 
@@ -151,8 +152,53 @@ impl fmt::Display for GateError {
             GateError::PolicyTampering(msg) => {
                 write!(f, "gate rejected (verification policy tampering): {}", msg)
             }
+            GateError::DuplicateDefinition(msg) => {
+                write!(f, "gate rejected (duplicate top-level definition): {}", msg)
+            }
             GateError::Io(e) => write!(f, "I/O error in gate: {}", e),
         }
+    }
+}
+
+impl GateError {
+    /// Explain a rejection without changing the gate or running a command.
+    pub fn guidance(&self, root: &std::path::Path, command: Option<&str>) -> String {
+        if matches!(self, Self::MissingTestAssertion(_)) {
+            return match command {
+                Some(cmd) => format!("{self} Then run `{cmd}`."),
+                None => self.to_string(),
+            };
+        }
+        if matches!(
+            self,
+            Self::TestCommandNotRun | Self::NoTestCommandConfigured
+        ) && command.is_none()
+        {
+            let next = match crate::config::detect_test_command(root) {
+                Some(cmd) => {
+                    format!("Review `{cmd}` and set verification.test_command in .devcode.json.")
+                }
+                None => {
+                    "Set verification.test_command in .devcode.json to the project's test command."
+                        .to_string()
+                }
+            };
+            return format!("No test command is configured. {next}");
+        }
+        let next = match self {
+            Self::TestCommandNotRun | Self::TestCommandStale | Self::TestCommandFailed(_) => {
+                command.map(|cmd| format!("Run `{cmd}` after the last edit and ensure it passes."))
+            }
+            _ => return self.to_string(),
+        };
+        let next = next.unwrap_or_else(|| match crate::config::detect_test_command(root) {
+            Some(cmd) => {
+                format!("Review `{cmd}` and set verification.test_command in .devcode.json.")
+            }
+            None => "Set verification.test_command in .devcode.json to the project's test command."
+                .to_string(),
+        });
+        format!("{self}. {next}")
     }
 }
 
@@ -177,6 +223,8 @@ pub fn evaluate_gate(
     verify_audit_chain(root)?;
 
     let classification = classify_diff(modified_files);
+
+    inspect_definition_integrity(modified_files)?;
 
     let test_globs = &config.verification.test_globs;
     let mut matchers = Vec::new();
@@ -229,6 +277,10 @@ pub fn evaluate_gate(
         return Ok(summary);
     }
 
+    // Policy & test-integrity guard: config changes cannot weaken verification, and test edits
+    // cannot obtain a passing gate by skipping or deleting assertions (even when skip_tests=true).
+    inspect_test_integrity(config, &matchers, modified_files)?;
+
     if skip_tests {
         let touched_paths: Vec<PathBuf> =
             modified_files.iter().map(|(p, _, _)| p.clone()).collect();
@@ -237,10 +289,6 @@ pub fn evaluate_gate(
             .map_err(GateError::Io)?;
         return Ok(summary);
     }
-
-    // Policy & test-integrity guard: config changes cannot weaken verification, and test edits
-    // cannot obtain a passing gate by skipping or deleting assertions.
-    inspect_test_integrity(config, &matchers, modified_files)?;
 
     // Class A rules v0:
     // (a) Configured test command must have run after last edit and exited 0 (Fresh)
@@ -342,16 +390,30 @@ fn inspect_test_integrity(
             for change in TextDiff::from_lines(old_text, new_text).iter_all_changes() {
                 if change.tag() == ChangeTag::Insert {
                     let lower = change.value().to_ascii_lowercase();
-                    if [
-                        "collect_ignore",
-                        "norecursedirs",
-                        "testpathignorepatterns",
-                        "harness = false",
-                        "--ignore",
-                        "--skip",
-                    ]
-                    .iter()
-                    .any(|kw| lower.contains(kw))
+                    let compact: String = lower
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+                        .collect();
+                    let cargo_disabled = file_name.eq_ignore_ascii_case("Cargo.toml")
+                        && [
+                            "test=false",
+                            "autotests=false",
+                            "harness=false",
+                            "doctest=false",
+                        ]
+                        .iter()
+                        .any(|kw| compact.contains(kw));
+                    if cargo_disabled
+                        || [
+                            "collect_ignore",
+                            "norecursedirs",
+                            "testpathignorepatterns",
+                            "harness = false",
+                            "--ignore",
+                            "--skip",
+                        ]
+                        .iter()
+                        .any(|kw| lower.contains(kw))
                     {
                         return Err(GateError::PolicyTampering(format!(
                             "test discovery configuration '{}' added exclusion/skip rule",
@@ -423,6 +485,82 @@ fn inspect_test_integrity(
     Ok(())
 }
 
+fn inspect_definition_integrity(
+    modified_files: &[(PathBuf, String, String)],
+) -> Result<(), GateError> {
+    for (path, old_text, new_text) in modified_files {
+        if is_generated_artifact(path)
+            || path.extension().and_then(|ext| ext.to_str()) != Some("py")
+        {
+            continue;
+        }
+        let old = top_level_python_definitions(old_text);
+        let new = top_level_python_definitions(new_text);
+        for (name, old_count) in &old {
+            if *old_count == 1 && new.get(name).copied().unwrap_or(0) > 1 {
+                return Err(GateError::DuplicateDefinition(format!(
+                    "'{}' now defines top-level '{}' more than once; keep a single definition",
+                    path.display(),
+                    name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn top_level_python_definitions(text: &str) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    let mut triple: Option<&str> = None;
+    let mut skip_overload = false;
+    for line in text.lines() {
+        if let Some(delim) = triple {
+            if line.matches(delim).count() % 2 == 1 {
+                triple = None;
+            }
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") {
+            let delim = &trimmed[..3];
+            if !trimmed[3..].contains(delim) {
+                triple = Some(delim);
+            }
+            skip_overload = false;
+            continue;
+        }
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        if trimmed.starts_with('@') {
+            if trimmed.contains("overload") {
+                skip_overload = true;
+            }
+            continue;
+        }
+        let rest = trimmed
+            .strip_prefix("async def ")
+            .or_else(|| trimmed.strip_prefix("def "))
+            .or_else(|| trimmed.strip_prefix("class "));
+        if let Some(rest) = rest {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() && !skip_overload {
+                *counts.entry(name).or_insert(0) += 1;
+            }
+        }
+        if !trimmed.starts_with('#') {
+            skip_overload = false;
+        }
+    }
+    counts
+}
+
 fn is_test_discovery_config(file_name: &str) -> bool {
     matches!(
         file_name,
@@ -451,7 +589,7 @@ fn has_skip_directive(lower_line: &str) -> bool {
 
 fn is_trivial_assertion(lower_line: &str) -> bool {
     let compact: String = lower_line.chars().filter(|c| !c.is_whitespace()).collect();
-    [
+    if [
         "assert!(true)",
         "assert_eq!(true,true)",
         "assert_eq!(1,1)",
@@ -464,6 +602,22 @@ fn is_trivial_assertion(lower_line: &str) -> bool {
     ]
     .iter()
     .any(|t| compact.contains(t))
+        || ((compact.contains("assert!(") || compact.contains("assert("))
+            && compact.contains("||true)"))
+    {
+        return true;
+    }
+    // Detect trivial self-comparisons like `assert_eq!(x, x)`.
+    if let Some(rest) = compact.strip_prefix("assert_eq!(") {
+        if let Some(args) = rest.strip_suffix(");").or_else(|| rest.strip_suffix(')')) {
+            if let Some((lhs, rhs)) = args.split_once(',') {
+                if !lhs.is_empty() && lhs == rhs {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn count_assertions(text: &str) -> usize {

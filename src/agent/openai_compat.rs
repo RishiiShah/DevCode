@@ -270,10 +270,28 @@ impl OpenAiCompat {
                 }
             }
         }
-        accum.finished |= value
+        if let Some(err) = value.get("error").filter(|e| !e.is_null()) {
+            return Err(ModelError::StreamInterrupted(
+                self.redact(&format!("provider stream error: {err}")),
+            ));
+        }
+        if let Some(reason) = value
             .pointer("/choices/0/finish_reason")
             .and_then(Value::as_str)
-            .is_some_and(|reason| !reason.is_empty());
+        {
+            if reason == "error" {
+                return Err(ModelError::StreamInterrupted(
+                    "provider stream ended with finish_reason=error".into(),
+                ));
+            }
+            if reason == "length" {
+                const TRUNC_NOTE: &str = "\n[output truncated: max_tokens limit reached]";
+                if !accum.raw.ends_with(TRUNC_NOTE) {
+                    accum.raw.push_str(TRUNC_NOTE);
+                }
+            }
+            accum.finished |= !reason.is_empty();
+        }
         apply_openai_usage(&value, &mut accum.usage);
         Ok(true)
     }
@@ -460,7 +478,8 @@ impl Model for OpenAiCompat {
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
             let resp = self.complete_cancellable(req, cancel)?;
             if let Some(text) = &resp.text {
-                on_chunk(StreamChunk::Text(text));
+                let redacted = self.redact(text);
+                on_chunk(StreamChunk::Text(&redacted));
             }
             return Ok(resp);
         }
@@ -912,6 +931,76 @@ mod catalog_tests {
         assert_eq!(
             parts[1],
             json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}})
+        );
+    }
+
+    #[test]
+    fn non_streaming_fallback_redacts_api_key_in_emitted_chunk() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        let secret = "sk-test-redact-secret-99999";
+        std::env::set_var("DEVCODE_L3_TEST_KEY", secret);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            drop(reader);
+            let body = format!(
+                r#"{{"id":"c1","choices":[{{"index":0,"message":{{"role":"assistant","content":"key is {secret}"}},"finish_reason":"stop"}}]}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+        let client = super::OpenAiCompat::new(crate::config::ProviderConfig {
+            kind: crate::config::ProviderKind::OpenaiCompat,
+            base_url: format!("http://{addr}/v1"),
+            api_key_env: "DEVCODE_L3_TEST_KEY".into(),
+            connector: None,
+            model: "no-stream-model".into(),
+            context_window: 0,
+            max_rpm: None,
+            extra_body: Default::default(),
+            capabilities: Some(crate::model_catalog::ModelCapabilities {
+                streaming: crate::model_catalog::SupportState::Unsupported,
+                ..Default::default()
+            }),
+            pricing: None,
+        })
+        .unwrap();
+        let req = crate::agent::Request {
+            system_prompt: String::new(),
+            messages: vec![crate::agent::Message::user("hi")],
+            tools: Vec::new(),
+        };
+        let mut seen = String::new();
+        use crate::agent::Model;
+        let _ = client
+            .complete_stream_cancellable(&req, None, &mut |chunk| {
+                if let crate::agent::StreamChunk::Text(t) = chunk {
+                    seen.push_str(t);
+                }
+            })
+            .unwrap();
+        handle.join().unwrap();
+        assert!(
+            !seen.contains(secret),
+            "non-streaming fallback leaked secret in chunk: {seen}"
         );
     }
 }

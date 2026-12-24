@@ -1,2 +1,5 @@
 # Fixture sources are edited by exact multi-line match; keep LF on Windows checkouts.
 tests/fixtures/** text eol=lf
+# Preserve hashed upstream texts and the empty final license_file column.
+devcode-THIRD-PARTY-NOTICES.txt -text whitespace=-blank-at-eol
+packaging/locked-licenses.tsv text eol=lf whitespace=-blank-at-eol

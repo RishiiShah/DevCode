@@ -43,20 +43,12 @@ pub fn is_generated_artifact(path: &Path) -> bool {
         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "pyc" | "pyo"))
 }
 
-/// Class C only when the change is whitespace-only (equal after stripping whitespace).
-/// Everything else is Class A. Class B is empty.
+/// Only unchanged text is inert. Whitespace can change token boundaries and behavior.
 pub fn classify_diff(modified_files: &[(PathBuf, String, String)]) -> ChangeClass {
-    if modified_files.is_empty() {
-        return ChangeClass::ClassC;
-    }
-
-    let is_all_whitespace = modified_files.iter().all(|(_, old_text, new_text)| {
-        let old_clean: String = old_text.chars().filter(|c| !c.is_whitespace()).collect();
-        let new_clean: String = new_text.chars().filter(|c| !c.is_whitespace()).collect();
-        old_clean == new_clean
-    });
-
-    if is_all_whitespace {
+    if modified_files
+        .iter()
+        .all(|(_, old, new)| old == new && !old.contains('\u{FFFD}'))
+    {
         ChangeClass::ClassC
     } else {
         ChangeClass::ClassA

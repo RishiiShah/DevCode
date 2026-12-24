@@ -84,6 +84,12 @@ pub(super) fn welcome_card(app: &App, width: u16) -> Vec<Line<'static>> {
             Span::styled("Ctrl-K", Style::new().fg(theme::accent())),
             Span::styled(" palette", dim),
         ]),
+        Line::from(vec![
+            Span::styled("  /connect", Style::new().fg(theme::accent())),
+            Span::styled(" provider  ·  ", dim),
+            Span::styled("/init", Style::new().fg(theme::accent())),
+            Span::styled(" project verification", dim),
+        ]),
     ];
     if let Some(branch) = &app.branch {
         lines.insert(

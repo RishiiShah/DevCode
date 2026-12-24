@@ -247,9 +247,9 @@ fn test_gate4_external_edit_conflict_and_injected_failures() {
 
     capture(r_root, "session_r_fail", 1, &[Path::new("target.txt")]).unwrap();
     fs::write(r_root.join("target.txt"), "post-agent\n").unwrap();
+    fs::set_permissions(r_root.join("target.txt"), fs::Permissions::from_mode(0o444)).unwrap();
     record_post(r_root, "session_r_fail", 1).unwrap();
 
-    fs::set_permissions(r_root.join("target.txt"), fs::Permissions::from_mode(0o444)).unwrap();
     fs::set_permissions(r_root, fs::Permissions::from_mode(0o555)).unwrap();
 
     let rollback_res = rollback(r_root, "session_r_fail", Some(1));
@@ -416,4 +416,231 @@ fn test_budget_exceeded_returns_error() {
         "over-budget fixture must return BudgetExceeded error, got: {:?}",
         res
     );
+}
+
+#[test]
+fn rollback_rejects_absolute_and_parent_traversal_paths() {
+    let ws = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.txt");
+    fs::write(&victim, "current\n").unwrap();
+
+    let blob = devcode::manifest::store_blob(ws.path(), b"orig\n").unwrap();
+    let cur_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"current\n"));
+    let manifest_dir = devcode::state::dir(ws.path())
+        .join("manifests")
+        .join("tamper-abs");
+    fs::create_dir_all(&manifest_dir).unwrap();
+    let tampered = serde_json::json!({
+        "session_id": "tamper-abs",
+        "step_id": 1,
+        "timestamp": 1,
+        "pre_state": [{
+            "path": victim,
+            "exists": true,
+            "file_type": "file",
+            "symlink_target": null,
+            "mode": 420,
+            "sha256": blob,
+            "blob_ref": blob
+        }],
+        "post_state": [{
+            "path": victim,
+            "exists": true,
+            "file_type": "file",
+            "symlink_target": null,
+            "mode": 420,
+            "sha256": cur_sha,
+            "blob_ref": null
+        }]
+    });
+    fs::write(
+        manifest_dir.join("1.json"),
+        serde_json::to_string_pretty(&tampered).unwrap(),
+    )
+    .unwrap();
+
+    let res = rollback(ws.path(), "tamper-abs", None);
+    assert!(
+        res.is_err(),
+        "rollback must reject absolute path outside root: {res:?}"
+    );
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "current\n");
+}
+
+#[test]
+fn read_blob_rejects_corrupted_content() {
+    let ws = tempfile::tempdir().unwrap();
+    let hash = devcode::manifest::store_blob(ws.path(), b"0123456789").unwrap();
+    let blob_path = devcode::state::dir(ws.path()).join("blobs").join(&hash);
+    fs::write(&blob_path, b"01234").unwrap();
+
+    let res = devcode::manifest::read_blob(ws.path(), &hash);
+    assert!(
+        res.is_err(),
+        "read_blob must reject corrupted/truncated blob: {res:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_manifest_replaces_file_atomically() {
+    use std::os::unix::fs::MetadataExt;
+    let ws = tempfile::tempdir().unwrap();
+    fs::write(ws.path().join("a.txt"), "before").unwrap();
+    devcode::manifest::record::capture(ws.path(), "atomic-s", 1, &[Path::new("a.txt")]).unwrap();
+    let manifest_path = devcode::state::dir(ws.path())
+        .join("manifests")
+        .join("atomic-s")
+        .join("1.json");
+    let inode_before = fs::metadata(&manifest_path).unwrap().ino();
+
+    fs::write(ws.path().join("a.txt"), "after").unwrap();
+    devcode::manifest::record::record_post(ws.path(), "atomic-s", 1).unwrap();
+    let inode_after = fs::metadata(&manifest_path).unwrap().ino();
+
+    assert_ne!(
+        inode_before, inode_after,
+        "save_manifest must write temp file and rename instead of truncating in place"
+    );
+}
+
+#[test]
+fn rollback_latest_picks_newest_manifest_timestamp_not_dir_mtime() {
+    let ws = tempfile::tempdir().unwrap();
+    let state = devcode::state::dir(ws.path()).join("manifests");
+    fs::create_dir_all(state.join("older-session")).unwrap();
+    fs::create_dir_all(state.join("newer-session")).unwrap();
+
+    let pre_blob = devcode::manifest::store_blob(ws.path(), b"pre\n").unwrap();
+    let post_sha = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"post\n"));
+    fs::write(ws.path().join("old.txt"), "post\n").unwrap();
+    fs::write(ws.path().join("new.txt"), "post\n").unwrap();
+
+    let write_m = |session: &str, file: &str, ts: u64| {
+        let m = serde_json::json!({
+            "session_id": session,
+            "step_id": 1,
+            "timestamp": ts,
+            "pre_state": [{
+                "path": file, "exists": true, "file_type": "file",
+                "symlink_target": null, "mode": 420,
+                "sha256": pre_blob, "blob_ref": pre_blob
+            }],
+            "post_state": [{
+                "path": file, "exists": true, "file_type": "file",
+                "symlink_target": null, "mode": 420,
+                "sha256": post_sha, "blob_ref": null
+            }]
+        });
+        fs::write(
+            state.join(session).join("1.json"),
+            serde_json::to_string_pretty(&m).unwrap(),
+        )
+        .unwrap();
+    };
+
+    write_m("newer-session", "new.txt", 2000);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    write_m("older-session", "old.txt", 1000);
+    // Touch older-session dir so its mtime is strictly newer than newer-session.
+    fs::write(state.join("older-session").join(".keep"), "").unwrap();
+    fs::remove_file(state.join("older-session").join(".keep")).unwrap();
+
+    devcode::manifest::rollback_latest(ws.path(), None).unwrap();
+    assert_eq!(
+        fs::read_to_string(ws.path().join("new.txt")).unwrap(),
+        "pre\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.path().join("old.txt")).unwrap(),
+        "post\n"
+    );
+}
+
+#[test]
+fn rollback_rejects_target_pruned_by_gc() {
+    let ws = tempfile::tempdir().unwrap();
+    for step in 1..=25 {
+        let name = format!("f{step}.txt");
+        fs::write(ws.path().join(&name), format!("pre{step}\n")).unwrap();
+        devcode::manifest::record::capture(ws.path(), "gap-s", step, &[Path::new(&name)]).unwrap();
+        fs::write(ws.path().join(&name), format!("post{step}\n")).unwrap();
+        devcode::manifest::record::record_post(ws.path(), "gap-s", step).unwrap();
+    }
+
+    let report =
+        devcode::manifest::gc::gc_dir(&devcode::state::dir(ws.path()), u64::MAX, 0).unwrap();
+    assert_eq!(report.manifests_removed, 5);
+
+    let res = rollback(ws.path(), "gap-s", Some(2));
+    assert!(
+        res.is_err(),
+        "rollback must error when target step was pruned by GC: {res:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(ws.path().join("f25.txt")).unwrap(),
+        "post25\n"
+    );
+}
+
+#[test]
+fn snapshot_budget_counts_unique_blob_bytes_not_duplicates() {
+    let ws = tempfile::tempdir().unwrap();
+    let payload = vec![b'z'; 2 * 1024 * 1024]; // 2 MB
+                                               // 26 identical 2 MB files = 52 MB raw, 2 MB unique.
+    for i in 0..26 {
+        fs::write(ws.path().join(format!("dup_{i}.bin")), &payload).unwrap();
+    }
+    let snap = snapshot_guard_set(ws.path(), None).unwrap();
+    assert_eq!(snap.files.len(), 26);
+    assert_eq!(snap.total_blob_bytes, payload.len() as u64);
+}
+
+#[test]
+fn rollback_preserves_untracked_directory_contents() {
+    let ws = tempfile::tempdir().unwrap();
+    let dir = ws.path().join("newdir");
+    devcode::manifest::record::capture(ws.path(), "dir-conflict", 1, &[Path::new("newdir")])
+        .unwrap();
+    fs::create_dir(&dir).unwrap();
+    devcode::manifest::record::record_post(ws.path(), "dir-conflict", 1).unwrap();
+    fs::write(dir.join("user.txt"), "keep").unwrap();
+    assert!(rollback(ws.path(), "dir-conflict", Some(1)).is_err());
+    assert_eq!(fs::read_to_string(dir.join("user.txt")).unwrap(), "keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn rollback_preserves_external_permission_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = tempfile::tempdir().unwrap();
+    let file = ws.path().join("file.txt");
+    fs::write(&file, "before").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    devcode::manifest::record::capture(ws.path(), "mode-conflict", 1, &[Path::new("file.txt")])
+        .unwrap();
+    fs::write(&file, "after").unwrap();
+    devcode::manifest::record::record_post(ws.path(), "mode-conflict", 1).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(rollback(ws.path(), "mode-conflict", Some(1)).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "after");
+    assert_eq!(
+        fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn gc_preserves_manifests_if_pruning_marker_cannot_be_written() {
+    let ws = tempfile::tempdir().unwrap();
+    for step in 1..=21 {
+        devcode::manifest::record::capture(ws.path(), "marker-failure", step, &[]).unwrap();
+        devcode::manifest::record::record_post(ws.path(), "marker-failure", step).unwrap();
+    }
+    let state = devcode::state::dir(ws.path());
+    let session = state.join("manifests").join("marker-failure");
+    fs::create_dir(session.join(".pruned_through")).unwrap();
+    assert!(devcode::manifest::gc::gc_dir(&state, u64::MAX, 0).is_err());
+    assert!(session.join("1.json").is_file());
 }

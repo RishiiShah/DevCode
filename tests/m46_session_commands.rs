@@ -9,7 +9,8 @@ fn plain_session_commands_fork_export_and_inspect_without_another_model_request(
     let private = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    std::fs::write(root.path().join(".devcode.json"), json!({
+    std::fs::create_dir_all(private.path().join("config")).unwrap();
+    std::fs::write(private.path().join("config").join("settings.json"), json!({
         "provider":{"kind":"openai_compat","base_url":format!("http://{address}"),"api_key_env":"","model":"test","context_window":16384}
     }).to_string()).unwrap();
     let server = std::thread::spawn(move || {

@@ -186,8 +186,10 @@ fn outside_scope_prompts_and_counts() {
         vec![
             response(vec![
                 command(),
-                scope(&[]),
+                scope(&["tests/a.rs"]),
                 write("untracked", "untracked \n"),
+                write("tests/a.rs", "#[test] fn acceptance() {}"),
+                command(),
             ]),
             response(vec![]),
         ],
@@ -286,4 +288,30 @@ fn edit_before_scope_is_rejected() {
         fs::read_to_string(dir.path().join("src/a.rs")).unwrap(),
         "partially staged\n"
     );
+}
+
+#[test]
+fn scope_retry_only_recovers_the_verified_path() {
+    for (denied, rejected) in [("src/a.rs", false), ("dirty", true)] {
+        let dir = repo();
+        let tools = tools(dir.path(), "", Output::default());
+        let result = run(
+            dir.path(),
+            Profile::Build,
+            &tools,
+            vec![
+                response(vec![command(), write(denied, "premature")]),
+                response(vec![
+                    scope(&["src/a.rs", "tests/a.rs"]),
+                    write("src/a.rs", "changed\n"),
+                    write("tests/a.rs", "new test\n"),
+                    command(),
+                ]),
+                response(vec![]),
+            ],
+        );
+        assert_eq!(result.exit_reason, ExitReason::Completed);
+        assert!(result.verification.unwrap().contains("fresh"));
+        assert_eq!(result.policy_rejected, rejected);
+    }
 }

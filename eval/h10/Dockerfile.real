@@ -1,0 +1,9 @@
+# Base must already exist locally. Build with --network none and --pull=false.
+ARG BASE_IMAGE=devcode-peer-bench:1
+FROM ${BASE_IMAGE}
+COPY --chmod=0555 devcode /usr/local/bin/devcode
+COPY peer_wire.py peer_protocol.py /opt/h10/
+COPY provenance.json /opt/h10/provenance.json
+COPY --chmod=0555 real_bridge.py /h10-adapter
+RUN mkdir -p /opt/h10/tiktoken && cp -a /tmp/data-gym-cache/. /opt/h10/tiktoken/
+ENTRYPOINT ["/h10-adapter"]

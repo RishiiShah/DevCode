@@ -136,7 +136,7 @@ fn test_test_command_not_run_blocked() {
 }
 
 #[test]
-fn test_whitespace_only_change_is_class_c_and_allowed_without_test() {
+fn test_whitespace_change_requires_verification() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
 
@@ -151,10 +151,10 @@ fn test_whitespace_only_change_is_class_c_and_allowed_without_test() {
         "fn hello() {\n        let x = 1;\n}\n".to_string(),
     )];
 
-    let summary = evaluate_gate(root, &cfg, &tool_log, &diff, false, None, "diff_sha_c")
-        .expect("Class C whitespace change must be allowed with no test");
-
-    assert_eq!(summary.classification, ChangeClass::ClassC);
+    assert!(matches!(
+        evaluate_gate(root, &cfg, &tool_log, &diff, false, None, "diff_sha_c"),
+        Err(GateError::TestCommandNotRun)
+    ));
 }
 
 #[test]

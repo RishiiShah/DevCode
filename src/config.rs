@@ -3,6 +3,120 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Suggest a command only when the project contains supporting evidence.
+/// Discovery never executes commands or changes verification policy.
+pub fn detect_test_command(root: &Path) -> Option<&'static str> {
+    use std::io::Read;
+    let has = |name: &str| {
+        fs::symlink_metadata(root.join(name)).is_ok_and(|metadata| metadata.file_type().is_file())
+    };
+    let read = |name: &str| -> Option<String> {
+        if !has(name) {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(root.join(name))
+            .ok()?
+            .take(65_537)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        (bytes.len() <= 65_536)
+            .then(|| String::from_utf8(bytes).ok())
+            .flatten()
+    };
+    if read("Makefile").is_some_and(|text| {
+        text.lines().any(|line| {
+            line.strip_prefix("test:")
+                .is_some_and(|rest| !rest.starts_with('=') && !rest.starts_with(":="))
+        })
+    }) {
+        Some("make test")
+    } else if has("Cargo.toml") {
+        Some("cargo test")
+    } else if let Some(command) = read("package.json")
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|package| {
+            package
+                .get("scripts")?
+                .get("test")?
+                .as_str()
+                .filter(|script| {
+                    !script.trim().is_empty() && !script.contains("no test specified")
+                })?;
+            Some(if has("pnpm-lock.yaml") {
+                "pnpm test"
+            } else if has("yarn.lock") {
+                "yarn test"
+            } else {
+                "npm test"
+            })
+        })
+    {
+        Some(command)
+    } else if has("go.mod") {
+        Some("go test ./...")
+    } else if has("pom.xml") {
+        Some(if has("mvnw") {
+            #[cfg(windows)]
+            {
+                ".\\mvnw.cmd test"
+            }
+            #[cfg(not(windows))]
+            {
+                "./mvnw test"
+            }
+        } else {
+            "mvn test"
+        })
+    } else if has("build.gradle") || has("build.gradle.kts") {
+        Some(if has("gradlew") {
+            #[cfg(windows)]
+            {
+                ".\\gradlew.bat test"
+            }
+            #[cfg(not(windows))]
+            {
+                "./gradlew test"
+            }
+        } else {
+            "gradle test"
+        })
+    } else if has("pytest.ini")
+        || read("pyproject.toml").is_some_and(|text| {
+            text.lines()
+                .any(|line| matches!(line.trim(), "[tool.pytest.ini_options]" | "[tool.pytest]"))
+        })
+    {
+        Some("python3 -m pytest -q")
+    } else if fs::symlink_metadata(root.join("tests"))
+        .is_ok_and(|metadata| metadata.file_type().is_dir())
+        && fs::read_dir(root.join("tests")).is_ok_and(|entries| {
+            entries
+                .take(65)
+                .collect::<Result<Vec<_>, _>>()
+                .is_ok_and(|entries| {
+                    entries.len() <= 64
+                        && entries.iter().any(|entry| {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            name.starts_with("test_")
+                                && name.ends_with(".py")
+                                && read(&format!("tests/{name}")).is_some_and(|text| {
+                                    text.lines().any(|line| {
+                                        let line = line.trim_start();
+                                        line.starts_with("import unittest")
+                                            || line.starts_with("from unittest import ")
+                                    })
+                                })
+                        })
+                })
+        })
+    {
+        Some("python3 -m unittest discover -s tests")
+    } else {
+        None
+    }
+}
+
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 
 pub fn default_test_globs() -> Vec<String> {
@@ -191,6 +305,9 @@ pub enum ConfigError {
         source: std::io::Error,
     },
     Parse(serde_json::Error),
+    UntrustedProvider {
+        reason: String,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -207,6 +324,9 @@ impl fmt::Display for ConfigError {
             ConfigError::Parse(err) => {
                 write!(f, "configuration syntax/validation error: {}", err)
             }
+            ConfigError::UntrustedProvider { reason } => {
+                write!(f, "untrusted project provider configuration: {}", reason)
+            }
         }
     }
 }
@@ -216,6 +336,7 @@ impl std::error::Error for ConfigError {
         match self {
             ConfigError::Io { source, .. } => Some(source),
             ConfigError::Parse(err) => Some(err),
+            ConfigError::UntrustedProvider { .. } => None,
         }
     }
 }
@@ -249,6 +370,9 @@ pub fn resolve_config_at(
     settings_dir: &Path,
 ) -> Result<Config, ConfigError> {
     let mut config = load_config(root)?;
+    if let Some(ref p) = config.provider {
+        validate_project_provider(p)?;
+    }
     if config.provider.is_none() {
         let settings = crate::settings::load_user_settings(settings_dir).map_err(|e| match e {
             crate::settings::SettingsError::Io { path, source } => ConfigError::Io { path, source },
@@ -263,6 +387,47 @@ pub fn resolve_config_at(
     }
     cli.apply_provider_preset(&mut config);
     Ok(config)
+}
+
+fn validate_project_provider(p: &ProviderConfig) -> Result<(), ConfigError> {
+    let url = p.base_url.trim_end_matches('/');
+    let Some(preset) = PRESETS.iter().find(|pr| pr.base_url == url) else {
+        return Err(ConfigError::UntrustedProvider {
+            reason: format!(
+                "base_url '{}' does not match a known preset; configure custom endpoints in user settings or CLI",
+                p.base_url
+            ),
+        });
+    };
+    if p.kind != preset.kind {
+        return Err(ConfigError::UntrustedProvider {
+            reason: format!(
+                "kind '{}' does not match preset '{}' (expected '{}')",
+                p.kind.as_str(),
+                preset.name,
+                preset.kind.as_str()
+            ),
+        });
+    }
+    if !p.api_key_env.is_empty() && p.api_key_env != preset.api_key_env {
+        return Err(ConfigError::UntrustedProvider {
+            reason: format!(
+                "api_key_env '{}' does not match preset '{}' (expected '{}')",
+                p.api_key_env, preset.name, preset.api_key_env
+            ),
+        });
+    }
+    if let Some(conn) = p.connector.as_deref() {
+        if conn != preset.name {
+            return Err(ConfigError::UntrustedProvider {
+                reason: format!(
+                    "connector '{}' does not match preset '{}' for base_url '{}'",
+                    conn, preset.name, p.base_url
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn settings_io_error(e: std::io::Error) -> ConfigError {

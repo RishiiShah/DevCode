@@ -2,4 +2,15 @@ references/
 /target/
 .devcode/
 .env
+.env.*
 *.env
+/dist/
+/.claude/worktrees/
+__pycache__/
+*.pyc
+*.key
+*.pub
+*.minisig
+*.pem
+*.p12
+*.pfx

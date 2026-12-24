@@ -3,7 +3,7 @@ use devcode::manifest::gc::{gc_dir, RETENTION_SECS};
 use devcode::manifest::record::capture;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -145,13 +145,20 @@ fn gc_writer_child() {
     fs::write(&blob, CONTENT).unwrap();
     age(&blob);
 
-    capture(
-        &root,
-        "concurrent-writer",
-        1,
-        &[Path::new("content.txt"), Path::new("pause.fifo")],
-    )
-    .unwrap();
+    // Hold the same shared lock as capture while the parent probes GC.
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(state.join("gc.lock"))
+        .unwrap();
+    lock.lock_shared().unwrap();
+    File::open(fifo)
+        .unwrap()
+        .read_to_end(&mut Vec::new())
+        .unwrap();
+    capture(&root, "concurrent-writer", 1, &[Path::new("content.txt")]).unwrap();
 }
 
 #[test]

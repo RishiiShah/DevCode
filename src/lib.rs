@@ -157,8 +157,9 @@ fn is_internal_loop_nudge(message: &agent::Message) -> bool {
         || message
             .content
             .starts_with("Unfinished required tasks remain:\n")
-        || message.content
-            == "Workspace changed since the test command ran. Run the test command again."
+        || message
+            .content
+            .starts_with("Workspace changed since the test command ran.")
 }
 
 fn saved_turns_for(

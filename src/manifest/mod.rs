@@ -11,14 +11,27 @@ pub use rollback::{
     prune_manifests_from, recover_snapshot, rollback, rollback_latest, RollbackReport,
 };
 pub use snapshot::{
-    reconcile, snapshot_guard_set, FileFingerprint, GuardSetSnapshot, ReconcileResult,
-    MAX_GUARD_SET_FILES, MAX_PER_FILE_BYTES, MAX_TOTAL_BLOB_BYTES,
+    list_guard_set_paths, reconcile, snapshot_guard_set, FileFingerprint, GuardSetSnapshot,
+    ReconcileResult, MAX_GUARD_SET_FILES, MAX_PER_FILE_BYTES, MAX_TOTAL_BLOB_BYTES,
 };
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::path::Path;
 use std::path::PathBuf;
+
+pub(crate) fn validate_session_id(session: &str) -> Result<(), ManifestError> {
+    if session.is_empty()
+        || matches!(session, "." | "..")
+        || session.contains(['/', '\\', ':', '\0'])
+    {
+        return Err(ManifestError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid session name",
+        )));
+    }
+    Ok(())
+}
 
 /// Coordinates blob publication with garbage collection across DevCode processes.
 pub(crate) struct StateLock {
@@ -78,6 +91,10 @@ pub enum ManifestError {
         source: std::io::Error,
     },
     BudgetExceeded(String),
+    UnreadableFile {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     Serialization(serde_json::Error),
     Io(std::io::Error),
 }
@@ -123,6 +140,9 @@ impl fmt::Display for ManifestError {
                 )
             }
             ManifestError::BudgetExceeded(msg) => write!(f, "guard-set budget exceeded: {}", msg),
+            ManifestError::UnreadableFile { path, source } => {
+                write!(f, "unreadable file '{}': {}", path.display(), source)
+            }
             ManifestError::Serialization(err) => write!(f, "manifest serialization error: {}", err),
             ManifestError::Io(err) => write!(f, "I/O error in manifest engine: {}", err),
         }
@@ -133,6 +153,7 @@ impl std::error::Error for ManifestError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ManifestError::Storage(err) | ManifestError::Io(err) => Some(err),
+            ManifestError::UnreadableFile { source, .. } => Some(source),
             ManifestError::BlobNotFound { source, .. } => Some(source),
             ManifestError::PartialRecovery { source, .. } => Some(source),
             ManifestError::Serialization(err) => Some(err),

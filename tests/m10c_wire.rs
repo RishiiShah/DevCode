@@ -64,6 +64,11 @@ fn prompt_run_real_counts() {
             response(vec![
                 call("run_command", json!({"command":"true"})),
                 call("write_file", json!({"path":"a","content":" "})),
+                call(
+                    "write_file",
+                    json!({"path":"tests/a.rs","content":"#[test] fn acceptance() {}"}),
+                ),
+                call("run_command", json!({"command":"true"})),
             ]),
             response(vec![]),
         ],
@@ -72,7 +77,7 @@ fn prompt_run_real_counts() {
     .unwrap();
     assert_eq!(run.exit_reason, ExitReason::Completed);
     let summary = run.summary.unwrap();
-    assert_eq!(summary.files_edited, 1);
+    assert_eq!(summary.files_edited, 2);
     assert_eq!(summary.steps, 2);
     assert_eq!(summary.tokens_in, 4);
     assert_eq!(summary.tokens_out, 2);
@@ -134,9 +139,11 @@ fn finish_allowed_after_edits_and_tests() {
 #[test]
 fn missing_key_exit_one() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(".devcode.json"),r#"{"provider":{"kind":"openai_compat","base_url":"http://localhost","api_key_env":"M10C_TEST_MISSING_KEY","model":"x","context_window":1000}}"#).unwrap();
+    let cfg_dir = tempfile::tempdir().unwrap();
+    std::fs::write(cfg_dir.path().join("settings.json"), r#"{"provider":{"kind":"openai_compat","base_url":"http://localhost","api_key_env":"M10C_TEST_MISSING_KEY","model":"x","context_window":1000}}"#).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_devcode"))
         .current_dir(dir.path())
+        .env("DEVCODE_CONFIG_DIR", cfg_dir.path())
         .env_remove("M10C_TEST_MISSING_KEY")
         .arg("hello")
         .output()

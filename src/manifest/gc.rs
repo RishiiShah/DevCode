@@ -200,9 +200,52 @@ fn gc_dir_with_mode(
 
     if !dry_run {
         let mut changed_dirs = HashSet::new();
+        let mut pruned_through: std::collections::HashMap<PathBuf, usize> =
+            std::collections::HashMap::new();
+        for path in &remove_manifests {
+            let dir = path.with_file_name("");
+            if let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                let entry = pruned_through.entry(dir.clone()).or_insert(id);
+                *entry = (*entry).max(id);
+            }
+            changed_dirs.insert(dir);
+        }
+        // Persist the marker before deleting manifests, so interrupted GC fails closed.
+        for (dir, max_id) in pruned_through {
+            let marker = dir.join(".pruned_through");
+            let prev = match fs::read_to_string(&marker) {
+                Ok(text) => text
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|e| metadata_error(&marker, e))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(ManifestError::Io(e)),
+            };
+            let tmp = dir.join(format!(".pruned_through.{}.tmp", std::process::id()));
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .map_err(ManifestError::Io)?;
+            let result = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                write!(file, "{}", prev.max(max_id))?;
+                file.sync_all()?;
+                drop(file);
+                fs::rename(&tmp, &marker)?;
+                crate::conversation::sync_directory(&dir)
+            })();
+            if let Err(e) = result {
+                let _ = fs::remove_file(&tmp);
+                return Err(ManifestError::Io(e));
+            }
+        }
         for path in remove_manifests {
-            fs::remove_file(&path).map_err(ManifestError::Io)?;
-            changed_dirs.insert(path.with_file_name(""));
+            fs::remove_file(path).map_err(ManifestError::Io)?;
         }
         // Persist reference removal before reclaiming the corresponding blobs.
         for dir in changed_dirs {

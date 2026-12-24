@@ -850,7 +850,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
             visual_wraps.extend(std::iter::repeat_n(false, count.saturating_sub(1)));
         }
     }
-    let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let paragraph = Paragraph::new(lines.clone()).wrap(Wrap { trim: false });
     let total = paragraph.line_count(area.width);
     let max_scroll = total.saturating_sub(area.height as usize);
     // Scroll stays on the same first row while content arrives; zero follows the latest row.
@@ -861,11 +861,36 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
         app.scroll = app.scroll.min(max_scroll);
     }
     app.scroll_limit = max_scroll;
-    let top = (max_scroll - app.scroll).min(u16::MAX as usize) as u16;
-    frame.render_widget(paragraph.clone().scroll((top, 0)), area);
+    let top_usize = max_scroll - app.scroll;
+    // ratatui::Paragraph::scroll takes u16; when past u16::MAX wrapped rows,
+    // render a suffix of lines covering the visible window so latest output always draws.
+    let (render_para, top_u16) = if top_usize > u16::MAX as usize && area.height > 0 {
+        let keep_rows = app.scroll.saturating_add(area.height as usize);
+        let mut kept_rows = 0usize;
+        let mut start_line = lines.len();
+        for i in (0..lines.len()).rev() {
+            let line_rows = Paragraph::new(vec![lines[i].clone()])
+                .wrap(Wrap { trim: false })
+                .line_count(area.width)
+                .max(1);
+            kept_rows += line_rows;
+            start_line = i;
+            if kept_rows >= keep_rows {
+                break;
+            }
+        }
+        let tail = Paragraph::new(lines[start_line..].to_vec()).wrap(Wrap { trim: false });
+        let tail_total = tail.line_count(area.width);
+        let tail_max = tail_total.saturating_sub(area.height as usize);
+        let tail_top = tail_max.saturating_sub(app.scroll).min(u16::MAX as usize) as u16;
+        (tail, tail_top)
+    } else {
+        (paragraph.clone(), top_usize as u16)
+    };
+    frame.render_widget(render_para.scroll((top_u16, 0)), area);
     app.transcript_area = area;
-    app.transcript_top = top as usize;
-    let vis_start = (top as usize).min(visual_wraps.len());
+    app.transcript_top = top_usize;
+    let vis_start = top_usize.min(visual_wraps.len());
     let vis_end = (vis_start + area.height as usize).min(visual_wraps.len());
     app.transcript_token_wraps = visual_wraps[vis_start..vis_end].to_vec();
     draw_selection(frame, area, app, &paragraph, total);
@@ -873,7 +898,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
         use ratatui::widgets::{Scrollbar, ScrollbarState};
         let rail = Rect::new(area.right(), area.y, 1, area.height);
         let mut state = ScrollbarState::new(max_scroll + 1)
-            .position(top as usize)
+            .position(top_usize)
             .viewport_content_length(area.height as usize);
         frame.render_stateful_widget(
             Scrollbar::default()

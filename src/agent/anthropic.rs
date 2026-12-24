@@ -1002,7 +1002,8 @@ impl Model for Anthropic {
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
             let resp = self.complete_inner(req, None, true, cancel)?;
             if let Some(text) = &resp.text {
-                on_chunk(StreamChunk::Text(text));
+                let redacted = self.redact(text);
+                on_chunk(StreamChunk::Text(&redacted));
             }
             return Ok(resp);
         }
