@@ -871,7 +871,7 @@ impl Model for CodeAssist {
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
             let resp = self.complete_cancellable(req, cancel)?;
             if let Some(text) = &resp.text {
-                on_chunk(StreamChunk::Text(text));
+                on_chunk(StreamChunk::Text(&self.redact_sensitive(text)));
             }
             return Ok(resp);
         }

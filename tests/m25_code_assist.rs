@@ -233,6 +233,53 @@ fn code_assist_onboards_streams_reasoning_and_tool_calls() {
 }
 
 #[test]
+fn code_assist_non_streaming_fallback_redacts_the_token() {
+    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+    let dir = tempfile::tempdir().unwrap();
+    save_oauth(
+        dir.path(),
+        &StoredOAuth {
+            access_token: "ya29.oauth-secret".into(),
+            project_id: Some("proj-cached".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut stream);
+        write_json(
+            &mut stream,
+            200,
+            &json!({"response": {"candidates": [{
+                "content": {"parts": [{"text": "token ya29.oauth-secret"}]}
+            }]}}),
+        );
+    });
+    let mut config = ca_config(format!("http://{address}"));
+    config.capabilities = Some(devcode::model_catalog::ModelCapabilities {
+        streaming: devcode::model_catalog::SupportState::Unsupported,
+        ..Default::default()
+    });
+    let ca = CodeAssist::new_at(
+        config,
+        dir.path().to_path_buf(),
+        format!("http://{address}/token"),
+    )
+    .unwrap();
+    let mut text = String::new();
+    ca.complete_stream_cancellable(&sample_request(), None, &mut |chunk| {
+        if let StreamChunk::Text(piece) = chunk {
+            text.push_str(piece);
+        }
+    })
+    .unwrap();
+    assert_eq!(text, "token [REDACTED]");
+}
+
+#[test]
 fn code_assist_refreshes_on_401_and_supports_cancel() {
     std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
     let dir = tempfile::tempdir().unwrap();
