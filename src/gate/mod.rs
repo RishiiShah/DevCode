@@ -3,7 +3,7 @@ pub mod classifier;
 pub mod tool_log;
 
 pub use audit::{append_skip_tests_audit, verify_audit_chain, AuditEntry, GENESIS_PREV_SHA};
-pub use classifier::{classify_diff, is_generated_artifact, ChangeClass};
+pub use classifier::{classify_diff, ArtifactFilter, ChangeClass};
 pub use tool_log::{ToolKind, ToolLog, ToolLogEntry};
 
 use crate::config::Config;
@@ -224,7 +224,8 @@ pub fn evaluate_gate(
 
     let classification = classify_diff(modified_files);
 
-    inspect_definition_integrity(modified_files)?;
+    let artifacts = ArtifactFilter::new(root);
+    inspect_definition_integrity(&artifacts, modified_files)?;
 
     let test_globs = &config.verification.test_globs;
     let mut matchers = Vec::new();
@@ -279,7 +280,7 @@ pub fn evaluate_gate(
 
     // Policy & test-integrity guard: config changes cannot weaken verification, and test edits
     // cannot obtain a passing gate by skipping or deleting assertions (even when skip_tests=true).
-    inspect_test_integrity(config, &matchers, modified_files)?;
+    inspect_test_integrity(&artifacts, config, &matchers, modified_files)?;
 
     if skip_tests {
         let touched_paths: Vec<PathBuf> =
@@ -356,13 +357,14 @@ pub fn agent_test_changes(
 }
 
 fn inspect_test_integrity(
+    artifacts: &ArtifactFilter,
     config: &Config,
     test_matchers: &[globset::GlobMatcher],
     modified_files: &[(PathBuf, String, String)],
 ) -> Result<(), GateError> {
     use similar::{ChangeTag, TextDiff};
     for (path, old_text, new_text) in modified_files {
-        if is_generated_artifact(path) {
+        if artifacts.is_artifact(path) {
             continue;
         }
         let file_name = path
@@ -486,10 +488,11 @@ fn inspect_test_integrity(
 }
 
 fn inspect_definition_integrity(
+    artifacts: &ArtifactFilter,
     modified_files: &[(PathBuf, String, String)],
 ) -> Result<(), GateError> {
     for (path, old_text, new_text) in modified_files {
-        if is_generated_artifact(path)
+        if artifacts.is_artifact(path)
             || path.extension().and_then(|ext| ext.to_str()) != Some("py")
         {
             continue;

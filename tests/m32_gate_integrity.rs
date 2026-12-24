@@ -498,3 +498,113 @@ fn vacuous_assert_and_skip_tests_cannot_bypass_integrity() {
         "skip_tests=true must not bypass integrity check, got {err:?}"
     );
 }
+
+fn git(root: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn command_edit_of_tracked_source_under_build_invalidates_tests() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src/build")).unwrap();
+    fs::write(root.join("src/build/mod.rs"), "pub fn v() -> u8 { 1 }\n").unwrap();
+    git(root, &["init"]);
+    git(root, &["add", "src/build/mod.rs"]);
+
+    let cfg = cfg_with_cmd("true");
+    let model = ScriptedModel::new(vec![
+        reply(vec![
+            call("t0", "run_command", json!({"command": "true"})),
+            call(
+                "s",
+                "declare_scope",
+                json!({"files": ["src/build/mod.rs", "tests/test_mod.py"], "reason": "fix"}),
+            ),
+            call(
+                "w",
+                "write_file",
+                json!({"path": "tests/test_mod.py", "content": "def test_x():\n    assert 1 == 1\n"}),
+            ),
+            call("t1", "run_command", json!({"command": "true"})),
+            call(
+                "e",
+                "run_command",
+                json!({"command": "sh -c 'printf broken > src/build/mod.rs'"}),
+            ),
+        ]),
+        reply(vec![]),
+        reply(vec![]),
+        reply(vec![]),
+    ]);
+    let res = run_agent_with_config(
+        Profile::Build,
+        &model,
+        &build_tools(root),
+        "update",
+        &LoopLimits::default(),
+        root,
+        &cfg,
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(root.join("src/build/mod.rs")).unwrap(),
+        "broken"
+    );
+    assert_eq!(
+        res.exit_reason,
+        ExitReason::VerificationFailed,
+        "{:?}",
+        res.verification
+    );
+    assert_eq!(res.summary.unwrap().files_changed_by_commands, 1);
+}
+
+#[test]
+fn file_edit_only_under_nested_build_counts_as_a_change() {
+    for with_git in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        if with_git {
+            git(root, &["init"]);
+        }
+        let model = ScriptedModel::new(vec![
+            reply(vec![
+                call(
+                    "s",
+                    "declare_scope",
+                    json!({"files": ["src/build/mod.rs"], "reason": "add"}),
+                ),
+                call(
+                    "w",
+                    "write_file",
+                    json!({"path": "src/build/mod.rs", "content": "pub fn v() -> u8 { 1 }\n"}),
+                ),
+            ]),
+            reply(vec![]),
+            reply(vec![]),
+            reply(vec![]),
+        ]);
+        let res = run_agent_with_config(
+            Profile::Build,
+            &model,
+            &build_tools(root),
+            "add a module",
+            &LoopLimits::default(),
+            root,
+            &Config::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            res.exit_reason,
+            ExitReason::Completed,
+            "git={with_git}: {:?}",
+            res.verification
+        );
+    }
+}

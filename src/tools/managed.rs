@@ -168,9 +168,10 @@ impl Managed {
         )
         .map_err(|e| format!("{e}; {keep}"))?;
         let mut changed: Vec<String> = Vec::new();
+        let artifacts = crate::gate::ArtifactFilter::new(&self.root);
         for p in rec.created.iter().chain(&rec.modified).chain(&rec.deleted) {
             changed.push(p.to_string_lossy().into_owned());
-            if crate::gate::is_generated_artifact(p) {
+            if artifacts.is_artifact(p) {
                 log.record_generated_artifact(&p.to_string_lossy(), ts);
             } else {
                 log.record_command_file_change(&p.to_string_lossy(), ts);

@@ -538,8 +538,9 @@ pub(crate) fn save_reconciled_changes(
     if changed.is_empty() {
         return Ok(());
     }
+    let artifacts = crate::gate::ArtifactFilter::new(root);
     for p in &changed {
-        if crate::gate::is_generated_artifact(p) {
+        if artifacts.is_artifact(p) {
             tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
         } else {
             tool_log.record_command_file_change(&p.to_string_lossy(), ts);

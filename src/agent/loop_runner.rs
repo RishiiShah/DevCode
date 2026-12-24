@@ -1154,7 +1154,7 @@ fn run_loop(
                     }
                     if !policy_rejected
                         && declared_scope
-                        && !has_meaningful_changes(&state.changes)
+                        && !has_meaningful_changes(root, &state.changes)
                         && !state.missing_snapshot
                     {
                         let reason = "Scope was declared, but no files changed. Apply the requested edit before finishing.";
@@ -1205,7 +1205,8 @@ fn run_loop(
                         &diff_sha,
                     ) {
                         Ok(summary) => {
-                            let has_meaningful_changes = has_meaningful_changes(&state.changes);
+                            let has_meaningful_changes =
+                                has_meaningful_changes(root, &state.changes);
                             verification_outcome = if !has_meaningful_changes {
                                 VerificationOutcome::NotApplicable
                             } else {
@@ -1692,23 +1693,34 @@ mod verification_outcome_tests {
 
     #[test]
     fn generated_artifacts_do_not_count_as_verified_changes() {
-        assert!(!has_meaningful_changes(&[(
-            PathBuf::from("__pycache__/module.pyc"),
-            String::new(),
-            "compiled".into(),
-        )]));
-        assert!(has_meaningful_changes(&[(
-            PathBuf::from("src/main.rs"),
-            String::new(),
-            "fn main() {}".into(),
-        )]));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_meaningful_changes(
+            dir.path(),
+            &[(
+                PathBuf::from("__pycache__/module.pyc"),
+                String::new(),
+                "compiled".into(),
+            )]
+        ));
+        assert!(has_meaningful_changes(
+            dir.path(),
+            &[(
+                PathBuf::from("src/main.rs"),
+                String::new(),
+                "fn main() {}".into(),
+            )]
+        ));
     }
 }
 
-fn has_meaningful_changes(changes: &[(std::path::PathBuf, String, String)]) -> bool {
+fn has_meaningful_changes(
+    root: &std::path::Path,
+    changes: &[(std::path::PathBuf, String, String)],
+) -> bool {
+    let artifacts = crate::gate::ArtifactFilter::new(root);
     changes
         .iter()
-        .any(|(path, _, _)| !crate::gate::is_generated_artifact(path))
+        .any(|(path, _, _)| !artifacts.is_artifact(path))
 }
 
 fn fallback_eligible(result: &Result<crate::agent::Response, ModelError>) -> bool {

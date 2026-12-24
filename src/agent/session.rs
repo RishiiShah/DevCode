@@ -287,12 +287,13 @@ pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
     }
     paths.sort();
     paths.dedup();
+    let artifacts = crate::gate::ArtifactFilter::new(root);
     let mut digest = Sha256::new();
     digest.update(index_state);
     for path in paths {
         if path.components().any(|c| {
             c.as_os_str() == ".git" || c.as_os_str() == ".devcode" || c.as_os_str() == ".env"
-        }) || crate::gate::is_generated_artifact(&path)
+        }) || artifacts.is_artifact(&path)
         {
             continue;
         }
