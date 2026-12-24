@@ -545,6 +545,15 @@ pub fn force_refresh_oauth_for(
     connector: &str,
     stored: &StoredOAuth,
 ) -> Result<StoredOAuth, String> {
+    refresh_oauth(dir, connector, stored, stored.token_url.as_deref())
+}
+
+fn refresh_oauth(
+    dir: &Path,
+    connector: &str,
+    stored: &StoredOAuth,
+    token_url: Option<&str>,
+) -> Result<StoredOAuth, String> {
     let refresh = stored.refresh_token.as_deref().ok_or_else(|| {
         format!("{connector} OAuth token expired; run `devcode auth login {connector} --oauth`")
     })?;
@@ -552,14 +561,12 @@ pub fn force_refresh_oauth_for(
         connector,
         &OAuthOverrides {
             client_id: stored.client_id.clone(),
-            token_url: stored.token_url.clone(),
+            token_url: token_url.map(str::to_owned),
             ..Default::default()
         },
     )
     .ok();
-    let token_url = stored
-        .token_url
-        .as_deref()
+    let token_url = token_url
         .or_else(|| defaults.as_ref().map(|c| c.token_url.as_str()))
         .ok_or_else(|| {
             format!("{connector} OAuth token expired and has no token_url for refresh")
@@ -594,14 +601,7 @@ pub fn force_refresh_gemini_oauth(
     token_url: &str,
     stored: &StoredOAuth,
 ) -> Result<StoredOAuth, String> {
-    let refresh = stored.refresh_token.as_deref().ok_or_else(|| {
-        "Gemini OAuth token expired; run `devcode auth login gemini --oauth`".to_string()
-    })?;
-    let tokens =
-        refresh_access_token_for_client(token_url, CLIENT_ID, Some(CLIENT_SECRET), refresh)?;
-    let updated = stored.clone().with_tokens(tokens);
-    save_oauth(dir, &updated).map_err(|e| e.to_string())?;
-    Ok(updated)
+    refresh_oauth(dir, "gemini", stored, Some(token_url))
 }
 
 pub fn update_gemini_project_id(dir: &Path, project_id: &str) -> Result<(), String> {

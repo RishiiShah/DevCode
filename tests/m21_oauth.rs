@@ -424,3 +424,27 @@ fn gemini_device_flow_accepts_verification_url_and_string_interval() {
     assert_eq!(prompt.interval, 1);
     assert_eq!(prompt.expires_in, 300);
 }
+
+#[test]
+fn gemini_refresh_uses_the_client_that_issued_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    save_oauth(
+        dir.path(),
+        &StoredOAuth {
+            access_token: "expired-access".into(),
+            refresh_token: Some("own-refresh".into()),
+            expires_at: Some(1),
+            client_id: Some("own-client".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (url, requests) = scripted_server(vec![(
+        200,
+        r#"{"access_token":"fresh-access","expires_in":3600}"#.into(),
+    )]);
+    valid_gemini_oauth(dir.path(), &url).unwrap().unwrap();
+    let captured = requests.lock().unwrap();
+    let form = String::from_utf8_lossy(&captured[0]);
+    assert!(form.contains("client_id=own-client"), "{form}");
+}
