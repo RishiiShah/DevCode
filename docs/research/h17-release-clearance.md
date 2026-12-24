@@ -50,7 +50,7 @@ The owner must establish offline custody and independently pin the production fi
 Native disposable-key tests covered invalid signatures, corrupted archives, version mismatch, missing dependencies, interrupted installation, rollback and uninstall.
 The provenance failure tests used a stubbed `gh`; hosted attestations remain unverified.
 Formatting, Clippy, 750 Rust tests, 14 offline Python tests, release-verifier tests and `git diff --check` passed. Six Rust tests were ignored.
-The [five commit groups](h15-change-groups.txt) account for 151 nonignored changed files.
+The five commit groups account for 151 nonignored changed files.
 The original 146 include five H16 paths missing from H15; H17 adds the Cargo manifest, lockfile, two license files and this report.
 No staging occurred.
 

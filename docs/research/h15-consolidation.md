@@ -8,7 +8,7 @@ Owner decisions remain project license, channels, signing-key custody, initial s
 
 ## Repository
 
-[Proposed commit groups](h15-change-groups.txt) account for tracked changes and untracked deliverables.
+Proposed commit groups accounted for tracked changes and untracked deliverables. The list was removed after the commits landed.
 Groups are suggestions. Runtime changes can share dependencies across groups and may need combined commits.
 Review the diff and run verification before any authorized commit.
 No files were staged.

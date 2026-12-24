@@ -13,7 +13,7 @@ No live model calls, publishing or production signing occurred.
 | Signed checksums lacked release identity | Signed manifest now includes the version. Explicit version requests reject mismatches before execution. |
 | Concurrent installers could overwrite each other | Destination lock serializes installation, rollback and uninstall. Uncatchable termination can leave a stale lock. |
 | Wheel and source provenance was unchecked | Release workflow attests and verifies all distribution artifacts against the tag and workflow. Hosted execution remains unverified. |
-| Linux Homebrew dependencies were missing | Formula template declares D-Bus and pkgconf. Stable tap still requires a URL and checksum. |
+| Linux Homebrew dependencies were missing | Formula template declared D-Bus and pkgconf. The template was removed later, because the Homebrew channel is deferred. |
 | Project license is undeclared | Owner decision required before public distribution. |
 
 The installer preserves user data. It restores the previous binary without changing project state.
