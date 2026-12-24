@@ -460,3 +460,65 @@ fn repeated_fallback_tool_ids_resolve_to_the_latest_call() {
     function_response_names(&body, &mut names);
     assert_eq!(names, vec!["read_file", "write_file"]);
 }
+
+#[test]
+fn max_tokens_stop_marks_text_and_rejects_answers_without_usable_content() {
+    std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+    let run = |content: Value, stream: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        save_oauth(
+            dir.path(),
+            &StoredOAuth {
+                access_token: "ya29.oauth-secret".into(),
+                project_id: Some("proj-cached".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = read_http_request(&mut socket);
+            let body = json!({"response": {
+                "candidates": [{"content": content, "finishReason": "MAX_TOKENS"}],
+                "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 500}
+            }});
+            if stream {
+                write_sse(&mut socket, &[body]);
+            } else {
+                write_json(&mut socket, 200, &body);
+            }
+        });
+        let ca = CodeAssist::new_at(
+            ca_config(format!("http://{address}")),
+            dir.path().to_path_buf(),
+            format!("http://{address}/token"),
+        )
+        .unwrap();
+        if stream {
+            ca.complete_stream(&sample_request(), &mut |_| {})
+        } else {
+            ca.complete(&sample_request())
+        }
+    };
+    for stream in [false, true] {
+        assert_eq!(
+            run(json!({"parts": [{"text": "partial"}]}), stream)
+                .unwrap()
+                .text
+                .as_deref(),
+            Some("partial\n[output truncated: max_tokens limit reached]")
+        );
+        for unusable in [
+            json!({"role": "model"}),
+            json!({"parts": [{"text": "plan", "thought": true}]}),
+            json!({"parts": [{"functionCall": {"name": "read_file", "args": {"path": "a"}}}]}),
+        ] {
+            match run(unusable.clone(), stream) {
+                Err(ModelError::Truncated { usage, .. }) => assert_eq!(usage.output_tokens, 500),
+                other => panic!("stream {stream}, {unusable}: {other:?}"),
+            }
+        }
+    }
+}

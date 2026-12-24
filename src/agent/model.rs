@@ -32,6 +32,29 @@ pub const OPENAI_REASONING_TAG: &str = "openai-reasoning:";
 /// Appended to answer text that the provider cut at the output limit.
 pub(crate) const TRUNC_NOTE: &str = "\n[output truncated: max_tokens limit reached]";
 
+/// Rejects an answer that the provider cut at the output limit when nothing usable is left. A tool
+/// call in a cut answer can be incomplete even when its JSON parses, so it is rejected instead of
+/// run. A cut answer without text is no answer.
+pub(crate) fn check_truncation(
+    truncated: bool,
+    has_tools: bool,
+    has_text: bool,
+    usage: &Usage,
+) -> Result<(), ModelError> {
+    if !truncated || (has_text && !has_tools) {
+        return Ok(());
+    }
+    let message = if has_tools {
+        "tool call truncated: max_tokens limit reached; send smaller arguments"
+    } else {
+        "answer truncated before any text: max_tokens limit reached"
+    };
+    Err(ModelError::Truncated {
+        message: message.into(),
+        usage: usage.clone(),
+    })
+}
+
 impl ToolCall {
     /// The Gemini thought signature, ignoring Anthropic thinking and OpenAI reasoning data stored
     /// in the same slot (possible after a mid-session provider switch).

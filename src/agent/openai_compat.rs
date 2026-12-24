@@ -1,5 +1,6 @@
 use super::model::{
-    CancelToken, Model, ModelError, Request, Response, StreamChunk, ToolCall, Usage, TRUNC_NOTE,
+    check_truncation, CancelToken, Model, ModelError, Request, Response, StreamChunk, ToolCall,
+    Usage, TRUNC_NOTE,
 };
 use super::session::RequestPacer;
 use super::sse::{
@@ -247,9 +248,7 @@ impl OpenAiCompat {
                     "provider stream ended with finish_reason=error".into(),
                 ));
             }
-            if reason == "length" && !accum.raw.ends_with(TRUNC_NOTE) {
-                accum.raw.push_str(TRUNC_NOTE);
-            }
+            accum.truncated |= reason == "length";
             accum.finished |= !reason.is_empty();
         }
         apply_openai_usage(&value, &mut accum.usage);
@@ -331,6 +330,7 @@ impl OpenAiCompat {
                         calls: BTreeMap::new(),
                         usage: Usage::default(),
                         finished: false,
+                        truncated: false,
                         redact: RedactTail::new(&active_key),
                         reasoning_redact: RedactTail::new(&active_key),
                     };
@@ -380,6 +380,7 @@ impl OpenAiCompat {
                         accum.reasoning,
                         accum.calls,
                         accum.usage,
+                        accum.truncated,
                     );
                 }
                 None => return Err(ModelError::Network("unexpected end of response".into())),
@@ -662,6 +663,7 @@ struct StreamAccum {
     calls: BTreeMap<u64, PartialTool>,
     usage: Usage,
     finished: bool,
+    truncated: bool,
     redact: RedactTail,
     reasoning_redact: RedactTail,
 }
@@ -675,6 +677,17 @@ fn parse_chat_completion(value: &Value, req: &Request) -> Result<Response, Model
         .and_then(Value::as_str)
         .filter(|text| !text.is_empty())
         .map(str::to_owned);
+    let mut usage = Usage::default();
+    apply_openai_usage(value, &mut usage);
+    let truncated = value
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("length");
+    let has_tools = message
+        .get("tool_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    check_truncation(truncated, has_tools, text.is_some(), &usage)?;
     let mut calls = Vec::new();
     let reasoning = message
         .get("reasoning_content")
@@ -696,14 +709,9 @@ fn parse_chat_completion(value: &Value, req: &Request) -> Result<Response, Model
             )?);
         }
     }
-    let finish_reason = value
-        .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str);
-    if finish_reason == Some("length") {
+    if truncated {
         text.get_or_insert_default().push_str(TRUNC_NOTE);
     }
-    let mut usage = Usage::default();
-    apply_openai_usage(value, &mut usage);
     finish_response(text, calls, usage)
 }
 
@@ -751,11 +759,16 @@ fn finish_response(
 
 fn assemble_stream(
     req: &Request,
-    raw_text: String,
+    mut raw_text: String,
     reasoning: String,
     calls: BTreeMap<u64, PartialTool>,
     usage: Usage,
+    truncated: bool,
 ) -> Result<Response, ModelError> {
+    check_truncation(truncated, !calls.is_empty(), !raw_text.is_empty(), &usage)?;
+    if truncated {
+        raw_text.push_str(TRUNC_NOTE);
+    }
     let text = (!raw_text.is_empty()).then_some(raw_text);
     let mut tool_calls = Vec::with_capacity(calls.len());
     let reasoning_tag = (!reasoning.is_empty())

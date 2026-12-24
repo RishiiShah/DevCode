@@ -1,5 +1,6 @@
 use super::model::{
-    CancelToken, Model, ModelError, Request, Response, Role, StreamChunk, ToolCall, Usage,
+    check_truncation, CancelToken, Model, ModelError, Request, Response, Role, StreamChunk,
+    ToolCall, Usage, TRUNC_NOTE,
 };
 use super::session::RequestPacer;
 use super::sse::{
@@ -698,7 +699,13 @@ fn empty_ca_error(finish_reason: Option<&str>) -> ModelError {
     }
 }
 
-fn finish_ca_stream(state: CaStreamState) -> Result<Response, ModelError> {
+fn finish_ca_stream(mut state: CaStreamState) -> Result<Response, ModelError> {
+    let truncated = state.finish_reason.as_deref() == Some("MAX_TOKENS");
+    let has_text = !state.text.is_empty();
+    check_truncation(truncated, !state.calls.is_empty(), has_text, &state.usage)?;
+    if truncated {
+        state.text.push_str(TRUNC_NOTE);
+    }
     let text = (!state.text.is_empty()).then_some(state.text);
     if text.is_none() && state.calls.is_empty() {
         return Err(empty_ca_error(state.finish_reason.as_deref()));
@@ -715,10 +722,15 @@ fn parse_ca_response(value: &Value, req: &Request) -> Result<Response, ModelErro
     let finish_reason = resp
         .pointer("/candidates/0/finishReason")
         .and_then(Value::as_str);
+    let truncated = finish_reason == Some("MAX_TOKENS");
+    let mut usage = Usage::default();
+    apply_code_assist_usage(resp, &mut usage);
     let parts = resp
         .pointer("/candidates/0/content/parts")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ModelError::FormatError("missing candidate parts".into()))?;
+        .and_then(Value::as_array);
+    // An answer that was cut while thinking can have no parts at all.
+    check_truncation(truncated, false, parts.is_some(), &usage)?;
+    let parts = parts.ok_or_else(|| ModelError::FormatError("missing candidate parts".into()))?;
     let mut text = String::new();
     let mut calls = Vec::new();
     for part in parts {
@@ -731,12 +743,14 @@ fn parse_ca_response(value: &Value, req: &Request) -> Result<Response, ModelErro
             calls.push(parse_function_call(part, fc, req, calls.len())?);
         }
     }
+    check_truncation(truncated, !calls.is_empty(), !text.is_empty(), &usage)?;
+    if truncated {
+        text.push_str(TRUNC_NOTE);
+    }
     let text = (!text.is_empty()).then_some(text);
     if text.is_none() && calls.is_empty() {
         return Err(empty_ca_error(finish_reason));
     }
-    let mut usage = Usage::default();
-    apply_code_assist_usage(resp, &mut usage);
     Ok(Response {
         text,
         tool_calls: calls,

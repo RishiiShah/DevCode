@@ -563,3 +563,52 @@ fn cancel_aborts_stalled_stream_immediately() {
     assert!(matches!(err, ModelError::Cancelled), "got {err}");
     assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
 }
+
+#[test]
+fn length_stop_marks_text_and_rejects_answers_without_usable_content() {
+    let usage = json!({"prompt_tokens": 10, "completion_tokens": 500});
+    let run = |message: Value, stream: bool| {
+        let reply = if stream {
+            Reply::Sse(vec![
+                data_event(json!({"choices": [{"delta": message}]})),
+                data_event(
+                    json!({"choices": [{"delta": {}, "finish_reason": "length"}], "usage": usage}),
+                ),
+                done_event(),
+            ])
+        } else {
+            Reply::Bytes {
+                status: 200,
+                content_type: "application/json",
+                body: json!({"choices": [{"message": message, "finish_reason": "length"}], "usage": usage})
+                    .to_string(),
+            }
+        };
+        let model = OpenAiCompat::new(config(serve(vec![reply]).0)).unwrap();
+        if stream {
+            model.complete_stream(&request(), &mut |_| {})
+        } else {
+            model.complete(&request())
+        }
+    };
+    for stream in [false, true] {
+        assert_eq!(
+            run(json!({"content": "partial"}), stream)
+                .unwrap()
+                .text
+                .as_deref(),
+            Some("partial\n[output truncated: max_tokens limit reached]")
+        );
+        for unusable in [
+            json!({"content": "", "reasoning_content": "plan"}),
+            // Arguments that happen to parse can still be cut short.
+            json!({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read", "arguments": "{}"}}]}),
+            json!({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "read", "arguments": "{\"pa"}}]}),
+        ] {
+            match run(unusable.clone(), stream) {
+                Err(ModelError::Truncated { usage, .. }) => assert_eq!(usage.output_tokens, 500),
+                other => panic!("stream {stream}, {unusable}: {other:?}"),
+            }
+        }
+    }
+}

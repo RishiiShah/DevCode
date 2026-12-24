@@ -1,6 +1,6 @@
 use super::model::{
-    CancelToken, Message, Model, ModelError, Request, Response, Role, StreamChunk, ToolCall, Usage,
-    ANTHROPIC_THINKING_TAG, TRUNC_NOTE,
+    check_truncation, CancelToken, Message, Model, ModelError, Request, Response, Role,
+    StreamChunk, ToolCall, Usage, ANTHROPIC_THINKING_TAG, TRUNC_NOTE,
 };
 use super::session::RequestPacer;
 use super::sse::{
@@ -49,30 +49,11 @@ struct StreamState {
     stop_reason: Option<String>,
 }
 
-/// True when the provider cut the answer. A tool call in a cut answer can be incomplete even
-/// when its JSON parses, so it is rejected instead of run. A cut answer without text is no answer.
-fn check_truncation(
-    stop_reason: Option<&str>,
-    has_tools: bool,
-    has_text: bool,
-    usage: &Usage,
-) -> Result<bool, ModelError> {
-    let truncated = matches!(
+fn cut_short(stop_reason: Option<&str>) -> bool {
+    matches!(
         stop_reason,
         Some("max_tokens" | "model_context_window_exceeded")
-    );
-    if truncated && (has_tools || !has_text) {
-        let message = if has_tools {
-            "tool call truncated: max_tokens limit reached; send smaller arguments"
-        } else {
-            "answer truncated before any text: max_tokens limit reached"
-        };
-        return Err(ModelError::Truncated {
-            message: message.into(),
-            usage: usage.clone(),
-        });
-    }
-    Ok(truncated)
+    )
 }
 
 impl StreamState {
@@ -424,8 +405,9 @@ impl Anthropic {
             parsed_usage.apply_usage_obj(usage);
         }
         let usage = parsed_usage.to_usage();
-        let truncated = check_truncation(
-            value.get("stop_reason").and_then(Value::as_str),
+        let truncated = cut_short(value.get("stop_reason").and_then(Value::as_str));
+        check_truncation(
+            truncated,
             blocks.iter().any(|block| block["type"] == "tool_use"),
             blocks
                 .iter()
@@ -768,12 +750,14 @@ impl Anthropic {
         req: &Request,
     ) -> Result<Response, ModelError> {
         let usage = state.to_usage();
-        if check_truncation(
-            state.stop_reason.as_deref(),
+        let truncated = cut_short(state.stop_reason.as_deref());
+        check_truncation(
+            truncated,
             !state.tools.is_empty(),
             !state.text.is_empty(),
             &usage,
-        )? {
+        )?;
+        if truncated {
             state.text.push_str(TRUNC_NOTE);
         }
         let mut calls = Vec::new();
