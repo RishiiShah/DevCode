@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -236,12 +238,12 @@ fn plain_repl_rejects_unknown_slash_commands_without_prompting() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // Like the TUI, a line that starts with a path is also a command. /tools stays a prompt.
+    // /tools stays a prompt.
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(b"/help\n  /rollback 2\n/diff now\n/usr/bin/x fails\n/tools\n/exit\n")
+        .write_all(b"/help\n  /rollback 2\n/diff now\n/tools\n/exit\n")
         .unwrap();
     let (done_tx, done_rx) = mpsc::channel();
     let watcher = std::thread::spawn(move || {
@@ -261,7 +263,7 @@ fn plain_repl_rejects_unknown_slash_commands_without_prompting() {
     );
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for command in ["/help", "/rollback 2", "/diff now", "/usr/bin/x fails"] {
+    for command in ["/help", "/rollback 2", "/diff now"] {
         assert!(
             stderr.contains(&format!("unknown command {command}")),
             "{command}: {stderr}"
@@ -269,4 +271,40 @@ fn plain_repl_rejects_unknown_slash_commands_without_prompting() {
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ask tools"), "{stdout}");
+}
+
+#[test]
+fn plain_repl_sends_a_line_that_starts_with_a_path_to_the_model() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let answer = json!({"choices":[{"message":{"content":"path answer"}}]}).to_string();
+    let (base, requests) = common::scripted_server(vec![(200, answer)]);
+    std::fs::write(settings.path().join("settings.json"), json!({
+        "provider":{"kind":"openai_compat","base_url":base,"api_key_env":"","model":"test","context_window":16384}
+    }).to_string()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .env("DEVCODE_STREAM", "0")
+        .args(["--plain", "--profile", "ask"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"/usr/lib/foo.so fails to load\n/exit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("unknown command"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("path answer"), "{stdout}");
+    let sent = String::from_utf8_lossy(&requests.lock().unwrap()[0]).into_owned();
+    assert!(sent.contains("/usr/lib/foo.so fails to load"), "{sent}");
 }

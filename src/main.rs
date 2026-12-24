@@ -279,8 +279,8 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
             println!("{}", session.format_usage());
             true
         }
-        // `/tools` is a local inventory prompt. Like the TUI, any other slash line is a command.
-        _ if cmd.starts_with('/') && line.trim() != "/tools" => {
+        // `/tools` is a local inventory prompt. A second slash makes the word a path, not a command.
+        _ if cmd.starts_with('/') && !cmd[1..].contains('/') && line.trim() != "/tools" => {
             eprintln!(
                 "unknown command {}; use /ask /plan /build /connect /connections /provider /model /effort /tasks /tools /compact /export /fork /diff /usage /exit",
                 line.trim()
