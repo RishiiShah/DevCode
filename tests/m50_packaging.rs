@@ -37,7 +37,7 @@ fn prepare_release_generates_checksums_and_pins_public_key_and_rejects_bad_input
         Command::new("sh")
             .arg(root.join("packaging/prepare-release.sh"))
             .arg(&pub_file)
-            .arg("v0.1.0-beta.1")
+            .arg("v0.1.0-beta.2")
             .env(
                 "DEVCODE_RELEASE_KEY_SHA256",
                 format!("{:x}", Sha256::digest(key.as_bytes())),
@@ -58,7 +58,7 @@ fn prepare_release_generates_checksums_and_pins_public_key_and_rejects_bad_input
     let invalid_tag = Command::new("sh")
         .arg(root.join("packaging/prepare-release.sh"))
         .arg(work.join("test.pub"))
-        .arg("../v0.1.0-beta.1")
+        .arg("../v0.1.0-beta.2")
         .current_dir(work)
         .output()
         .unwrap();
@@ -80,9 +80,9 @@ fn prepare_release_generates_checksums_and_pins_public_key_and_rejects_bad_input
     );
     let sums = fs::read_to_string(work.join("SHA256SUMS")).unwrap();
     assert_eq!(sums.lines().count(), 3, "{sums}");
-    assert_eq!(sums.lines().next(), Some("# devcode-release v0.1.0-beta.1"));
+    assert_eq!(sums.lines().next(), Some("# devcode-release v0.1.0-beta.2"));
     let installer = fs::read_to_string(work.join("install.sh")).unwrap();
     assert!(installer.contains(key));
     assert!(!installer.contains("@MINISIGN_PUBLIC_KEY@"));
-    assert!(installer.contains("VERSION='v0.1.0-beta.1'"));
+    assert!(installer.contains("VERSION='v0.1.0-beta.2'"));
 }

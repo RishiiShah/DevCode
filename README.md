@@ -2,23 +2,25 @@
 
 DevCode is a terminal coding agent. Ask questions about a repository, review proposed edits, run tests, and roll back changes.
 
-[Latest beta](https://github.com/RishiiShah/DevCode/releases/tag/v0.1.0-beta.1) · [Try it](#quickstart) · [Configure tests](#configuration) · [Report a problem](https://github.com/RishiiShah/DevCode/issues/new)
+[Latest beta](https://github.com/RishiiShah/DevCode/releases/tag/v0.1.0-beta.2) · [Try it](#quickstart) · [Configure tests](#configuration) · [Report a problem](https://github.com/RishiiShah/DevCode/issues/new)
 
 ## Install
 
-**v0.1.0-beta.1 builds from source** on Apple Silicon macOS and ARM64 Linux with glibc. You don’t need to clone this repository. Install [stable Rust and Cargo](https://www.rust-lang.org/tools/install) and Git first.
+**v0.1.0-beta.2 builds from source** on Apple Silicon macOS and ARM64 Linux with glibc. You don’t need to clone this repository. Install [stable Rust and Cargo](https://www.rust-lang.org/tools/install) and Git first.
 
 - **macOS** — Run `xcode-select --install` if you don’t have the Command Line Tools.
 - **Debian or Ubuntu** — Run `sudo apt install build-essential git pkg-config libdbus-1-dev`. Other Linux distributions need equivalent D-Bus development headers and build tools.
 
 ```sh
 cargo install --locked --git https://github.com/RishiiShah/DevCode.git \
-  --tag v0.1.0-beta.1 --root "$HOME/.local/share/devcode-beta" devcode
+  --tag v0.1.0-beta.2 --root "$HOME/.local/share/devcode-beta" devcode
 export PATH="$HOME/.local/share/devcode-beta/bin:$PATH"
 devcode --version
 ```
 
-Expect `devcode 0.1.0-beta.1`. To keep `devcode` available in new terminals, add the `export PATH` line to `~/.zshrc` or `~/.bashrc`.
+To upgrade from beta.1 installed with Cargo, rerun the commands above.
+
+Expect `devcode 0.1.0-beta.2`. To keep `devcode` available in new terminals, add the `export PATH` line to `~/.zshrc` or `~/.bashrc`.
 
 ## Quickstart
 

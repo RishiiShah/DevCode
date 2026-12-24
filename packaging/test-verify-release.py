@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "packaging/verify-release.py"
-TAG = "v0.1.0-beta.1"
+TAG = "v0.1.0-beta.2"
 
 
 class ReleaseVerification(unittest.TestCase):

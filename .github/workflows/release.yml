@@ -3,8 +3,8 @@ name: release
 # Binary-only beta. A tag stages a draft for offline signing and owner approval.
 on:
   push:
-    # The first beta ships as source only, without a binary draft.
-    tags: ["v*", "!v0.1.0-beta.1"]
+    # These betas ship as source only, without binary drafts.
+    tags: ["v*", "!v0.1.0-beta.1", "!v0.1.0-beta.2"]
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ jobs:
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, host: Linux-aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Require native runner and matching tag
         run: |
           set -eu
@@ -57,7 +57,7 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: devcode-${{ matrix.target }}.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: binary-${{ matrix.target }}
           path: devcode-${{ matrix.target }}.tar.gz*
@@ -70,8 +70,8 @@ jobs:
       contents: write
       attestations: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
         with:
           merge-multiple: true
           path: dist
