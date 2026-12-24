@@ -26,6 +26,9 @@ fn api_root(base_url: &str) -> String {
     }
 }
 
+/// The output limit for models without catalog data and for non-streaming requests.
+const FALLBACK_MAX_TOKENS: u64 = 4096;
+
 struct ToolSlot {
     id: Option<String>,
     name: Option<String>,
@@ -366,7 +369,6 @@ impl Anthropic {
                 "high" => Some(10000u32),
                 _ => None,
             });
-        const FALLBACK_MAX_TOKENS: u64 = 4096;
         let limit = if resolved.max_output_known {
             // The prompt and the answer share the context window.
             let room = resolved.context_window.saturating_sub(total_tokens);
@@ -500,7 +502,16 @@ impl Anthropic {
         req: &Request,
         cancel: Option<&CancelToken>,
     ) -> Result<Response, ModelError> {
-        let body = self.request_body(req)?;
+        let mut body = self.request_body(req)?;
+        // A non-streaming reply sends no byte before it is complete. A long one would exceed the
+        // read timeout, and each retry is billed again. An explicit `max_tokens` still wins.
+        if !self.config.extra_body.contains_key("max_tokens") {
+            let thinking = body.pointer("/thinking/budget_tokens");
+            let cap = thinking.and_then(Value::as_u64).unwrap_or(0) + FALLBACK_MAX_TOKENS;
+            if body["max_tokens"].as_u64().is_some_and(|max| max > cap) {
+                body["max_tokens"] = json!(cap);
+            }
+        }
         let beta = self.effective_beta(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
         let mut resolved = self.auth.current().map_err(ModelError::Other)?;

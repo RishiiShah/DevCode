@@ -325,6 +325,40 @@ fn truncation_without_text_is_not_a_final_answer() {
 }
 
 #[test]
+fn non_streaming_requests_keep_a_low_output_cap() {
+    let answer = r#"{"content":[{"type":"text","text":"done"}]}"#;
+    let sent_caps = |extra: serde_json::Value| {
+        // HTTP 400 on the streaming request falls back to a non-streaming one.
+        let (url, requests) = scripted_server(vec![(400, "{}".into()), (200, answer.into())]);
+        let mut cfg = config(url);
+        cfg.model = "claude-sonnet-4-5".into();
+        cfg.context_window = 200_000;
+        cfg.extra_body = serde_json::from_value(extra).unwrap();
+        Anthropic::new(cfg)
+            .unwrap()
+            .complete(&tool_request())
+            .unwrap();
+        let captured = requests.lock().unwrap();
+        captured
+            .iter()
+            .map(|raw| {
+                let raw = String::from_utf8_lossy(raw);
+                let body: serde_json::Value =
+                    serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+                (body["stream"] == true, body["max_tokens"].as_u64().unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let caps = sent_caps(serde_json::json!({}));
+    assert_eq!(caps, [(true, 32_000), (false, 4_096)]);
+    // The thinking budget must stay below max_tokens.
+    let caps = sent_caps(serde_json::json!({"reasoning_effort": "medium"}));
+    assert_eq!(caps, [(true, 32_000), (false, 8_192)]);
+    let caps = sent_caps(serde_json::json!({"max_tokens": 9_000}));
+    assert_eq!(caps, [(true, 9_000), (false, 9_000)]);
+}
+
+#[test]
 fn output_limit_comes_from_the_model_catalog_when_known() {
     let max_tokens = |model: &str, window: u64, prompt: &str| {
         let mut cfg = config("http://localhost".into());
