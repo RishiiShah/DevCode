@@ -202,7 +202,7 @@ mod backoff_tests {
     }
 }
 
-/// Newest tool outputs that `age_tool_outputs` always keeps verbatim.
+/// Newest tool outputs that `age_tool_outputs` always keeps verbatim, besides unseen ones.
 const RECENT_KEEP: usize = 2;
 const AGE_MIN_BYTES: usize = 600;
 
@@ -249,7 +249,12 @@ fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
     if tool_positions.len() <= RECENT_KEEP {
         return messages.to_vec();
     }
-    let cutoff = tool_positions[tool_positions.len() - RECENT_KEEP];
+    // The model has not seen the results that follow its last message, however many there are.
+    let last_assistant = messages
+        .iter()
+        .rposition(|m| m.role == Role::Assistant)
+        .unwrap_or(0);
+    let cutoff = tool_positions[tool_positions.len() - RECENT_KEEP].min(last_assistant);
 
     // Pair each Role::Tool message with its matching preceding tool call by FIFO
     // occurrence per id, so repeated tool-call IDs across turns never overwrite
@@ -328,6 +333,41 @@ fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod aging_tests {
+    use super::{age_tool_outputs, Message};
+    use crate::agent::ToolCall;
+
+    #[test]
+    fn results_the_model_has_not_seen_are_never_aged() {
+        let read = |id: &str| ToolCall {
+            id: id.into(),
+            name: "read_file".into(),
+            arguments: format!(r#"{{"path":"{id}.txt"}}"#),
+            thought_signature: None,
+        };
+        let output = |id: &str| Message::tool(format!("{id} line\n").repeat(200), id);
+        let ids = ["r1", "r2", "r3", "r4"];
+        let mut messages = vec![
+            Message::user("read four files"),
+            Message::assistant("", ids.map(read).to_vec()),
+        ];
+        messages.extend(ids.map(output));
+        // A note from the loop after the batch does not make the results old.
+        messages.push(Message::user("Note: try a different target."));
+        assert!(age_tool_outputs(&messages) == messages);
+
+        messages.push(Message::assistant("", vec![read("r5")]));
+        messages.push(output("r5"));
+        let aged: Vec<bool> = age_tool_outputs(&messages)
+            .iter()
+            .filter(|m| m.tool_call_id.is_some())
+            .map(|m| m.content.starts_with("[aged "))
+            .collect();
+        assert_eq!(aged, [true, true, true, false, false]);
+    }
 }
 
 fn compute_diff_sha(changes: &[(std::path::PathBuf, String, String)]) -> String {
