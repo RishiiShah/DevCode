@@ -321,6 +321,9 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             {
                 return CommandCheck::Ask("rg --pre executes a preprocessor".into());
             }
+            "env" => {
+                return CommandCheck::Ask("env -S runs a command line held in one string".into());
+            }
             "tee" => {
                 for arg in words.iter().skip(1) {
                     if !arg.starts_with('-') && is_protected_path(arg, root, guard_set) {
@@ -460,6 +463,7 @@ fn binary_name(word: &str) -> &str {
 fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
     let mut commands = Vec::new();
     let mut wrapped = false;
+    let mut env = false;
     let mut after_option = false;
     for (i, word) in words.iter().enumerate() {
         // The shell drops the backslash in `\rm`, which only bypasses aliases.
@@ -480,8 +484,10 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
                 | "{"
                 | "}"
                 | "!"
+                | "function"
         );
-        if assignment || keyword {
+        let function_name = i > 0 && words[i - 1] == "function";
+        if assignment || keyword || function_name {
             after_option = false;
             continue;
         }
@@ -490,11 +496,16 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
             if matches!(word.as_str(), "-v" | "-V") && words[i - 1] == "command" {
                 break;
             }
+            if env && is_env_split_option(&word) {
+                // No other word list starts with `env`, so this one asks for approval.
+                commands.push(vec!["env".to_string()]);
+            }
             after_option = true;
             continue;
         }
-        // The duration of `timeout`, or a numeric option value.
-        if wrapped && word.starts_with(|c: char| c.is_ascii_digit()) {
+        // The duration of `timeout` (`5` or `.5`), or a numeric option value.
+        let number = word.strip_prefix('.').unwrap_or(&word);
+        if wrapped && number.starts_with(|c: char| c.is_ascii_digit()) {
             after_option = false;
             continue;
         }
@@ -513,6 +524,7 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
                 | "timeout"
         ) {
             wrapped = true;
+            env = binary_name(&word) == "env";
             after_option = false;
             continue;
         }
@@ -525,6 +537,15 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
         after_option = false;
     }
     commands
+}
+
+/// True for `-S`, alone or in a cluster such as `-iS`, and for `--split-string`, which GNU `env`
+/// accepts in shortened form.
+fn is_env_split_option(word: &str) -> bool {
+    word.starts_with("--s")
+        || word
+            .trim_start_matches(['-', 'i', '0', 'v'])
+            .starts_with('S')
 }
 
 /// Splits a subcommand at unquoted parentheses, so subshell contents are checked as commands.
