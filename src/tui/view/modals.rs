@@ -780,6 +780,8 @@ fn help_sheet_lines() -> Vec<Line<'static>> {
         row("/export PATH", cmd_style, "Export a conversation"),
         row("/diff", cmd_style, "Review workspace changes"),
         row("/resume [ID]", cmd_style, "Continue a saved conversation"),
+        row("/tree", cmd_style, "Browse and switch branches"),
+        row("/rewind [TURN]", cmd_style, "Return to an earlier prompt"),
         row(
             "/rollback [N]",
             cmd_style,
@@ -818,6 +820,13 @@ fn help_sheet_lines() -> Vec<Line<'static>> {
             cmd_style,
             "Background processes or .devcode.json",
         ),
+        row(
+            "/theme  /statusline",
+            cmd_style,
+            "Choose colors or status line items",
+        ),
+        row("/vim [on|off]", cmd_style, "Toggle Vim composer keys"),
+        row("/help  /exit", cmd_style, "Show this reference or quit"),
         Line::styled("", Style::new().bg(bg)),
         Line::styled("SHORTCUTS", sec),
         row("Ctrl-K", key_style, "Searchable command palette"),
@@ -839,6 +848,17 @@ fn help_sheet_lines() -> Vec<Line<'static>> {
             "History navigation while typing",
         ),
         row("Ctrl-R", key_style, "Search recent saved prompts"),
+        row("@", key_style, "Mention a workspace file"),
+        row("Ctrl-V", key_style, "Attach a clipboard image"),
+        row("Ctrl-G", key_style, "Edit the draft in VISUAL or EDITOR"),
+        row(
+            "Ctrl-A/E  Ctrl-W/U",
+            key_style,
+            "Go to start/end, delete word/draft",
+        ),
+        row("Esc", key_style, "Clear the draft or cancel the run"),
+        row("Esc Esc", key_style, "Rewind when idle with no draft"),
+        row("Ctrl-C  Ctrl-D", key_style, "Cancel the run or quit"),
         row(
             "PgUp/PgDn  Ctrl-End",
             key_style,
@@ -1002,10 +1022,28 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
 #[test]
 fn help_sheet_documents_the_main_shortcuts() {
     let text: Vec<String> = help_sheet_lines().iter().map(Line::to_string).collect();
-    for shortcut in ["Ctrl-K", "Shift+Enter", "Ctrl-P", "Shift+Tab"] {
+    for shortcut in [
+        "Ctrl-K",
+        "Shift+Enter",
+        "Ctrl-P",
+        "Shift+Tab",
+        "@",
+        "Ctrl-V",
+        "Ctrl-G",
+        "Ctrl-C",
+        "Ctrl-D",
+        "Esc Esc",
+    ] {
         assert!(
             text.iter().any(|line| line.contains(shortcut)),
             "{shortcut}"
+        );
+    }
+    for command in crate::tui::app::slash_command_items() {
+        assert!(
+            text.iter()
+                .any(|line| line.split_whitespace().any(|word| word == *command)),
+            "{command}"
         );
     }
 }
