@@ -53,6 +53,8 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - ATSE-1006-FUTURE defines deferred work. This section covers current scope only.
 
+2026-12-23 · Leftover fixes: created and managed-process dependency checks, cut-reply handling, complete `/help`, plain-mode exit codes, Windows browser opener, three stale files removed. Offline `fmt`, `clippy` and tests pass.
+
 2026-12-23 · Cleanup on `chore/cleanup`: removed redundant code (`src/` net -859 lines), fixed bugs found on the way, and removed the dependency auto-undo from the fixes below (data-loss risk). Offline `fmt`, `clippy` and tests pass (788 pass, 6 ignored). Linux, Windows and live providers unchecked.
 
 2026-12-23 · Bug hunt high and medium fixes (2 high, 12 medium): rollback timestamps, aged re-reads, atomic writes, incomplete and over-budget manifests, shell wrappers, outage keys, dependency prompts, failed-turn usage, Anthropic truncation, gate artifact rule, `--skip-tests`, plain REPL slash commands. Offline `fmt`, `clippy` and tests pass (773 pass, 6 ignored). Low findings, Linux, Windows and live providers remain open.
