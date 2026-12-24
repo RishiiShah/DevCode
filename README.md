@@ -1,39 +1,57 @@
 # DevCode
 
-**DevCode** is a terminal coding agent. Ask questions about a project, review proposed edits, run checks, and roll back changes.
+DevCode is a terminal coding agent. Ask questions about a repository, review proposed edits, run tests, and roll back changes.
 
----
+[Latest beta](https://github.com/RishiiShah/DevCode/releases/tag/v0.1.0-beta.1) · [Try it](#quickstart) · [Configure tests](#configuration) · [Report a problem](https://github.com/RishiiShah/DevCode/issues/new)
 
-## Try the source beta
+## Install
 
-[DevCode v0.1.0-beta.1](https://github.com/RishiiShah/DevCode/releases/tag/v0.1.0-beta.1) is available for testing from source. Use a current stable Rust toolchain, Git and platform build tools. On Debian or Ubuntu, install `build-essential`, `pkg-config` and `libdbus-1-dev` first.
+**v0.1.0-beta.1 builds from source** on Apple Silicon macOS and ARM64 Linux with glibc. You don’t need to clone this repository. Install [stable Rust and Cargo](https://www.rust-lang.org/tools/install) and Git first.
+
+- **macOS** — Run `xcode-select --install` if you don’t have the Command Line Tools.
+- **Debian or Ubuntu** — Run `sudo apt install build-essential git pkg-config libdbus-1-dev`. Other Linux distributions need equivalent D-Bus development headers and build tools.
 
 ```sh
-cargo install --locked --git https://github.com/RishiiShah/DevCode.git --tag v0.1.0-beta.1 --root "$HOME/.local/share/devcode-beta" devcode
+cargo install --locked --git https://github.com/RishiiShah/DevCode.git \
+  --tag v0.1.0-beta.1 --root "$HOME/.local/share/devcode-beta" devcode
 export PATH="$HOME/.local/share/devcode-beta/bin:$PATH"
 devcode --version
 ```
 
-Try a disposable project first. Prompts and tool output can reach your model provider, which may charge for usage. Review permissions and commands before approving them. Keep secrets out of the workspace.
-
-Remove this installation with `cargo uninstall --root "$HOME/.local/share/devcode-beta" devcode`. Report [issues](https://github.com/RishiiShah/DevCode/issues) with your OS, DevCode version, reproduction steps and sanitized output.
+Expect `devcode 0.1.0-beta.1`. To keep `devcode` available in new terminals, add the `export PATH` line to `~/.zshrc` or `~/.bashrc`.
 
 ## Quickstart
 
-On Linux, install `pkg-config` and D-Bus development headers (`libdbus-1-dev` on Debian or Ubuntu) first. Release binaries require glibc and `libdbus-1.so.3`.
+Start in **read-only mode**. DevCode can search and read files in this mode, but it can’t edit them or run shell commands. Prompts and tool output may reach your model provider, which may charge for usage. Open a terminal in a project folder without secrets.
 
-On macOS or Linux, install from this checkout with `cargo install --locked --path .`.
+```sh
+devcode --profile ask
+```
 
-1. Open your project directory and run `devcode`.
-2. Run `/connect` and paste an API key into the masked prompt. New installs default to NVIDIA NIM. To use another provider, run `/provider`, choose one, then run `/connect`. Existing keys from supported environment variables or saved accounts work automatically.
-3. Type a prompt and press Enter. Try `/ask` followed by `Where is the retry logic?` for a read-only first run.
+1. **Connect a model.** Type `/connect`, choose a provider, and enter your key at the masked prompt. NVIDIA NIM is the default. If you already set `NVIDIA_API_KEY` or saved a key, skip this step. See [Accounts and keys](#accounts-and-keys) for storage options.
+2. **Ask a question.** Try `Where does this project start? Show me the entry point and the command to run its tests.` Check the answer against the files DevCode names.
+3. **Explore the controls.** Use `/model` to choose a model, `/help` for shortcuts, or `/exit` to quit.
+
+Prefer a single command after connecting? Run this from your project directory.
+
+```sh
+devcode --profile ask "Explain the test setup and cite the relevant files."
+```
+
+**Ready to edit?** Start on a clean Git branch. Switch to `/build`, run `/init` to create [test settings](#configuration), and review the suggested command. Review proposed edits and commands before approving them.
+
+### Troubleshooting and removal
+
+- **Command not found** — Run `"$HOME/.local/share/devcode-beta/bin/devcode" --version`. If that works, repeat the PATH step above.
+- **No model connected** — Use `/connections` to list saved providers, `/connect` to add one, and `/provider` to switch between them.
+- **Uninstall** — Run `cargo uninstall --root "$HOME/.local/share/devcode-beta" devcode` and remove the PATH line if you added it.
+- **Found a bug?** [Open an issue](https://github.com/RishiiShah/DevCode/issues/new) with your OS, DevCode version, steps to reproduce, and sanitized output. Omit API keys and private code.
 
 ### Terminal workflows
 
 ```sh
 devcode -C ~/projects/app                    # Start in another directory
 devcode -c                                   # Continue latest chat in current directory
-devcode --profile ask "Explain the test setup"
 { printf 'Review this diff for regressions.\n'; git diff; } | devcode --profile ask -
 ```
 
@@ -67,7 +85,7 @@ Specifications live under [`docs/`](docs/) in the **ATSE-1000 series**. Each fac
 | [MVP plan](docs/mvp.md) | `ATSE-1005-MVP` | Per-task deliverables and acceptance |
 | [Work tracker](TODO.md) | `ATSE-1004-TODO` | Status and open work |
 | [Future scope](docs/futurescope.md) | `ATSE-1006-FUTURE` | Deferred and excluded scope |
-| [Peer catalog](references/README.md) | `ATSE-1003-REF` | Peer source locations and licenses |
+| [Harness comparison](docs/research/harness-comparison.md) | Research | Peer workflows and benchmark results |
 
 ## Dynamic Policy Profiles
 
@@ -140,20 +158,15 @@ On Debian 13, KeePassXC 2.7.10 can [crash during startup with `--pw-stdin`](http
 
 An explicit `auth switch` or `/connect NAME:alias` wins over the environment variable named by `api_key_env`. The stored default key comes next.
 
-## Install
+## Building a local checkout
 
-Install from a checkout with a Rust toolchain.
+Contributors can run `cargo install --locked --path .` from the repository root. For the published beta, use the [tagged installation](#install) above.
 
-```sh
-cargo install --locked --path .
-```
+Signed binaries, Homebrew, Python packages, Windows and x86_64 releases are deferred. See [packaging](packaging/README.md) for details.
 
-The beta targets Apple Silicon macOS and glibc Linux ARM64. Signed binaries and the installer are deferred.
 DevCode is licensed under [Apache-2.0](LICENSE). See [third-party notices](devcode-THIRD-PARTY-NOTICES.txt).
-Homebrew, Python packages, Windows and x86_64 releases remain deferred.
-See [packaging](packaging/README.md) for signing and installation procedures.
 
-### Configuration
+## Configuration
 
 Run `devcode auth login nim` for the masked credential prompt, then `devcode --provider nim --profile ask "Explain the test setup"`.
 Use `/init` in the interactive interface to scaffold project settings.
