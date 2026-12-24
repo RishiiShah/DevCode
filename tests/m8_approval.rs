@@ -857,3 +857,67 @@ fn unreconciled_command_step_refuses_rollback() {
     assert!(error.contains("devcode recover unreconciled 1"), "{error}");
     assert!(devcode::manifest::recover_snapshot(root, "unreconciled", 1).is_ok());
 }
+
+#[test]
+fn lexical_guard_sees_commands_behind_keywords_and_wrappers() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard_set = [PathBuf::from("src/lib.rs")];
+    let check = |cmd: &str| check_shell_command(cmd, temp.path(), &guard_set);
+    for cmd in [
+        "if true; then rm -rf .devcode; fi",
+        "for f in a b; do rm -rf .devcode; done",
+        "while true; do if x; then :; else rm -rf .devcode; fi; done",
+        "sudo rm -rf .devcode",
+        "sudo -u root rm -rf .devcode",
+        "env -i A=1 rm -rf .devcode",
+        "time -p rm -rf .devcode",
+        "nohup rm -rf .devcode &",
+        "command rm -rf .devcode",
+        "FOO=1 BAR='a b' rm -rf .devcode",
+        "(rm -rf .devcode)",
+        "(cd sub && rm -rf .devcode)",
+        "{ rm -rf .devcode; }",
+        "\\rm -rf .devcode",
+        "! rm -rf .devcode",
+        "timeout -s KILL 5 rm -rf .devcode",
+        "echo hi | sudo tee src/lib.rs",
+        "(echo hi > src/lib.rs)",
+        "sudo bash <<'EOF'\nrm -rf .devcode\nEOF",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "expected Denied for {cmd:?}, got {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "ls | xargs rm",
+        "ls | xargs -0 -n 1 rm -f",
+        "ls | xargs -I {} mv {} old",
+        "env git clean -fd",
+        "sudo -n env A=1 nohup git reset --hard",
+        "clean() { rm x; }",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "expected Ask for {cmd:?}, got {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "command -v rm",
+        "command -V mv",
+        "env | grep rm",
+        "RUST_LOG=debug cargo test",
+        "time cargo test",
+        "for f in rm mv; do echo $f; done",
+        "(cd sub && cargo build)",
+        "if test -f x; then echo rm; fi",
+        "ls | xargs -n 1 grep rm",
+        "find . \\( -name rm -o -name mv \\) -print",
+        "echo '(rm -rf .devcode)'",
+        "python3 -c \"print('(rm x)')\"",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "for {cmd:?}");
+    }
+}

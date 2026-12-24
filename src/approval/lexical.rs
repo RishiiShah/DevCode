@@ -197,12 +197,13 @@ fn extract_shell_heredocs(script: &str) -> Vec<String> {
         let line = lines[i];
         let (cleaned, heredocs) = extract_heredocs_from_line(line);
         let invokes_shell = cleaned.split([';', '|', '&']).any(|seg| {
-            let first = seg
-                .split_whitespace()
-                .next()
-                .and_then(|t| Path::new(t).file_name())
-                .and_then(|s| s.to_str());
-            matches!(first, Some("sh" | "bash" | "dash" | "zsh" | "ksh"))
+            let words: Vec<String> = seg.split_whitespace().map(str::to_string).collect();
+            invoked_commands(&words).iter().any(|command| {
+                matches!(
+                    binary_name(&command[0]),
+                    "sh" | "bash" | "dash" | "zsh" | "ksh"
+                )
+            })
         });
         i += 1;
         for (delim, strip_tabs) in heredocs {
@@ -256,28 +257,22 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             other => return other,
         }
     }
-    let subcommands = split_subcommands(&stripped);
-
-    for (subcmd, piped) in subcommands {
-        let trimmed = subcmd.trim();
-        if trimmed.is_empty() {
-            continue;
+    let mut commands = Vec::new();
+    for (subcmd, piped) in split_subcommands(&stripped) {
+        for part in split_groups(&subcmd) {
+            match parse_subcommand(part.trim(), root, guard_set) {
+                Ok(parsed) => commands.extend(
+                    invoked_commands(&parsed.words)
+                        .into_iter()
+                        .map(|words| (ParsedSubcommand { words }, piped)),
+                ),
+                Err(denied) => return CommandCheck::Denied(denied),
+            }
         }
+    }
 
-        let parsed = match parse_subcommand(trimmed, root, guard_set) {
-            Ok(p) => p,
-            Err(denied) => return CommandCheck::Denied(denied),
-        };
-
-        if parsed.words.is_empty() {
-            continue;
-        }
-
-        let cmd_token = &parsed.words[0];
-        let bin_name = Path::new(cmd_token)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(cmd_token);
+    for (parsed, piped) in commands {
+        let bin_name = binary_name(&parsed.words[0]);
 
         if matches!(
             bin_name.to_ascii_lowercase().as_str(),
@@ -470,6 +465,109 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
     }
 
     CommandCheck::Allowed
+}
+
+fn binary_name(word: &str) -> &str {
+    Path::new(word)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(word)
+}
+
+/// Returns the word lists that `words` can run, after shell keywords, `VAR=` assignments, and
+/// wrappers such as `sudo` or `xargs`. A word after a wrapper option can be the option's value or
+/// the command, so both readings are returned. Each list has at least one word.
+fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
+    let mut commands = Vec::new();
+    let mut wrapped = false;
+    let mut after_option = false;
+    for (i, word) in words.iter().enumerate() {
+        // The shell drops the backslash in `\rm`, which only bypasses aliases.
+        let word = word.strip_prefix('\\').unwrap_or(word).to_string();
+        let assignment = word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
+        let keyword = matches!(
+            word.as_str(),
+            "if" | "then"
+                | "elif"
+                | "else"
+                | "fi"
+                | "while"
+                | "until"
+                | "do"
+                | "done"
+                | "{"
+                | "}"
+                | "!"
+        );
+        if assignment || keyword {
+            after_option = false;
+            continue;
+        }
+        if wrapped && word.starts_with('-') {
+            // `command -v` only looks a name up.
+            if matches!(word.as_str(), "-v" | "-V") && words[i - 1] == "command" {
+                break;
+            }
+            after_option = true;
+            continue;
+        }
+        // The duration of `timeout`, or a numeric option value.
+        if wrapped && word.starts_with(|c: char| c.is_ascii_digit()) {
+            after_option = false;
+            continue;
+        }
+        if matches!(
+            binary_name(&word),
+            "sudo"
+                | "doas"
+                | "env"
+                | "time"
+                | "nohup"
+                | "command"
+                | "builtin"
+                | "exec"
+                | "xargs"
+                | "nice"
+                | "timeout"
+        ) {
+            wrapped = true;
+            after_option = false;
+            continue;
+        }
+        let mut command = words[i..].to_vec();
+        command[0] = word;
+        commands.push(command);
+        if !after_option {
+            break;
+        }
+        after_option = false;
+    }
+    commands
+}
+
+/// Splits a subcommand at unquoted parentheses, so subshell contents are checked as commands.
+fn split_groups(subcmd: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut quote = None;
+    let mut chars = subcmd.chars();
+    while let Some(c) = chars.next() {
+        if quote.is_none() && matches!(c, '(' | ')') {
+            parts.push(String::new());
+            continue;
+        }
+        let part = parts.last_mut().expect("parts is never empty");
+        part.push(c);
+        if c == '\\' && quote != Some('\'') {
+            part.extend(chars.next());
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '"' | '\'') {
+            quote = Some(c);
+        }
+    }
+    parts
 }
 
 /// Returns the destination directory specified by `-t` or `--target-directory`.

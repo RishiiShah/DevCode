@@ -437,6 +437,7 @@ Reference evidence:
 2. **Redirection blocking**:
    - Block POSIX operators (`>`, `>>`, `&>`, `>|`) targeting `.devcode/` or tracked source files before spawn.
    - Deny direct writers (`cat <<EOF >`, `tee`, `cp`, `mv`) targeting protected paths or source files. Tell the agent to use file tools.
+   - Match the command after shell keywords, subshell parentheses, braces, `VAR=` assignments, a leading backslash, and wrappers (`sudo`, `doas`, `env`, `time`, `nohup`, `command`, `builtin`, `exec`, `xargs`, `nice`, `timeout`). This applies to every command pattern in §6.4.
 3. **Canonicalization**:
    - Canonicalize redirection targets against the workspace root to defeat symlink traversal and `../` tricks.
 
