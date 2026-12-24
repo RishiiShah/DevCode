@@ -146,7 +146,7 @@ fn test_strip_env_removes_patterns_and_keeps_path_home() {
     ];
 
     let stripped = strip_env(vars);
-    let stripped_keys: Vec<String> = stripped.into_iter().map(|(k, _)| k).collect();
+    let stripped_keys: Vec<String> = stripped.into_iter().map(|(k, _)| k.to_string()).collect();
 
     assert_eq!(
         stripped_keys,

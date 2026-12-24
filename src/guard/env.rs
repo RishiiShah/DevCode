@@ -19,14 +19,12 @@ pub fn is_sensitive_env_var(key: &str) -> bool {
         || key == "DATABASE_URL"
 }
 
-pub fn strip_env<I, K, V>(vars: I) -> Vec<(String, String)>
+pub fn strip_env<I, K, V>(vars: I) -> Vec<(K, V)>
 where
     I: IntoIterator<Item = (K, V)>,
-    K: Into<String>,
-    V: Into<String>,
+    K: AsRef<std::ffi::OsStr>,
 {
     vars.into_iter()
-        .map(|(k, v)| (k.into(), v.into()))
-        .filter(|(k, _)| !is_sensitive_env_var(k))
+        .filter(|(k, _)| !is_sensitive_env_var(&k.as_ref().to_string_lossy()))
         .collect()
 }

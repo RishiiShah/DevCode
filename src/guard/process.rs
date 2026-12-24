@@ -347,7 +347,7 @@ impl crate::SandboxConfig {
         };
         cmd.current_dir(cwd)
             .env_clear()
-            .envs(strip_env(std::env::vars()))
+            .envs(strip_env(std::env::vars_os()))
             .env("PIP_REQUIRE_VIRTUALENV", "1")
             .stdin(Stdio::null());
         crate::platform::isolate_group(&mut cmd);
@@ -407,6 +407,32 @@ impl crate::SandboxConfig {
 }
 #[cfg(test)]
 mod isolation_tests {
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_environment_does_not_panic() {
+        use std::os::unix::ffi::OsStrExt;
+        const CHILD: &str = "DEVCODE_TEST_NON_UTF8_ENV";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "guard::process::isolation_tests::non_utf8_environment_does_not_panic",
+                ])
+                .env(CHILD, std::ffi::OsStr::from_bytes(b"\xff"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let command = crate::SandboxConfig::default()
+            .command(dir.path(), "true")
+            .unwrap();
+        assert!(command.get_envs().any(|(key, _)| key == CHILD));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires working bubblewrap namespaces"]

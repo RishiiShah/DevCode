@@ -12,14 +12,14 @@ pub(super) fn edit(draft: &str) -> io::Result<String> {
         .filter(|value| !value.trim().is_empty())
         .or_else(|| std::env::var("EDITOR").ok())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "set VISUAL or EDITOR first"))?;
-    edit_with(draft, &spec, std::env::vars())
+    edit_with(draft, &spec, std::env::vars_os())
 }
 
 fn edit_with<I, K, V>(draft: &str, spec: &str, env: I) -> io::Result<String>
 where
     I: IntoIterator<Item = (K, V)>,
-    K: Into<String>,
-    V: Into<String>,
+    K: AsRef<std::ffi::OsStr>,
+    V: AsRef<std::ffi::OsStr>,
 {
     if draft.len() > MAX_DRAFT_BYTES {
         return Err(io::Error::new(
