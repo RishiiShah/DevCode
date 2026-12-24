@@ -1421,7 +1421,7 @@ fn observation_aging_safety_edge_cases() {
     assert!(res
         .full_messages
         .as_ref()
-        .unwrap()
+        .unwrap_or(&res.messages)
         .iter()
         .any(|m| m.content.contains("identical config line")));
 

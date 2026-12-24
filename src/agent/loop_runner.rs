@@ -186,13 +186,46 @@ mod backoff_tests {
     }
 }
 
+/// Newest tool outputs that `age_tool_outputs` always keeps verbatim.
+const RECENT_KEEP: usize = 2;
+const AGE_MIN_BYTES: usize = 600;
+
+/// True when `age_tool_outputs` replaces this output once it is no longer recent.
+fn is_ageable(content: &str) -> bool {
+    if content.len() < AGE_MIN_BYTES {
+        return false;
+    }
+    let lower = content.to_ascii_lowercase();
+    let has_nonzero_exit = lower.lines().any(|line| {
+        line.split_once("exit code:")
+            .is_some_and(|(_, rest)| !rest.trim_start().starts_with('0'))
+    });
+    let keep_verbatim = has_nonzero_exit
+        || [
+            "error",
+            "failed",
+            "timed out: true",
+            "denied",
+            "rejected",
+            "conflict",
+            "approval",
+            "panic",
+            "traceback",
+            "exception",
+            "permission",
+            "assertion",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+        || content.contains("[aged ");
+    !keep_verbatim
+}
+
 /// H4b progressive observation aging for outgoing requests.
 /// Never mutates `full_messages`; preserves recent tool outputs, short outputs,
 /// and all error/failure/approval/safety diagnostics verbatim.
 fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
     use sha2::{Digest, Sha256};
-    const RECENT_KEEP: usize = 2;
-    const AGE_MIN_BYTES: usize = 600;
 
     let tool_positions: Vec<usize> = messages
         .iter()
@@ -253,37 +286,11 @@ fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
     }
 
     for (idx, msg) in out.iter_mut().enumerate().take(cutoff) {
-        if msg.role != Role::Tool || msg.content.len() < AGE_MIN_BYTES {
+        if msg.role != Role::Tool || !is_ageable(&msg.content) {
             continue;
         }
         let tool_name = resolved_meta[idx].0.as_str();
         let file_path = resolved_meta[idx].1.as_deref();
-        let lower = msg.content.to_ascii_lowercase();
-        let has_nonzero_exit = lower.lines().any(|line| {
-            line.split_once("exit code:")
-                .is_some_and(|(_, rest)| !rest.trim_start().starts_with('0'))
-        });
-        let keep_verbatim = has_nonzero_exit
-            || [
-                "error",
-                "failed",
-                "timed out: true",
-                "denied",
-                "rejected",
-                "conflict",
-                "approval",
-                "panic",
-                "traceback",
-                "exception",
-                "permission",
-                "assertion",
-            ]
-            .iter()
-            .any(|kw| lower.contains(kw))
-            || msg.content.contains("[aged ");
-        if keep_verbatim {
-            continue;
-        }
         let digest = format!("{:x}", Sha256::digest(msg.content.as_bytes()));
         let hash8 = digest[..8].to_owned();
         let hint = match file_path {
@@ -2049,7 +2056,16 @@ fn record_tool_observation(
     });
     *output_bytes += observation.len();
     let deduped = if tool_ok && call.name == "read_file" {
-        root.and_then(|r| dedup_or_record_read(r, call, observation, messages, active_reads))
+        root.and_then(|r| {
+            dedup_or_record_read(
+                r,
+                call,
+                observation,
+                messages,
+                remaining_calls as usize,
+                active_reads,
+            )
+        })
     } else {
         None
     };
@@ -2076,6 +2092,7 @@ fn dedup_or_record_read(
     call: &crate::agent::ToolCall,
     observation: &str,
     messages: &[Message],
+    remaining_calls: usize,
     active_reads: &mut Vec<ActiveRead>,
 ) -> Option<String> {
     let args: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
@@ -2108,6 +2125,16 @@ fn dedup_or_record_read(
             .get(entry.msg_idx)
             .is_some_and(|m| m.role == Role::Tool && m.tool_call_id.is_some())
             && (entry.canonical_path != canonical || entry.sha256 == sha)
+            && {
+                // This result and the rest of the turn also push the earlier read back.
+                let newer = messages[entry.msg_idx + 1..]
+                    .iter()
+                    .filter(|m| m.role == Role::Tool)
+                    .count()
+                    + 1
+                    + remaining_calls;
+                newer < RECENT_KEEP || !is_ageable(&messages[entry.msg_idx].content)
+            }
     });
 
     if let Some(hit) = active_reads.iter().find(|entry| {

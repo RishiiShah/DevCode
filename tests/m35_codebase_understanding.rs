@@ -372,3 +372,84 @@ fn multi_call_turn_enforces_prd_nfr4_tool_context_budget_and_warm_latency() {
         "NFR-4 per-turn tool context exceeded 6,000 tokens: {turn_tool_tokens}"
     );
 }
+
+#[test]
+fn reread_of_an_aged_file_returns_its_content_again() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b", "c"] {
+        let body: String = (1..=80)
+            .map(|i| format!("pub fn {name}_{i:03}() -> usize {{ {i} }}\n"))
+            .collect();
+        fs::write(dir.path().join(format!("{name}.rs")), body).unwrap();
+    }
+    let tools = registry_with_context(MutationContext::new(
+        dir.path().to_path_buf(),
+        "aged-reread".into(),
+        ApprovalPrompt::new(
+            std::io::Cursor::new(Vec::<u8>::new()),
+            Vec::<u8>::new(),
+            false,
+            true,
+        ),
+    ));
+    let read = |id: &str, name: &str| ToolCall {
+        id: id.into(),
+        name: "read_file".into(),
+        arguments: format!(r#"{{"path":"{name}.rs"}}"#),
+        thought_signature: None,
+    };
+    let turn = |calls: Vec<ToolCall>| {
+        Ok(Response {
+            text: None,
+            tool_calls: calls,
+            usage: Usage::reported(10, 5),
+        })
+    };
+    let (model, seen) = InspectModel::new(vec![
+        turn(vec![read("r1", "a")]),
+        turn(vec![read("r2", "b")]),
+        turn(vec![read("r3", "c")]),
+        turn(vec![read("r4", "a")]),
+        // The first call of this batch leaves "a" recent, but the later calls age it.
+        turn(vec![read("r5", "a"), read("r6", "b"), read("r7", "c")]),
+        Ok(Response {
+            text: Some("done".into()),
+            tool_calls: Vec::new(),
+            usage: Usage::reported(10, 5),
+        }),
+    ]);
+    run_agent_with_config(
+        Profile::Ask,
+        &model,
+        &tools,
+        "read the files",
+        &LoopLimits {
+            stream: false,
+            ..Default::default()
+        },
+        dir.path(),
+        &Config::default(),
+    )
+    .expect("run");
+
+    let seen = seen.lock().unwrap();
+    let content = |request: usize, id: &str| {
+        seen[request]
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some(id))
+            .unwrap()
+            .content
+            .clone()
+    };
+    assert!(content(3, "r1").starts_with("[aged "));
+    assert!(
+        content(4, "r4").contains("pub fn a_080()"),
+        "an aged read must be readable again, got: {}",
+        content(4, "r4")
+    );
+    for (id, marker) in [("r6", "pub fn b_080()"), ("r7", "pub fn c_080()")] {
+        assert!(content(5, id).contains(marker), "{}", content(5, id));
+    }
+    assert!(!content(5, "r5").contains("reuse prior context"));
+}
