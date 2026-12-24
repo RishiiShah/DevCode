@@ -6,8 +6,8 @@ pub mod tasks;
 
 pub use compaction::{
     compact_messages, compact_messages_bounded, compact_messages_bounded_with_tasks,
-    compact_messages_with_ref, compaction_due, estimate_message_tokens, estimate_request_tokens,
-    estimate_tokens, output_reserve, output_reserve_for, should_compact, CompactionContext,
+    compaction_due, estimate_message_tokens, estimate_request_tokens, estimate_tokens,
+    output_reserve, output_reserve_for, should_compact, CompactionContext,
 };
 pub use dependency::{has_dependency_addition, is_dependency_manifest, prompt_dependency_addition};
 pub use scope::{DeclareScopeTool, ScopeContract, ScopeState};
@@ -96,21 +96,15 @@ pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
 
     let mut justification = None;
     if has_dependency_addition(rel_path, &old_content, new_content) {
-        let just_opt = prompt_dependency_addition(
+        justification = prompt_dependency_addition(
             &rel_path.to_string_lossy(),
             &mut prompt.reader,
             &mut prompt.writer,
             prompt.is_tty,
         )
         .map_err(ExecutionError::Io)?;
-
-        match just_opt {
-            Some(justification_text) => {
-                justification = Some(justification_text);
-            }
-            None => {
-                return Ok(false);
-            }
+        if justification.is_none() {
+            return Ok(false);
         }
     }
 

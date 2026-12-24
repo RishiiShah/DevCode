@@ -99,15 +99,7 @@ pub fn output_reserve_for(context_window: u64, max_output_tokens: Option<u64>) -
 
 /// Deterministic, model-call-free compaction. Pins manifest, current diff, config, and last test result.
 pub fn compact_messages(messages: &[Message], ctx: &CompactionContext) -> Vec<Message> {
-    compact_messages_with_ref(messages, ctx, None)
-}
-
-pub fn compact_messages_with_ref(
-    messages: &[Message],
-    ctx: &CompactionContext,
-    archive_ref: Option<&str>,
-) -> Vec<Message> {
-    build_compacted(messages, ctx, archive_ref, None, true)
+    build_compacted(messages, ctx, None, None, true)
 }
 
 /// Bounded compaction: trims optional diff / retained turns if needed to stay within

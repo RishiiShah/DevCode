@@ -10,19 +10,10 @@ pub fn is_dependency_manifest(path: &Path) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    if name == "cargo.toml"
-        || name == "package.json"
-        || name == "pyproject.toml"
-        || name == "go.mod"
-    {
-        return true;
-    }
-
-    if name.starts_with("requirements") && name.ends_with(".txt") {
-        return true;
-    }
-
-    false
+    matches!(
+        name.as_str(),
+        "cargo.toml" | "package.json" | "pyproject.toml" | "go.mod"
+    ) || (name.starts_with("requirements") && name.ends_with(".txt"))
 }
 
 pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str) -> bool {
@@ -103,7 +94,7 @@ pub fn has_dependency_addition(path: &Path, old_content: &str, new_content: &str
         false
     } else {
         // requirements*.txt: any non-empty, non-comment added line is a dependency
-        !added_lines.is_empty()
+        true
     }
 }
 

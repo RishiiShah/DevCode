@@ -65,7 +65,7 @@ fn test_scope_contract_in_scope_and_out_of_scope() {
 
     let res = tool.execute(&args).expect("declare_scope should succeed");
     assert!(res.contains("Scope declared: 1 file(s)"));
-    assert_eq!(scope.get_reason(), "implement feature X");
+    assert!(res.contains("implement feature X"));
 
     assert!(scope.is_in_scope(Path::new("src/in_scope.rs"), root));
     assert!(!scope.is_in_scope(Path::new("src/out_of_scope.rs"), root));
@@ -166,10 +166,7 @@ fn test_dependency_addition_prompts_and_logs_justification() {
     let root = temp.path();
 
     let scope = ScopeContract::new();
-    scope.declare(
-        vec![PathBuf::from("Cargo.toml")],
-        "manage dependencies".to_string(),
-    );
+    scope.declare(vec![PathBuf::from("Cargo.toml")]);
 
     let old_cargo = "[package]\nname = \"my-pkg\"\nversion = \"0.1.0\"\n";
     let new_cargo =

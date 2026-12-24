@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone, Default)]
 pub struct ScopeState {
     pub declared_files: HashSet<PathBuf>,
-    pub reason: String,
     pub has_declared: bool,
 }
 
@@ -25,18 +24,15 @@ fn without_dot(path: &Path) -> PathBuf {
 
 impl ScopeContract {
     pub fn new() -> Self {
-        Self {
-            state: Arc::new(Mutex::new(ScopeState::default())),
-        }
+        Self::default()
     }
 
-    pub fn declare(&self, files: Vec<PathBuf>, reason: String) {
+    pub fn declare(&self, files: Vec<PathBuf>) {
         let mut st = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         st.declared_files = files.iter().map(|file| without_dot(file)).collect();
-        st.reason = reason;
         st.has_declared = true;
     }
 
@@ -60,14 +56,6 @@ impl ScopeContract {
         let rel_path = path.strip_prefix(root).unwrap_or(path);
         st.declared_files.contains(&without_dot(rel_path))
             || st.declared_files.contains(&without_dot(path))
-    }
-
-    pub fn get_reason(&self) -> String {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .reason
-            .clone()
     }
 }
 
@@ -115,8 +103,7 @@ impl Tool for DeclareScopeTool {
         let reason = val
             .get("reason")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| "missing 'reason' string in arguments".to_string())?
-            .to_string();
+            .ok_or_else(|| "missing 'reason' string in arguments".to_string())?;
         let paths = files_val
             .iter()
             .map(|f| {
@@ -126,11 +113,8 @@ impl Tool for DeclareScopeTool {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        self.contract.declare(paths.clone(), reason.clone());
-        Ok(format!(
-            "Scope declared: {} file(s) ({})",
-            paths.len(),
-            reason
-        ))
+        let count = paths.len();
+        self.contract.declare(paths);
+        Ok(format!("Scope declared: {count} file(s) ({reason})"))
     }
 }
