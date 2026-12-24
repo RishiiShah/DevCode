@@ -644,3 +644,54 @@ fn gc_preserves_manifests_if_pruning_marker_cannot_be_written() {
     assert!(devcode::manifest::gc::gc_dir(&state, u64::MAX, 0).is_err());
     assert!(session.join("1.json").is_file());
 }
+
+fn session_file(root: &Path, session: &str, name: &str) {
+    fs::write(root.join(name), "before").unwrap();
+    capture(root, session, 1, &[Path::new(name)]).unwrap();
+    fs::write(root.join(name), "after").unwrap();
+    record_post(root, session, 1).unwrap();
+}
+
+fn set_timestamp(root: &Path, session: &str, timestamp: u64) {
+    let mut manifest = devcode::manifest::record::load_manifest(root, session, 1).unwrap();
+    manifest.timestamp = timestamp;
+    devcode::manifest::record::save_manifest(root, &manifest).unwrap();
+}
+
+#[test]
+fn rollback_latest_orders_edit_and_command_sessions_by_one_time_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    session_file(root, "older-command", "command.txt");
+    set_timestamp(root, "older-command", now_ms - 60_000);
+    session_file(root, "newest-edit", "edit.txt");
+
+    devcode::manifest::rollback_latest(root, None).unwrap();
+    assert_eq!(fs::read_to_string(root.join("edit.txt")).unwrap(), "before");
+    assert_eq!(
+        fs::read_to_string(root.join("command.txt")).unwrap(),
+        "after"
+    );
+}
+
+#[test]
+fn rollback_latest_orders_legacy_second_timestamps_with_milliseconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Older releases stored seconds for file edits and milliseconds for commands.
+    session_file(root, "older-command", "command.txt");
+    set_timestamp(root, "older-command", 1_765_000_000_000);
+    session_file(root, "legacy-edit", "edit.txt");
+    set_timestamp(root, "legacy-edit", 1_765_000_060);
+
+    devcode::manifest::rollback_latest(root, None).unwrap();
+    assert_eq!(fs::read_to_string(root.join("edit.txt")).unwrap(), "before");
+    assert_eq!(
+        fs::read_to_string(root.join("command.txt")).unwrap(),
+        "after"
+    );
+}

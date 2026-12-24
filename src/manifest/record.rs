@@ -29,11 +29,23 @@ pub struct PathRecord {
 pub struct StepManifest {
     pub session_id: String,
     pub step_id: usize,
+    /// Unix time in milliseconds. Edit manifests from older releases hold seconds.
     pub timestamp: u64,
     pub pre_state: Vec<PathRecord>,
     pub post_state: Option<Vec<PathRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback: Option<String>,
+}
+
+impl StepManifest {
+    /// Values below 1e11 are seconds: as milliseconds they would date from before 1974.
+    pub(crate) fn timestamp_ms(&self) -> u64 {
+        if self.timestamp < 100_000_000_000 {
+            self.timestamp * 1000
+        } else {
+            self.timestamp
+        }
+    }
 }
 
 /// Records the exact pre-step or post-step state of a path on disk.
@@ -142,7 +154,7 @@ pub fn capture(
 
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
     let manifest = StepManifest {

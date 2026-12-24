@@ -532,7 +532,7 @@ pub fn rollback_latest(
                         .and_then(|s| s.parse::<usize>().ok())
                     {
                         let ts = load_manifest(root, &name, id)
-                            .map(|m| m.timestamp)
+                            .map(|m| m.timestamp_ms())
                             .unwrap_or(0);
                         max_ts = Some(max_ts.map_or(ts, |prev| prev.max(ts)));
                     }
