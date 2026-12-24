@@ -608,3 +608,67 @@ fn file_edit_only_under_nested_build_counts_as_a_change() {
         );
     }
 }
+
+#[test]
+fn ordinary_test_code_is_not_read_as_a_skip_or_trivial_assertion() {
+    let dir = tempfile::tempdir().unwrap();
+    let evaluate = |path: &str, old: &str, added: &str| {
+        let log = fresh_log("run-tests", &["src/lib.rs", path]);
+        let diff = vec![
+            (PathBuf::from("src/lib.rs"), "a".into(), "b".into()),
+            (PathBuf::from(path), old.into(), format!("{old}{added}")),
+        ];
+        evaluate_gate(
+            dir.path(),
+            &cfg_with_cmd("run-tests"),
+            &log,
+            &diff,
+            false,
+            None,
+            "s",
+        )
+    };
+    let rust = "#[test]\nfn a() { assert_eq!(f(), 1); }\n";
+    let python = "def test_a(self):\n    self.assertEqual(f(), 1)\n";
+    let js = "test('a', () => { expect(f()).toBe(1) })\n";
+
+    for (path, old, added) in [
+        (
+            "tests/test_a.rs",
+            rust,
+            "#[test]\nfn b() { assert_eq!(v().iter().skip(1).count(), 2); }\n",
+        ),
+        (
+            "tests/test_a.rs",
+            rust,
+            "#[test]\nfn b() { assert!(run().is_ok()); std::process::exit(0); }\n",
+        ),
+        (
+            "tests/test_a.py",
+            python,
+            "def test_b(self):\n    self.assertTrue(g())\n",
+        ),
+    ] {
+        evaluate(path, old, added).unwrap_or_else(|e| panic!("{added}: {e}"));
+    }
+    for (path, old, added) in [
+        ("tests/a.spec.js", js, "it.skip('b', () => {})\n"),
+        ("tests/a.spec.js", js, "xit('b', () => {})\n"),
+        (
+            "tests/test_a.py",
+            python,
+            "def test_b(self):\n    self.assertTrue(True)\n",
+        ),
+        (
+            "tests/test_a.py",
+            python,
+            "def test_b(self):\n    self.assertTrue(True, 'ok')\n",
+        ),
+    ] {
+        let err = evaluate(path, old, added).unwrap_err();
+        assert!(
+            matches!(err, GateError::SuspiciousTestChange(_)),
+            "{added}: {err:?}"
+        );
+    }
+}

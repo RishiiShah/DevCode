@@ -435,11 +435,12 @@ fn inspect_test_integrity(
                 )));
             }
             let mut added_trivial_assert = false;
+            let is_rust = path.extension().is_some_and(|ext| ext == "rs");
             for change in TextDiff::from_lines(old_text, new_text).iter_all_changes() {
                 if change.tag() == ChangeTag::Insert {
                     let line = change.value();
                     let lower = line.to_ascii_lowercase();
-                    if has_skip_directive(&lower) {
+                    if has_skip_directive(&lower, is_rust) {
                         return Err(GateError::SuspiciousTestChange(format!(
                             "test file '{}' added a skip/ignore directive",
                             path.display()
@@ -572,18 +573,27 @@ fn is_test_discovery_config(file_name: &str) -> bool {
         || file_name.starts_with("vitest.config.")
 }
 
-fn has_skip_directive(lower_line: &str) -> bool {
+fn has_skip_directive(lower_line: &str, is_rust: bool) -> bool {
+    // In Rust, `.skip(` is an iterator adapter. Tests are skipped with `#[ignore]`.
+    if !is_rust && lower_line.contains(".skip(") {
+        return true;
+    }
+    // Whole words only: `exit(` contains `xit(`.
+    let starts_word = |at: usize| {
+        !lower_line[..at].ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.'))
+    };
+    if ["xit(", "xdescribe(", "xtest("].iter().any(|marker| {
+        lower_line
+            .match_indices(marker)
+            .any(|(at, _)| starts_word(at))
+    }) {
+        return true;
+    }
     [
         "#[ignore",
         "@pytest.mark.skip",
         "@pytest.mark.xfail",
         "@unittest.skip",
-        "pytest.skip(",
-        ".skip(",
-        "xit(",
-        "xdescribe(",
-        "xtest(",
-        "t.skip(",
         ".skiptest(",
     ]
     .iter()
@@ -597,11 +607,11 @@ fn is_trivial_assertion(lower_line: &str) -> bool {
         "assert_eq!(true,true)",
         "assert_eq!(1,1)",
         "assert_eq!(0,0)",
-        "asserttrue",
+        "asserttrue(true)",
+        "asserttrue(true,",
         "assert(true)",
         "expect(true).tobe(true)",
         "expect(1).tobe(1)",
-        "self.asserttrue(true)",
     ]
     .iter()
     .any(|t| compact.contains(t))
