@@ -1,5 +1,5 @@
 #![cfg_attr(not(unix), allow(unused_imports))]
-use devcode::credentials::{account_lines, load, save};
+use devcode::credentials::{account_lines_with_oauth_slots, load, save};
 use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +13,7 @@ fn account_lines_mark_active_and_sources() {
     let mut entries = BTreeMap::new();
     entries.insert("nim".into(), "x".into());
     entries.insert("custom-lab".into(), "y".into());
-    let lines = account_lines(&entries, Some("nim"));
+    let lines = account_lines_with_oauth_slots(&entries, Some("nim"), &[]);
     assert!(
         lines
             .iter()

@@ -55,16 +55,6 @@ enum Get {
     Unavailable(io::Error),
 }
 
-impl std::fmt::Display for Get {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Get::Found(_) => f.write_str("found"),
-            Get::Missing => f.write_str("missing"),
-            Get::Unavailable(err) => write!(f, "unavailable: {err}"),
-        }
-    }
-}
-
 impl std::fmt::Debug for Get {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -73,13 +63,6 @@ impl std::fmt::Debug for Get {
             Get::Unavailable(err) => write!(f, "Unavailable({err})"),
         }
     }
-}
-
-/// `Err` from `get` is corrupt keyring data. Callers must not read the file after that.
-#[cfg(test)]
-trait SecretBlob {
-    fn get(&self) -> io::Result<Get>;
-    fn set(&self, value: &str) -> io::Result<()>;
 }
 
 #[derive(Debug)]
@@ -121,34 +104,13 @@ pub(crate) fn load_aux_secret(
     filename: &str,
 ) -> io::Result<Option<String>> {
     if matches!(store_mode()?, StoreMode::Auto) {
-        let entry = match keyring_entry(keyring_account) {
-            Ok(e) => match e.get_password() {
-                Ok(secret) => Get::Found(secret),
-                Err(err) => get_from_classified(classify(err))?,
-            },
-            Err(err) => get_from_classified(classify(err))?,
-        };
-        if let Get::Found(raw) = entry {
+        if let Get::Found(raw) = OsKeyring.get_account(keyring_account)? {
             return Ok(Some(raw));
         }
     }
-    let path = dir.join(filename);
-    let mut opts = OpenOptions::new();
-    open_nofollow(opts.read(true));
-    let mut file = match opts.open(&path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(mut file) = open_private(&dir.join(filename))? else {
+        return Ok(None);
     };
-    if !is_private(&file.metadata()?) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "credentials file permissions are too open; run chmod 600 {}",
-                path.display()
-            ),
-        ));
-    }
     let mut buf = String::new();
     std::io::Read::read_to_string(&mut file, &mut buf)?;
     Ok(Some(buf))
@@ -162,44 +124,14 @@ pub(crate) fn save_aux_secret(
     payload: &str,
 ) -> io::Result<()> {
     if matches!(store_mode()?, StoreMode::Auto) {
-        let res = keyring_entry(keyring_account)
-            .map_err(set_error)
-            .and_then(|e| e.set_password(payload).map_err(set_error));
-        match res {
-            Ok(()) => {
-                match fs::remove_file(dir.join(filename)) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
-                }
-                return Ok(());
-            }
+        match OsKeyring.set_account(keyring_account, payload) {
+            Ok(()) => return remove_if_present(&dir.join(filename)),
             Err(err) if is_keyring_unavailable(&err) => {}
             Err(err) => return Err(err),
         }
     }
-    fs::create_dir_all(dir)?;
-    set_mode(dir, 0o700)?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp = dir.join(format!(".{filename}-{}-{nonce}.tmp", std::process::id()));
-    let result = (|| {
-        let mut file =
-            create_private(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
-        file.write_all(payload.as_bytes())?;
-        if !payload.ends_with('\n') {
-            file.write_all(b"\n")?;
-        }
-        file.sync_all()?;
-        fs::rename(&temp, dir.join(filename))?;
-        crate::conversation::sync_directory(dir)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    let newline = if payload.ends_with('\n') { "" } else { "\n" };
+    write_private(dir, filename, &format!("{payload}{newline}"))
 }
 
 /// Removes an auxiliary secret from the OS keyring (in `auto` mode) and from the fallback file.
@@ -210,19 +142,9 @@ pub(crate) fn delete_aux_secret(
     filename: &str,
 ) -> io::Result<()> {
     if matches!(store_mode()?, StoreMode::Auto) {
-        let res = keyring_entry(keyring_account).and_then(|entry| entry.delete_credential());
-        if let Err(err) = res {
-            match classify(err) {
-                Classified::Missing | Classified::Unavailable(_) => {}
-                Classified::Hard(err) => return Err(err),
-            }
-        }
+        OsKeyring.delete_account(keyring_account)?;
     }
-    match fs::remove_file(dir.join(filename)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    }
+    remove_if_present(&dir.join(filename))
 }
 
 pub(crate) fn has_aux_secret(dir: &Path, keyring_account: &str, filename: &str) -> bool {
@@ -232,13 +154,20 @@ pub(crate) fn has_aux_secret(dir: &Path, keyring_account: &str, filename: &str) 
         .is_some_and(|s| !s.trim().is_empty())
 }
 
-fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
-    let path = dir.join("credentials.json");
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Opens a secrets file, or returns `None` when it does not exist. Rejects one that others can read.
+fn open_private(path: &Path) -> io::Result<Option<fs::File>> {
     let mut opts = OpenOptions::new();
     open_nofollow(opts.read(true));
-    let file = match opts.open(&path) {
+    let file = match opts.open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
     if !is_private(&file.metadata()?) {
@@ -250,89 +179,43 @@ fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
             ),
         ));
     }
-    serde_json::from_reader(file)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid credentials file"))
+    Ok(Some(file))
 }
 
-fn save_file(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
+/// Replaces `filename` atomically with a file that only the user can read.
+fn write_private(dir: &Path, filename: &str, content: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     set_mode(dir, 0o700)?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let temp = dir.join(format!(".credentials-{}-{nonce}.tmp", std::process::id()));
+    let temp = dir.join(format!(".{filename}-{}-{nonce}.tmp", std::process::id()));
     let result = (|| {
         let mut file =
             create_private(OpenOptions::new().write(true).create_new(true)).open(&temp)?;
-        serde_json::to_writer(&mut file, entries).map_err(io::Error::other)?;
-        file.write_all(b"\n")?;
+        file.write_all(content.as_bytes())?;
         file.sync_all()?;
-        fs::rename(&temp, dir.join("credentials.json"))?;
+        fs::rename(&temp, dir.join(filename))?;
         crate::conversation::sync_directory(dir)
     })();
     if result.is_err() {
-        let _ = fs::remove_file(temp);
+        let _ = fs::remove_file(&temp);
     }
     result
 }
 
-#[cfg(test)]
-fn load_from(
-    dir: &Path,
-    mode: StoreMode,
-    blob: &impl SecretBlob,
-) -> io::Result<BTreeMap<String, String>> {
-    match mode {
-        StoreMode::File => load_file(dir),
-        StoreMode::Auto => load_with(dir, blob),
+fn load_file(dir: &Path) -> io::Result<BTreeMap<String, String>> {
+    match open_private(&dir.join(CREDENTIALS_FILE))? {
+        Some(file) => serde_json::from_reader(file)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid credentials file")),
+        None => Ok(BTreeMap::new()),
     }
 }
 
-#[cfg(test)]
-fn save_from(
-    dir: &Path,
-    entries: &BTreeMap<String, String>,
-    mode: StoreMode,
-    blob: &impl SecretBlob,
-) -> io::Result<()> {
-    match mode {
-        StoreMode::File => save_file(dir, entries),
-        StoreMode::Auto => save_with(dir, entries, blob),
-    }
-}
-
-#[cfg(test)]
-fn load_with(dir: &Path, blob: &impl SecretBlob) -> io::Result<BTreeMap<String, String>> {
-    match blob.get()? {
-        Get::Found(raw) => parse_entries(&raw),
-        Get::Missing | Get::Unavailable(_) => load_file(dir),
-    }
-}
-
-#[cfg(test)]
-fn save_with(
-    dir: &Path,
-    entries: &BTreeMap<String, String>,
-    blob: &impl SecretBlob,
-) -> io::Result<()> {
-    let payload = encode_entries(entries)?;
-    match blob.set(&payload) {
-        Ok(()) => match fs::remove_file(dir.join("credentials.json")) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
-        },
-        Err(err) if is_keyring_unavailable(&err) => save_file(dir, entries),
-        Err(err) => Err(err),
-    }
-}
-
-#[cfg(test)]
-fn encode_entries(entries: &BTreeMap<String, String>) -> io::Result<String> {
-    let mut json = serde_json::to_string(entries).map_err(io::Error::other)?;
-    json.push('\n');
-    Ok(json)
+fn save_file(dir: &Path, entries: &BTreeMap<String, String>) -> io::Result<()> {
+    let json = serde_json::to_string(entries).map_err(io::Error::other)?;
+    write_private(dir, CREDENTIALS_FILE, &format!("{json}\n"))
 }
 
 fn parse_entries(raw: &str) -> io::Result<BTreeMap<String, String>> {
@@ -340,6 +223,7 @@ fn parse_entries(raw: &str) -> io::Result<BTreeMap<String, String>> {
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid credentials file"))
 }
 
+const CREDENTIALS_FILE: &str = "credentials.json";
 const KEYRING_SERVICE: &str = "devcode";
 const KEYRING_ACCOUNT: &str = "credentials";
 const KEYRING_INDEX_ACCOUNT: &str = "credentials-index";
@@ -367,11 +251,7 @@ trait AccountKeyring {
 
 impl AccountKeyring for OsKeyring {
     fn get_account(&self, account: &str) -> io::Result<Get> {
-        let entry = match keyring_entry(account) {
-            Ok(entry) => entry,
-            Err(err) => return get_from_classified(classify(err)),
-        };
-        match entry.get_password() {
+        match keyring_entry(account).and_then(|entry| entry.get_password()) {
             Ok(secret) => Ok(Get::Found(secret)),
             Err(err) => get_from_classified(classify(err)),
         }
@@ -383,21 +263,9 @@ impl AccountKeyring for OsKeyring {
     }
 
     fn delete_account(&self, account: &str) -> io::Result<()> {
-        let entry = match keyring_entry(account) {
-            Ok(entry) => entry,
-            Err(err) => {
-                return match classify(err) {
-                    Classified::Missing | Classified::Unavailable(_) => Ok(()),
-                    Classified::Hard(e) => Err(e),
-                }
-            }
-        };
-        match entry.delete_credential() {
+        match keyring_entry(account).and_then(|entry| entry.delete_credential()) {
             Ok(()) => Ok(()),
-            Err(err) => match classify(err) {
-                Classified::Missing | Classified::Unavailable(_) => Ok(()),
-                Classified::Hard(e) => Err(e),
-            },
+            Err(err) => get_from_classified(classify(err)).map(|_| ()),
         }
     }
 }
@@ -438,9 +306,7 @@ fn load_accounts_from(
         StoreMode::File => load_file(dir),
         StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
             Get::Found(raw) => {
-                let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
-                })?;
+                let slots = parse_index_slots(&raw)?;
                 let mut entries = BTreeMap::new();
                 for slot in slots {
                     if let Get::Found(secret) = keyring.get_account(&slot_keyring_account(&slot))? {
@@ -478,14 +344,12 @@ fn get_key_in(
         StoreMode::File => Ok(load_file(dir)?.get(name).filter(|v| !v.is_empty()).cloned()),
         StoreMode::Auto => match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
             Get::Found(raw) => {
-                let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
-                })?;
+                let slots = parse_index_slots(&raw)?;
                 // As in `load_accounts_from`, a file entry is newer than the keyring.
                 if let Some(secret) = load_file(dir)?.remove(name).filter(|v| !v.is_empty()) {
                     return Ok(Some(secret));
                 }
-                if !slots.iter().any(|slot| slot == name) {
+                if !slots.contains(name) {
                     return Ok(None);
                 }
                 match keyring.get_account(&slot_keyring_account(name))? {
@@ -516,10 +380,8 @@ fn has_key_in(
 ) -> io::Result<bool> {
     if matches!(mode, StoreMode::Auto) {
         if let Get::Found(raw) = keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
-            let slots: Vec<String> = serde_json::from_str(&raw).map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidData, "invalid credentials index")
-            })?;
-            return Ok(slots.iter().any(|slot| slot == name) || load_file(dir)?.contains_key(name));
+            let slots = parse_index_slots(&raw)?;
+            return Ok(slots.contains(name) || load_file(dir)?.contains_key(name));
         }
     }
     Ok(load_accounts_from(dir, mode, keyring)?.contains_key(name))
@@ -541,9 +403,9 @@ fn save_accounts_from(
         StoreMode::File => save_file(dir, entries),
         StoreMode::Auto => {
             let old_slots = match keyring.get_account(KEYRING_INDEX_ACCOUNT)? {
-                Get::Found(raw) => Some(parse_index_slots(&raw)?),
+                Get::Found(raw) => parse_index_slots(&raw)?,
                 Get::Missing => match keyring.get_account(KEYRING_ACCOUNT)? {
-                    Get::Found(_) | Get::Missing => Some(std::collections::BTreeSet::new()),
+                    Get::Found(_) | Get::Missing => std::collections::BTreeSet::new(),
                     Get::Unavailable(err) => {
                         return save_or_fallback_unavailable(dir, entries, keyring, err);
                     }
@@ -551,8 +413,7 @@ fn save_accounts_from(
                 Get::Unavailable(err) => {
                     return save_or_fallback_unavailable(dir, entries, keyring, err);
                 }
-            }
-            .unwrap_or_default();
+            };
 
             for (slot, secret) in entries {
                 match keyring.set_account(&slot_keyring_account(slot), secret) {
@@ -576,8 +437,7 @@ fn save_accounts_from(
                 }
             }
 
-            let slots: Vec<&str> = next_slots.iter().map(String::as_str).collect();
-            let index_payload = serde_json::to_string(&slots).map_err(io::Error::other)?;
+            let index_payload = serde_json::to_string(&next_slots).map_err(io::Error::other)?;
             match keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload) {
                 Ok(()) => {}
                 Err(err) if is_keyring_unavailable(&err) => return save_file(dir, entries),
@@ -587,11 +447,7 @@ fn save_accounts_from(
                 let _ = keyring.delete_account(&slot_keyring_account(&old));
             }
             let _ = keyring.delete_account(KEYRING_ACCOUNT);
-            match fs::remove_file(dir.join("credentials.json")) {
-                Ok(()) => Ok(()),
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(err) => Err(err),
-            }
+            remove_if_present(&dir.join(CREDENTIALS_FILE))
         }
     }
 }
@@ -647,8 +503,7 @@ fn set_key_in(
                 let new_slot = slots.insert(name.to_owned());
                 index_changed |= new_slot;
                 if index_changed {
-                    let list: Vec<&str> = slots.iter().map(String::as_str).collect();
-                    let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
+                    let index_payload = serde_json::to_string(&slots).map_err(io::Error::other)?;
                     if let Err(err) = keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload) {
                         // The old index still lists an existing slot, so its key must stay.
                         if new_slot {
@@ -658,11 +513,7 @@ fn set_key_in(
                     }
                 }
                 let _ = keyring.delete_account(KEYRING_ACCOUNT);
-                match fs::remove_file(dir.join("credentials.json")) {
-                    Ok(()) => Ok(()),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-                    Err(err) => Err(err),
-                }
+                remove_if_present(&dir.join(CREDENTIALS_FILE))
             }
             Get::Missing => {
                 let mut entries = load_accounts_from(dir, StoreMode::Auto, keyring)?;
@@ -699,8 +550,7 @@ fn remove_key_in(
                 let mut slots = parse_index_slots(&raw)?;
                 let mut removed = false;
                 if slots.remove(name) {
-                    let list: Vec<&str> = slots.iter().map(String::as_str).collect();
-                    let index_payload = serde_json::to_string(&list).map_err(io::Error::other)?;
+                    let index_payload = serde_json::to_string(&slots).map_err(io::Error::other)?;
                     keyring.set_account(KEYRING_INDEX_ACCOUNT, &index_payload)?;
                     keyring.delete_account(&slot_keyring_account(name))?;
                     removed = true;
@@ -708,11 +558,7 @@ fn remove_key_in(
                 let mut file_entries = load_file(dir)?;
                 if file_entries.remove(name).is_some() {
                     if file_entries.is_empty() {
-                        match fs::remove_file(dir.join("credentials.json")) {
-                            Ok(()) => {}
-                            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                            Err(err) => return Err(err),
-                        }
+                        remove_if_present(&dir.join(CREDENTIALS_FILE))?;
                     } else {
                         save_file(dir, &file_entries)?;
                     }
@@ -775,17 +621,6 @@ fn set_error(err: keyring::Error) -> io::Error {
     match classify(err) {
         Classified::Unavailable(err) | Classified::Hard(err) => err,
         Classified::Missing => io::Error::other("keyring reported no entry"),
-    }
-}
-
-#[cfg(test)]
-impl SecretBlob for OsKeyring {
-    fn get(&self) -> io::Result<Get> {
-        self.get_account(KEYRING_ACCOUNT)
-    }
-
-    fn set(&self, value: &str) -> io::Result<()> {
-        self.set_account(KEYRING_ACCOUNT, value)
     }
 }
 
@@ -1149,23 +984,6 @@ pub fn stored_key(dir: &Path, connector: &str) -> io::Result<Option<String>> {
 /// Account rows for `/connections` and `auth list` (OpenCode-style source column).
 /// Never includes key material. The selected credential is marked with ` *`.
 /// Named slots (`nim:work`) are `stored`, not custom.
-pub fn account_lines(entries: &BTreeMap<String, String>, active: Option<&str>) -> Vec<String> {
-    account_lines_with_oauth(entries, active, false)
-}
-
-pub fn account_lines_with_oauth(
-    entries: &BTreeMap<String, String>,
-    active: Option<&str>,
-    gemini_oauth: bool,
-) -> Vec<String> {
-    let oauth_slots = if gemini_oauth {
-        vec![crate::auth::OAUTH_SLOT.to_owned()]
-    } else {
-        Vec::new()
-    };
-    account_lines_with_oauth_slots(entries, active, &oauth_slots)
-}
-
 pub fn account_lines_with_oauth_slots(
     entries: &BTreeMap<String, String>,
     active: Option<&str>,
@@ -1258,13 +1076,13 @@ mod tests {
         Hard,
     }
 
-    struct MemoryBlob {
+    struct ScriptedKeyring {
         get: Mutex<ScriptedGet>,
         set: ScriptedSet,
-        sets: Mutex<Vec<String>>,
+        sets: Mutex<Vec<(String, String)>>,
     }
 
-    impl MemoryBlob {
+    impl ScriptedKeyring {
         fn new(get: ScriptedGet, set: ScriptedSet) -> Self {
             Self {
                 get: Mutex::new(get),
@@ -1274,11 +1092,14 @@ mod tests {
         }
     }
 
-    impl SecretBlob for MemoryBlob {
-        fn get(&self) -> io::Result<Get> {
+    impl AccountKeyring for ScriptedKeyring {
+        fn get_account(&self, account: &str) -> io::Result<Get> {
             match &*self.get.lock().unwrap() {
-                ScriptedGet::Found(value) => Ok(Get::Found(value.clone())),
-                ScriptedGet::Missing => Ok(Get::Missing),
+                // The legacy blob: one account holds every key, and there is no index.
+                ScriptedGet::Found(value) if account == KEYRING_ACCOUNT => {
+                    Ok(Get::Found(value.clone()))
+                }
+                ScriptedGet::Found(_) | ScriptedGet::Missing => Ok(Get::Missing),
                 ScriptedGet::Unavailable => {
                     Ok(Get::Unavailable(keyring_unavailable("keyring unavailable")))
                 }
@@ -1289,25 +1110,34 @@ mod tests {
             }
         }
 
-        fn set(&self, value: &str) -> io::Result<()> {
-            self.sets.lock().unwrap().push(value.to_string());
+        fn set_account(&self, account: &str, value: &str) -> io::Result<()> {
+            let set = (account.to_string(), value.to_string());
+            self.sets.lock().unwrap().push(set);
             match self.set {
                 ScriptedSet::Ok => Ok(()),
                 ScriptedSet::Unavailable => Err(keyring_unavailable("keyring unavailable")),
                 ScriptedSet::Hard => Err(io::Error::other("keyring rejected credential")),
             }
         }
+
+        fn delete_account(&self, _account: &str) -> io::Result<()> {
+            Ok(())
+        }
     }
 
-    struct PanicBlob;
+    struct PanicKeyring;
 
-    impl SecretBlob for PanicBlob {
-        fn get(&self) -> io::Result<Get> {
-            panic!("file mode called blob get");
+    impl AccountKeyring for PanicKeyring {
+        fn get_account(&self, _account: &str) -> io::Result<Get> {
+            panic!("file mode read the keyring");
         }
 
-        fn set(&self, _value: &str) -> io::Result<()> {
-            panic!("file mode called blob set");
+        fn set_account(&self, _account: &str, _value: &str) -> io::Result<()> {
+            panic!("file mode wrote the keyring");
+        }
+
+        fn delete_account(&self, _account: &str) -> io::Result<()> {
+            panic!("file mode changed the keyring");
         }
     }
 
@@ -1318,12 +1148,12 @@ mod tests {
     }
 
     #[test]
-    fn file_mode_never_calls_blob() {
+    fn file_mode_never_calls_keyring() {
         let dir = tempfile::tempdir().unwrap();
         let entries = nim("file-only");
-        save_from(dir.path(), &entries, StoreMode::File, &PanicBlob).unwrap();
+        save_accounts_from(dir.path(), &entries, StoreMode::File, &PanicKeyring).unwrap();
         assert_eq!(
-            load_from(dir.path(), StoreMode::File, &PanicBlob).unwrap(),
+            load_accounts_from(dir.path(), StoreMode::File, &PanicKeyring).unwrap(),
             entries
         );
     }
@@ -1333,20 +1163,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let entries = nim("kept-in-blob");
         save_file(dir.path(), &nim("stale-file")).unwrap();
-        let blob = MemoryBlob::new(ScriptedGet::Missing, ScriptedSet::Ok);
-        save_from(dir.path(), &entries, StoreMode::Auto, &blob).unwrap();
+        let blob = ScriptedKeyring::new(ScriptedGet::Missing, ScriptedSet::Ok);
+        save_accounts_from(dir.path(), &entries, StoreMode::Auto, &blob).unwrap();
         assert!(!dir.path().join("credentials.json").exists());
         let stored = blob.sets.lock().unwrap();
-        assert_eq!(stored.len(), 1);
-        assert_eq!(parse_entries(&stored[0]).unwrap(), entries);
+        let pair = |account: &str, value: &str| (account.to_string(), value.to_string());
+        assert_eq!(
+            *stored,
+            [
+                pair("slot:nim", "kept-in-blob"),
+                pair(KEYRING_INDEX_ACCOUNT, r#"["nim"]"#)
+            ]
+        );
     }
 
     #[test]
     fn auto_set_unavailable_writes_file() {
         let dir = tempfile::tempdir().unwrap();
         let entries = nim("file-fallback");
-        let blob = MemoryBlob::new(ScriptedGet::Missing, ScriptedSet::Unavailable);
-        save_from(dir.path(), &entries, StoreMode::Auto, &blob).unwrap();
+        let blob = ScriptedKeyring::new(ScriptedGet::Missing, ScriptedSet::Unavailable);
+        save_accounts_from(dir.path(), &entries, StoreMode::Auto, &blob).unwrap();
         assert_eq!(load_file(dir.path()).unwrap(), entries);
         assert_eq!(blob.sets.lock().unwrap().len(), 1);
     }
@@ -1355,24 +1191,23 @@ mod tests {
     fn auto_set_hard_error_leaves_file_untouched() {
         let dir = tempfile::tempdir().unwrap();
         let secret = "hard-set-secret-17ab";
-        let blob = MemoryBlob::new(ScriptedGet::Missing, ScriptedSet::Hard);
-        let err = save_from(dir.path(), &nim(secret), StoreMode::Auto, &blob).unwrap_err();
+        let blob = ScriptedKeyring::new(ScriptedGet::Missing, ScriptedSet::Hard);
+        let err = save_accounts_from(dir.path(), &nim(secret), StoreMode::Auto, &blob).unwrap_err();
         assert!(!err.to_string().contains(secret));
         assert!(!dir.path().join("credentials.json").exists());
     }
 
     #[test]
-    fn found_beats_file() {
+    fn file_entry_beats_the_legacy_blob() {
         let dir = tempfile::tempdir().unwrap();
         save_file(dir.path(), &nim("from-file")).unwrap();
-        let blob_entries = nim("from-keyring");
-        let blob = MemoryBlob::new(
-            ScriptedGet::Found(encode_entries(&blob_entries).unwrap()),
+        let blob = ScriptedKeyring::new(
+            ScriptedGet::Found(r#"{"nim":"from-keyring"}"#.into()),
             ScriptedSet::Ok,
         );
         assert_eq!(
-            load_from(dir.path(), StoreMode::Auto, &blob).unwrap(),
-            blob_entries
+            load_accounts_from(dir.path(), StoreMode::Auto, &blob).unwrap(),
+            nim("from-file")
         );
         assert!(blob.sets.lock().unwrap().is_empty());
         assert_eq!(load_file(dir.path()).unwrap(), nim("from-file"));
@@ -1384,9 +1219,9 @@ mod tests {
         let entries = nim("from-file");
         save_file(dir.path(), &entries).unwrap();
         for scripted in [ScriptedGet::Missing, ScriptedGet::Unavailable] {
-            let blob = MemoryBlob::new(scripted, ScriptedSet::Ok);
+            let blob = ScriptedKeyring::new(scripted, ScriptedSet::Ok);
             assert_eq!(
-                load_from(dir.path(), StoreMode::Auto, &blob).unwrap(),
+                load_accounts_from(dir.path(), StoreMode::Auto, &blob).unwrap(),
                 entries
             );
             assert!(blob.sets.lock().unwrap().is_empty());
@@ -1399,8 +1234,8 @@ mod tests {
         let secret = "bad-json-secret-44c1";
         let entries = nim("from-file");
         save_file(dir.path(), &entries).unwrap();
-        let blob = MemoryBlob::new(ScriptedGet::Found(format!("{{{secret}")), ScriptedSet::Ok);
-        let err = load_from(dir.path(), StoreMode::Auto, &blob).unwrap_err();
+        let blob = ScriptedKeyring::new(ScriptedGet::Found(format!("{{{secret}")), ScriptedSet::Ok);
+        let err = load_accounts_from(dir.path(), StoreMode::Auto, &blob).unwrap_err();
         assert!(!err.to_string().contains(secret));
         assert_eq!(load_file(dir.path()).unwrap(), entries);
         assert!(blob.sets.lock().unwrap().is_empty());
@@ -1411,8 +1246,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let entries = nim("from-file");
         save_file(dir.path(), &entries).unwrap();
-        let blob = MemoryBlob::new(ScriptedGet::Hard, ScriptedSet::Ok);
-        assert!(load_from(dir.path(), StoreMode::Auto, &blob).is_err());
+        let blob = ScriptedKeyring::new(ScriptedGet::Hard, ScriptedSet::Ok);
+        assert!(load_accounts_from(dir.path(), StoreMode::Auto, &blob).is_err());
         assert_eq!(load_file(dir.path()).unwrap(), entries);
         assert!(blob.sets.lock().unwrap().is_empty());
     }
@@ -1421,7 +1256,6 @@ mod tests {
     fn display_has_no_secret() {
         let secret = "display-secret-9f3a";
         let found = Get::Found(secret.to_string());
-        assert!(!found.to_string().contains(secret));
         assert!(!format!("{found:?}").contains(secret));
 
         let mode_err = parse_store_mode(Some(secret)).unwrap_err();
@@ -1521,7 +1355,7 @@ mod tests {
         entries.insert("nim".into(), "plain-secret".into());
         entries.insert("nim:work".into(), "slot-secret".into());
         entries.insert("custom-lab".into(), "custom-secret".into());
-        let selected = account_lines(&entries, Some("nim:work"));
+        let selected = account_lines_with_oauth_slots(&entries, Some("nim:work"), &[]);
         assert!(
             selected
                 .iter()
@@ -1546,7 +1380,7 @@ mod tests {
                 .any(|l| l.contains("nim:work") && l.contains("custom")),
             "{selected:?}"
         );
-        let plain = account_lines(&entries, Some("nim"));
+        let plain = account_lines_with_oauth_slots(&entries, Some("nim"), &[]);
         assert!(
             plain
                 .iter()
