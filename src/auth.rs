@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -1015,10 +1015,21 @@ fn handle_callback_connection(
     stream: &mut std::net::TcpStream,
     expected_state: &str,
 ) -> Option<Result<String, String>> {
-    let mut reader = BufReader::new(&*stream);
+    let mut reader = BufReader::new(&*stream).take(32 * 1024);
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).ok()? == 0 {
         return None;
+    }
+    // Closing with unread headers can reset the socket and truncate the browser response.
+    let mut header = Vec::new();
+    loop {
+        header.clear();
+        if reader.read_until(b'\n', &mut header).ok()? == 0 {
+            return None;
+        }
+        if header == b"\r\n" || header == b"\n" {
+            break;
+        }
     }
     let path = request_line.split_whitespace().nth(1).unwrap_or("/");
     if !path.starts_with("/oauth2callback") {

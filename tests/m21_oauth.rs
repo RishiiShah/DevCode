@@ -158,6 +158,14 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
         .to_owned();
     let handle =
         thread::spawn(move || server.wait_for_code("expected-state", Duration::from_secs(5)));
+    // A request line alone must not finish login before the headers arrive.
+    let mut partial = TcpStream::connect(&addr).unwrap();
+    partial
+        .write_all(b"GET /oauth2callback?code=partial&state=expected-state HTTP/1.1\r\n")
+        .unwrap();
+    partial.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(partial.read(&mut [0]).unwrap(), 0);
+
     let mut stream = TcpStream::connect(&addr).unwrap();
     write!(
         stream,
@@ -166,7 +174,7 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
     .unwrap();
     stream.flush().unwrap();
     let mut response = String::new();
-    let _ = stream.read_to_string(&mut response);
+    stream.read_to_string(&mut response).unwrap();
     assert!(response.contains("200 OK"), "{response}");
     assert_eq!(handle.join().unwrap().unwrap(), "cb-auth-code");
 
@@ -189,7 +197,7 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
     .unwrap();
     stream2.flush().unwrap();
     let mut bad_resp = String::new();
-    let _ = stream2.read_to_string(&mut bad_resp);
+    stream2.read_to_string(&mut bad_resp).unwrap();
     assert!(bad_resp.contains("400 Bad Request"), "{bad_resp}");
 
     let mut error_stream = TcpStream::connect(&addr2).unwrap();
@@ -200,7 +208,7 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
     .unwrap();
     error_stream.flush().unwrap();
     let mut error_resp = String::new();
-    let _ = error_stream.read_to_string(&mut error_resp);
+    error_stream.read_to_string(&mut error_resp).unwrap();
     assert!(error_resp.contains("State mismatch"), "{error_resp}");
 
     // A stray bad-state callback must not abort the login; the real callback still succeeds.
