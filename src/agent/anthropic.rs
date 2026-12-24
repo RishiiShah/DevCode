@@ -47,19 +47,25 @@ struct StreamState {
 }
 
 /// True when the provider cut the answer. A tool call in a cut answer can be incomplete even
-/// when its JSON parses, so it is rejected instead of run.
+/// when its JSON parses, so it is rejected instead of run. A cut answer without text is no answer.
 fn check_truncation(
     stop_reason: Option<&str>,
     has_tools: bool,
+    has_text: bool,
     usage: &Usage,
 ) -> Result<bool, ModelError> {
     let truncated = matches!(
         stop_reason,
         Some("max_tokens" | "model_context_window_exceeded")
     );
-    if truncated && has_tools {
+    if truncated && (has_tools || !has_text) {
+        let message = if has_tools {
+            "tool call truncated: max_tokens limit reached; send smaller arguments"
+        } else {
+            "answer truncated before any text: max_tokens limit reached"
+        };
         return Err(ModelError::Truncated {
-            message: "tool call truncated: max_tokens limit reached; send smaller arguments".into(),
+            message: message.into(),
             usage: usage.clone(),
         });
     }
@@ -419,6 +425,9 @@ impl Anthropic {
         let truncated = check_truncation(
             value.get("stop_reason").and_then(Value::as_str),
             blocks.iter().any(|block| block["type"] == "tool_use"),
+            blocks
+                .iter()
+                .any(|block| block["text"].as_str().is_some_and(|text| !text.is_empty())),
             &usage,
         )?;
         let mut text_parts = Vec::new();
@@ -751,6 +760,7 @@ impl Anthropic {
         if check_truncation(
             state.stop_reason.as_deref(),
             !state.tools.is_empty(),
+            !state.text.is_empty(),
             &usage,
         )? {
             state.text.push_str(TRUNC_NOTE);

@@ -2,7 +2,7 @@ mod common;
 
 use common::scripted_server;
 use devcode::agent::anthropic::Anthropic;
-use devcode::agent::model::{Message, Model, ModelError, Request, ToolSchema};
+use devcode::agent::model::{Message, Model, ModelError, Request, Role, ToolSchema};
 use devcode::agent::{run_agent_loop, ExitReason, LoopLimits, LoopResult, ToolCall, ToolRegistry};
 use devcode::config::{BudgetConfig, ProviderConfig, ProviderKind};
 use devcode::profile::Profile;
@@ -310,6 +310,18 @@ fn truncated_tool_call_counts_its_tokens_against_the_budget() {
     let stopped = run_after_truncation(cut, Some(400));
     assert_eq!(stopped.exit_reason, ExitReason::BudgetExceeded);
     assert_eq!(stopped.total_output_tokens, 500);
+}
+
+#[test]
+fn truncation_without_text_is_not_a_final_answer() {
+    let cut = r#"{"content":[{"type":"thinking","thinking":"plan","signature":"S"}],"stop_reason":"max_tokens","usage":{"input_tokens":10,"output_tokens":500}}"#;
+    let result = run_after_truncation(cut, None);
+    assert_eq!(result.messages.last().unwrap().content, "done");
+    assert!(!result
+        .messages
+        .iter()
+        .any(|m| m.role == Role::Assistant && m.content.contains("output truncated")));
+    assert_eq!(result.total_output_tokens, 503);
 }
 
 #[test]

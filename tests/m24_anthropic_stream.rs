@@ -834,4 +834,12 @@ fn stream_max_tokens_stop_marks_text_and_rejects_tool_calls() {
         Err(error) => assert!(error.to_string().contains("max_tokens"), "{error}"),
         other => panic!("truncated tool call was accepted: {other:?}"),
     }
+    let thinking = truncated_stream(
+        json!({"type":"thinking","thinking":""}),
+        json!({"type":"thinking_delta","thinking":"plan"}),
+    );
+    match thinking {
+        Err(error) => assert!(error.to_string().contains("max_tokens"), "{error}"),
+        other => panic!("truncation note became an answer: {other:?}"),
+    }
 }
