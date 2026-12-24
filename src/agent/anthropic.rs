@@ -1,6 +1,6 @@
 use super::model::{
     CancelToken, Message, Model, ModelError, Request, Response, Role, StreamChunk, ToolCall, Usage,
-    ANTHROPIC_THINKING_TAG,
+    ANTHROPIC_THINKING_TAG, TRUNC_NOTE,
 };
 use super::session::RequestPacer;
 use super::sse::{
@@ -43,6 +43,22 @@ struct StreamState {
     cache_write_tokens: Option<u64>,
     output_tokens: u64,
     usage_reported: bool,
+    stop_reason: Option<String>,
+}
+
+/// True when the provider cut the answer. A tool call in a cut answer can be incomplete even
+/// when its JSON parses, so it is rejected instead of run.
+fn check_truncation(stop_reason: Option<&str>, has_tools: bool) -> Result<bool, ModelError> {
+    let truncated = matches!(
+        stop_reason,
+        Some("max_tokens" | "model_context_window_exceeded")
+    );
+    if truncated && has_tools {
+        return Err(ModelError::FormatError(
+            "tool call truncated: max_tokens limit reached; send smaller arguments".into(),
+        ));
+    }
+    Ok(truncated)
 }
 
 impl StreamState {
@@ -58,6 +74,7 @@ impl StreamState {
             cache_write_tokens: None,
             output_tokens: 0,
             usage_reported: false,
+            stop_reason: None,
         }
     }
 
@@ -275,7 +292,8 @@ impl Anthropic {
         max_tokens: Option<u32>,
     ) -> Result<Value, ModelError> {
         crate::agent::model::ensure_multimodal_supported(&self.config, req)?;
-        let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
+        let resolved = crate::model_catalog::resolve_cached(&self.config);
+        let caps = resolved.capabilities;
         let thinking_supported = caps.reasoning != crate::model_catalog::SupportState::Unsupported;
         let has_foreign_tool_turn = req.messages.iter().any(|message| {
             message.role == Role::Assistant
@@ -345,7 +363,19 @@ impl Anthropic {
                 "high" => Some(10000u32),
                 _ => None,
             });
-        let base_max = max_tokens.unwrap_or(4096);
+        const FALLBACK_MAX_TOKENS: u64 = 4096;
+        let base_max = max_tokens.unwrap_or_else(|| {
+            let limit = if resolved.max_output_known {
+                // The prompt and the answer share the context window.
+                let room = resolved.context_window.saturating_sub(total_tokens);
+                resolved
+                    .max_output_tokens
+                    .min(room.max(FALLBACK_MAX_TOKENS))
+            } else {
+                FALLBACK_MAX_TOKENS
+            };
+            u32::try_from(limit).unwrap_or(u32::MAX)
+        });
         let effective_max = match effort_budget {
             Some(budget) => base_max.max(budget + 4096),
             None => base_max,
@@ -386,6 +416,10 @@ impl Anthropic {
             .get("content")
             .and_then(Value::as_array)
             .ok_or_else(|| ModelError::FormatError("missing message content".into()))?;
+        let truncated = check_truncation(
+            value.get("stop_reason").and_then(Value::as_str),
+            blocks.iter().any(|block| block["type"] == "tool_use"),
+        )?;
         let mut text_parts = Vec::new();
         let mut calls = Vec::new();
         let mut thinking = Vec::new();
@@ -431,6 +465,9 @@ impl Anthropic {
             }
         }
         attach_thinking(&mut calls, thinking)?;
+        if truncated {
+            text_parts.push(TRUNC_NOTE);
+        }
         let text = if text_parts.is_empty() {
             None
         } else {
@@ -737,6 +774,9 @@ impl Anthropic {
                 Ok(true)
             }
             "message_delta" => {
+                if let Some(reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                    state.stop_reason = Some(reason.to_owned());
+                }
                 if let Some(usage) = value.get("usage") {
                     state.apply_usage_obj(usage);
                 }
@@ -747,7 +787,14 @@ impl Anthropic {
         }
     }
 
-    fn assemble_stream(&self, state: StreamState, req: &Request) -> Result<Response, ModelError> {
+    fn assemble_stream(
+        &self,
+        mut state: StreamState,
+        req: &Request,
+    ) -> Result<Response, ModelError> {
+        if check_truncation(state.stop_reason.as_deref(), !state.tools.is_empty())? {
+            state.text.push_str(TRUNC_NOTE);
+        }
         let usage = state.to_usage();
         let mut calls = Vec::new();
         for (_, slot) in state.tools {

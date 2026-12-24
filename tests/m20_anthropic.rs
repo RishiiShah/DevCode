@@ -223,7 +223,7 @@ fn reasoning_effort_maps_to_anthropic_thinking_and_interleaved_beta() {
         body["thinking"],
         serde_json::json!({"type": "enabled", "budget_tokens": 4096})
     );
-    assert_eq!(body["max_tokens"], 8192);
+    assert_eq!(body["max_tokens"], 32_000);
 }
 
 #[test]
@@ -264,4 +264,50 @@ fn thinking_blocks_replay_ahead_of_tool_use_only_when_effort_set() {
     let body = plain.request_body(&follow_up, None).unwrap();
     assert_eq!(body["messages"][0]["content"][0]["type"], "tool_use");
     assert!(body.get("thinking").is_none());
+}
+
+#[test]
+fn max_tokens_stop_marks_text_and_rejects_tool_calls() {
+    let text = r#"{"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens"}"#;
+    let tool = r#"{"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"a"}}],"stop_reason":"max_tokens"}"#;
+    let (url, _) = scripted_server(vec![(200, text.into()), (200, tool.into())]);
+    let model = Anthropic::new(config(url)).unwrap();
+    assert_eq!(
+        model.complete(&tool_request()).unwrap().text.as_deref(),
+        Some("partial\n[output truncated: max_tokens limit reached]")
+    );
+    match model.complete(&tool_request()) {
+        Err(ModelError::FormatError(message)) => {
+            assert!(message.contains("max_tokens"), "{message}")
+        }
+        other => panic!("truncated tool call was accepted: {other:?}"),
+    }
+}
+
+#[test]
+fn output_limit_comes_from_the_model_catalog_when_known() {
+    let max_tokens = |model: &str, window: u64, prompt: &str| {
+        let mut cfg = config("http://localhost".into());
+        cfg.model = model.into();
+        cfg.context_window = window;
+        let mut req = tool_request();
+        req.messages.push(Message::user(prompt));
+        Anthropic::new(cfg)
+            .unwrap()
+            .request_body(&req, None)
+            .unwrap()["max_tokens"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(max_tokens("claude-sonnet-4-5", 200_000, "hi"), 32_000);
+    assert_eq!(
+        max_tokens("claude-3-5-sonnet-20241022", 200_000, "hi"),
+        8_192
+    );
+    assert_eq!(max_tokens("claude-3-haiku-20240307", 200_000, "hi"), 4_096);
+    assert_eq!(max_tokens("unlisted-model", 200_000, "hi"), 4_096);
+    // The answer must still fit in the window beside the prompt.
+    let long = "word ".repeat(12_000);
+    let near_limit = max_tokens("claude-sonnet-4-5", 40_000, &long);
+    assert!((4_096..=25_000).contains(&near_limit), "{near_limit}");
 }

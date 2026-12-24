@@ -29,6 +29,8 @@ pub struct ToolCall {
 pub const ANTHROPIC_THINKING_TAG: &str = "anthropic-thinking:";
 /// Prefix marking `ToolCall::thought_signature` as DeepSeek/OpenAI-compatible `reasoning_content`.
 pub const OPENAI_REASONING_TAG: &str = "openai-reasoning:";
+/// Appended to answer text that the provider cut at the output limit.
+pub(crate) const TRUNC_NOTE: &str = "\n[output truncated: max_tokens limit reached]";
 
 impl ToolCall {
     /// The Gemini thought signature, ignoring Anthropic thinking and OpenAI reasoning data stored

@@ -792,3 +792,48 @@ fn missing_message_stop_cannot_finalize_partial_response() {
         .complete_stream(&text_request(), &mut |_| {});
     assert!(matches!(result, Err(ModelError::StreamInterrupted(_))));
 }
+
+fn truncated_stream(block: Value, delta: Value) -> Result<devcode::agent::Response, ModelError> {
+    let (url, _) = spawn_sse(vec![
+        sse(
+            "content_block_start",
+            json!({"type":"content_block_start","index":0,"content_block":block}),
+        ),
+        sse(
+            "content_block_delta",
+            json!({"type":"content_block_delta","index":0,"delta":delta}),
+        ),
+        sse(
+            "message_delta",
+            json!({"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":2}}),
+        ),
+        sse("message_stop", json!({"type":"message_stop"})),
+    ]);
+    Anthropic::new(config(url))
+        .unwrap()
+        .complete_stream(&tool_request(), &mut |_| {})
+}
+
+#[test]
+fn stream_max_tokens_stop_marks_text_and_rejects_tool_calls() {
+    let text = truncated_stream(
+        json!({"type":"text","text":""}),
+        json!({"type":"text_delta","text":"partial"}),
+    )
+    .unwrap();
+    assert_eq!(
+        text.text.as_deref(),
+        Some("partial\n[output truncated: max_tokens limit reached]")
+    );
+    // Arguments that happen to parse are still cut short.
+    let tool = truncated_stream(
+        json!({"type":"tool_use","id":"tu_a","name":"read"}),
+        json!({"type":"input_json_delta","partial_json":""}),
+    );
+    match tool {
+        Err(ModelError::FormatError(message)) => {
+            assert!(message.contains("max_tokens"), "{message}")
+        }
+        other => panic!("truncated tool call was accepted: {other:?}"),
+    }
+}

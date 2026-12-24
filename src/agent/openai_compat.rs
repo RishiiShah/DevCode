@@ -1,5 +1,5 @@
 use super::model::{
-    CancelToken, Model, ModelError, Request, Response, StreamChunk, ToolCall, Usage,
+    CancelToken, Model, ModelError, Request, Response, StreamChunk, ToolCall, Usage, TRUNC_NOTE,
 };
 use super::session::RequestPacer;
 use super::sse::{
@@ -284,11 +284,8 @@ impl OpenAiCompat {
                     "provider stream ended with finish_reason=error".into(),
                 ));
             }
-            if reason == "length" {
-                const TRUNC_NOTE: &str = "\n[output truncated: max_tokens limit reached]";
-                if !accum.raw.ends_with(TRUNC_NOTE) {
-                    accum.raw.push_str(TRUNC_NOTE);
-                }
+            if reason == "length" && !accum.raw.ends_with(TRUNC_NOTE) {
+                accum.raw.push_str(TRUNC_NOTE);
             }
             accum.finished |= !reason.is_empty();
         }

@@ -192,6 +192,8 @@ impl ModelEntry {
 pub struct ResolvedModel {
     pub context_window: u64,
     pub max_output_tokens: u64,
+    /// False when `max_output_tokens` is only `DEFAULT_MAX_OUTPUT_TOKENS`.
+    pub max_output_known: bool,
     pub window_source: WindowSource,
     pub pricing: Option<ModelPricing>,
     pub capabilities: ModelCapabilities,
@@ -332,8 +334,7 @@ pub fn resolve(provider: &ProviderConfig, cached: Option<&CatalogCache>) -> Reso
             builtin_entry
                 .as_ref()
                 .and_then(|entry| entry.max_output_tokens)
-        })
-        .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+        });
 
     let pricing = provider
         .pricing
@@ -362,7 +363,8 @@ pub fn resolve(provider: &ProviderConfig, cached: Option<&CatalogCache>) -> Reso
 
     ResolvedModel {
         context_window,
-        max_output_tokens,
+        max_output_tokens: max_output_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+        max_output_known: max_output_tokens.is_some(),
         window_source,
         pricing,
         capabilities,
@@ -417,9 +419,20 @@ pub fn builtin_entry(id: &str) -> Option<ModelEntry> {
         } else {
             SupportState::Unsupported
         };
+        // The Messages API rejects `max_tokens` above the model's own limit.
+        let max_output = if id.contains("claude-3-5") || id.contains("claude-3.5") {
+            8_192
+        } else if id.contains("claude-3")
+            && !id.contains("claude-3-7")
+            && !id.contains("claude-3.7")
+        {
+            4_096
+        } else {
+            32_000
+        };
         (
             200_000,
-            32_000,
+            max_output,
             ModelCapabilities {
                 chat: SupportState::Supported,
                 tools: SupportState::Supported,
