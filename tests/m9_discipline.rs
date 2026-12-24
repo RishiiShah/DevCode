@@ -69,6 +69,11 @@ fn test_scope_contract_in_scope_and_out_of_scope() {
 
     assert!(scope.is_in_scope(Path::new("src/in_scope.rs"), root));
     assert!(!scope.is_in_scope(Path::new("src/out_of_scope.rs"), root));
+    // A leading "./" names the same file on either side.
+    assert!(scope.is_in_scope(Path::new("./src/in_scope.rs"), root));
+    tool.execute(r#"{"files":["./src/in_scope.rs"],"reason":"implement feature X"}"#)
+        .unwrap();
+    assert!(scope.is_in_scope(Path::new("src/in_scope.rs"), root));
 
     let mut tool_log = ToolLog::new();
     let mut summary = TaskSummary::default();

@@ -16,6 +16,13 @@ pub struct ScopeContract {
     pub state: Arc<Mutex<ScopeState>>,
 }
 
+/// Drops `.` components, so `./src/a.rs` and `src/a.rs` name the same file.
+fn without_dot(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|part| *part != std::path::Component::CurDir)
+        .collect()
+}
+
 impl ScopeContract {
     pub fn new() -> Self {
         Self {
@@ -28,7 +35,7 @@ impl ScopeContract {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        st.declared_files = files.into_iter().collect();
+        st.declared_files = files.iter().map(|file| without_dot(file)).collect();
         st.reason = reason;
         st.has_declared = true;
     }
@@ -51,12 +58,8 @@ impl ScopeContract {
         }
 
         let rel_path = path.strip_prefix(root).unwrap_or(path);
-        st.declared_files.contains(rel_path)
-            || st.declared_files.contains(path)
-            || st
-                .declared_files
-                .iter()
-                .any(|df| df == rel_path || df == path)
+        st.declared_files.contains(&without_dot(rel_path))
+            || st.declared_files.contains(&without_dot(path))
     }
 
     pub fn get_reason(&self) -> String {
