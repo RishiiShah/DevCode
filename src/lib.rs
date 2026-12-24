@@ -152,17 +152,6 @@ fn close_dangling_tool_calls(messages: &mut Vec<agent::Message>) {
     }
 }
 
-fn is_internal_loop_nudge(message: &agent::Message) -> bool {
-    message.content.starts_with("Format error: ")
-        || message.content.starts_with("Verification blocked: ")
-        || message
-            .content
-            .starts_with("Unfinished required tasks remain:\n")
-        || message
-            .content
-            .starts_with("Workspace changed since the test command ran.")
-}
-
 fn saved_turns_for(
     snapshots: &[TurnSnapshot],
     target_messages: &[agent::Message],
@@ -932,7 +921,7 @@ impl Session {
                 .filter(|(_, m)| {
                     m.role == agent::Role::User
                         && m.tool_call_id.is_none()
-                        && !is_internal_loop_nudge(m)
+                        && !agent::loop_runner::is_harness_nudge(&m.content)
                 })
                 .map(|(msg_index, _)| TurnSnapshot {
                     msg_index,

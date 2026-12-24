@@ -397,7 +397,11 @@ fn build_compacted(
 
     let users: Vec<&Message> = messages
         .iter()
-        .filter(|m| m.role == Role::User && m.tool_call_id.is_none())
+        .filter(|m| {
+            m.role == Role::User
+                && m.tool_call_id.is_none()
+                && !crate::agent::loop_runner::is_harness_nudge(&m.content)
+        })
         .collect();
     let initial_goal = users
         .last()
@@ -795,6 +799,42 @@ mod tests {
             with_img >= plain + 1_600,
             "plain={plain} with_img={with_img}"
         );
+    }
+
+    #[test]
+    fn harness_nudges_do_not_replace_the_user_goal() {
+        let cfg = Config::default();
+        let log = ToolLog::default();
+        let ctx = CompactionContext {
+            context_window: 16_000,
+            active_manifest: None,
+            current_diff: "",
+            config: &cfg,
+            tool_log: &log,
+        };
+        for nudge in [
+            "Format error: missing tool name. Please reply with plain text or a valid tool call matching the declared JSON schema.",
+            "Verification blocked: run `cargo test`.",
+            "Completion blocked: Scope was declared, but no files changed. Apply the requested edit before finishing.",
+            "Unfinished required tasks remain:\n- t1 (pending): x\nComplete them or update task status before finishing.",
+            "Workspace changed since the test command ran. Run `cargo test` again.",
+            "Note: repeated identical 'read_file a.rs' with unchanged output. Use the prior result or try a different target.",
+            "Note: 'grep x' failed identically twice. Check the path or arguments, or change approach.",
+            "Note: 'a.rs' returned to an earlier state. Avoid edit-revert-edit cycles; verify what failed before editing again.",
+            "Loop detected (recovery 1/2): alternating calls (grep <-> glob) produced identical outputs without workspace changes. Change approach, edit code, or answer.",
+        ] {
+            let msgs = vec![
+                Message::user("fix the parser"),
+                Message::assistant("done", Vec::new()),
+                Message::user(nudge),
+                Message::assistant("still working", Vec::new()),
+            ];
+            let compacted = compact_messages_bounded(&msgs, &ctx, "", "[]", 512, None).unwrap();
+            assert_eq!(compacted[0].content, "fix the parser", "nudge: {nudge}");
+            assert!(compacted[1]
+                .content
+                .contains("Earlier requests in this conversation (already handled):\n- none"));
+        }
     }
 
     #[test]

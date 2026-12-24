@@ -116,6 +116,26 @@ pub(crate) fn retry_entropy() -> u64 {
         .subsec_nanos() as u64
 }
 
+/// True for user-role messages that the loop wrote itself. The user did not send them, so they
+/// are neither the goal of a turn nor a turn boundary.
+pub(crate) fn is_harness_nudge(content: &str) -> bool {
+    [
+        "Format error: ",
+        "Verification blocked: ",
+        "Completion blocked: ",
+        "Unfinished required tasks remain:\n",
+        "Workspace changed since the test command ran.",
+        "Loop detected: repeated unchanged '",
+        "Loop detected (recovery ",
+        "Note: repeated identical '",
+    ]
+    .iter()
+    .any(|prefix| content.starts_with(prefix))
+        || (content.starts_with("Note: '")
+            && (content.contains("' failed identically twice. ")
+                || content.contains("' returned to an earlier state. ")))
+}
+
 /// Replaces old turns with the bounded summary. Shared by the pre-flight budget check and post-response safety check.
 #[allow(clippy::too_many_arguments)]
 fn compact_history(
