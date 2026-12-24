@@ -838,3 +838,42 @@ fn skip_tests_flag_keeps_test_integrity_checks() {
     assert_eq!(last["status"], "policy_rejected", "{last}");
     assert_eq!(audit, "");
 }
+
+#[test]
+fn plain_direct_prompt_uses_the_jsonl_exit_codes() {
+    let run = |responses: Vec<Value>, profile: &str, budget: Option<u64>| {
+        let (root, settings, server) = fixture(responses);
+        if let Some(max) = budget {
+            let config = json!({"budget": {"max_total_tokens": max}});
+            std::fs::write(root.path().join(".devcode.json"), config.to_string()).unwrap();
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+            .current_dir(root.path())
+            .env("DEVCODE_CONFIG_DIR", settings.path())
+            .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+            .env("DEVCODE_CREDENTIALS_STORE", "file")
+            .env("DEVCODE_STREAM", "0")
+            .args(["--profile", profile, "--yes", "hello"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let scope = || tool_call("declare_scope", r#"{"files":["notes.md"],"reason":"test"}"#);
+    let mut costly = scope();
+    costly["usage"] = json!({"prompt_tokens": 5, "completion_tokens": 1});
+    let (code, stderr) = run(vec![costly], "build", Some(1));
+    assert_eq!(code, Some(124), "{stderr}");
+    assert!(stderr.contains("budget exceeded"), "{stderr}");
+
+    let edit = tool_call("write_file", r#"{"path":"notes.md","content":" "}"#);
+    let (code, stderr) = run(vec![scope(), edit, answer("done")], "build", None);
+    assert_eq!(code, Some(3), "{stderr}");
+
+    let (code, stderr) = run(vec![answer("hello")], "ask", None);
+    assert_eq!(code, Some(0), "{stderr}");
+}

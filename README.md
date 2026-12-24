@@ -109,7 +109,7 @@ For a custom OpenAI-compatible endpoint, set `base_url`, `api_key_env`, and a to
 
 Provider APIs include OpenAI-compatible chat completions, native Anthropic Messages (SSE with JSON fallback), and Gemini Code Assist. Built-in connectors include NIM, OpenAI, OpenRouter, Anthropic, and Gemini.
 
-`--trace` writes per-step timing and token counts (no file contents) to `trace.jsonl` in the project's state dir (`~/.local/share/devcode/projects/<folder>-<hash>/`, ARCH §4.3). CLI and TUI stream by default; set `DEVCODE_STREAM=0` to disable streaming. Plain mode writes assistant text to stdout and reasoning/tool progress to stderr. Ctrl-C cancels the active turn; a cancelled direct prompt exits 130. `/usage` includes first-output and callback timing when available. Live results and limits: [`docs/research/first-live-runs.md`](docs/research/first-live-runs.md).
+`--trace` writes per-step timing and token counts (no file contents) to `trace.jsonl` in the project's state dir (`~/.local/share/devcode/projects/<folder>-<hash>/`, ARCH §4.3). CLI and TUI stream by default; set `DEVCODE_STREAM=0` to disable streaming. Plain mode writes assistant text to stdout and reasoning/tool progress to stderr. Ctrl-C cancels the active turn. A direct prompt exits nonzero when the run is cancelled (130), stops early, or ends unverified; see the exit codes in [ARCH §7.7](docs/devcode.md). `/usage` includes first-output and callback timing when available. Live results and limits: [`docs/research/first-live-runs.md`](docs/research/first-live-runs.md).
 
 ## Terminal shortcuts
 

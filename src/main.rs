@@ -385,7 +385,8 @@ fn emit_jsonl(fields: Value, kind: &str) {
     let _ = io::stdout().flush();
 }
 
-fn jsonl_status(result: &LoopResult) -> (&'static str, i32) {
+/// Status and exit code of a direct prompt, the same for plain and JSONL output (ARCH §7.7).
+fn run_status(result: &LoopResult) -> (&'static str, i32) {
     if result.exit_reason == ExitReason::Cancelled {
         return ("cancelled", 130);
     }
@@ -431,7 +432,7 @@ fn emit_jsonl_final_error(error: &dyn std::fmt::Display) {
 }
 
 fn emit_jsonl_final(result: &LoopResult) -> i32 {
-    let (status, code) = jsonl_status(result);
+    let (status, code) = run_status(result);
     let verification = match result.verification_outcome {
         VerificationOutcome::Verified => "verified",
         VerificationOutcome::Unverified => "unverified",
@@ -571,8 +572,9 @@ fn main() {
                     .unwrap_or_else(|e| e.into_inner())
                     .emitted_text,
             );
-            if result.exit_reason == ExitReason::Cancelled {
-                std::process::exit(130);
+            let (_, code) = run_status(&result);
+            if code != 0 {
+                std::process::exit(code);
             }
         }
         Ok(RunOutput::Repl(mut session)) => loop {
@@ -628,7 +630,7 @@ fn main() {
 
 #[cfg(test)]
 mod exit_reason_tests {
-    use super::{jsonl_status, stop_message, ExitReason, LoopResult, VerificationOutcome};
+    use super::{run_status, stop_message, ExitReason, LoopResult, VerificationOutcome};
 
     fn result(exit_reason: ExitReason) -> LoopResult {
         LoopResult {
@@ -672,15 +674,15 @@ mod exit_reason_tests {
     #[test]
     fn cancellation_and_limits_keep_their_exit_codes() {
         assert_eq!(
-            jsonl_status(&result(ExitReason::Cancelled)),
+            run_status(&result(ExitReason::Cancelled)),
             ("cancelled", 130)
         );
         assert_eq!(
-            jsonl_status(&result(ExitReason::BudgetExceeded)),
+            run_status(&result(ExitReason::BudgetExceeded)),
             ("limit_exceeded", 124)
         );
         assert_eq!(
-            jsonl_status(&result(ExitReason::TimeLimitExceeded)),
+            run_status(&result(ExitReason::TimeLimitExceeded)),
             ("limit_exceeded", 124)
         );
     }

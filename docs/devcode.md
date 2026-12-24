@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.15-draft
+REVISION       : 0.4.16-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -667,7 +667,7 @@ Progress snapshots:
 - `--output jsonl PROMPT` opts a direct prompt into versioned JSON Lines on stdout; ordinary CLI/TUI output remains unchanged. Reuse the existing session, runtime, cancellation, budgets, gates, and resume path.
 - Each record has `version: 1` and `type: "progress"` or `type: "final"`. Progress adds an `event` discriminator and the existing runtime event's fields; it exposes no partial tool arguments.
 - Emit exactly one final record for every parsed direct invocation, including setup/provider failures. Include status, exit reason, steps, usage availability, and a typed verification outcome; model prose cannot establish verification. On errors where partial counters are unavailable, use `null`, never invented zero consumption.
-- Status/exit mapping:
+- Status/exit mapping for every direct prompt. Plain output uses the same exit codes without the status record:
 
   | Status | Exit code |
   | :--- | :--- |
