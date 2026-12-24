@@ -53,6 +53,8 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - ATSE-1006-FUTURE defines deferred work. This section covers current scope only.
 
+2026-12-23 · Bug hunt high and medium fixes (2 high, 12 medium): rollback timestamps, aged re-reads, atomic writes, incomplete and over-budget manifests, shell wrappers, outage keys, dependency prompts, failed-turn usage, Anthropic truncation, gate artifact rule, `--skip-tests`, plain REPL slash commands. Offline `fmt`, `clippy` and tests pass (773 pass, 6 ignored). Low findings, Linux, Windows and live providers remain open.
+
 2026-12-21 · H12 hardening and offline verification ([audit](docs/research/h12-audit.md)): snapshot race passed 100 runs, full Rust and Python checks passed, 100K search stress passed. H13 native platform verification remains open.
 
 2026-12-22 · H13 durability and platform checks ([evidence](docs/research/h13-platform-durability.md)): macOS ARM64 and Linux ARM64 verified locally. Native Windows, x86_64, interactive terminal and power-loss checks remain open.
