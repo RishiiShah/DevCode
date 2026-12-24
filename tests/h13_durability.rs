@@ -31,7 +31,7 @@ fn enospc_preserves_recovery() {
         0
     );
     let stat = unsafe { stat.assume_init() };
-    let capacity = (stat.f_blocks as u64).saturating_mul(stat.f_frsize);
+    let capacity = u128::from(stat.f_blocks) * u128::from(stat.f_frsize);
     assert!(
         (8 * 1024 * 1024..=128 * 1024 * 1024).contains(&capacity),
         "refusing capacity {capacity}"
