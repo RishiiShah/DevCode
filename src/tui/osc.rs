@@ -22,7 +22,7 @@ pub enum TerminalBackground {
     Light,
 }
 
-fn is_light_rgb(r: u8, g: u8, b: u8) -> bool {
+pub(super) fn is_light_rgb(r: u8, g: u8, b: u8) -> bool {
     // Relative luminance >= 0.5 in sRGB space (2126*R + 7152*G + 722*B >= 1275000).
     let weighted = 2126u32 * u32::from(r) + 7152u32 * u32::from(g) + 722u32 * u32::from(b);
     weighted >= 1_275_000

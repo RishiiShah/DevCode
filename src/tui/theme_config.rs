@@ -10,9 +10,6 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_THEME_BYTES: u64 = 16 * 1024;
-const BUILTIN_NAMES: &[&str] = &[
-    "default", "dark", "codex", "claude", "opencode", "light", "violet", "mint",
-];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgb {
@@ -240,7 +237,7 @@ fn validate(theme: ThemeDefinition) -> Result<ThemeDefinition, String> {
     {
         return Err("theme name must be 1–32 lowercase ASCII letters, digits, '_' or '-'".into());
     }
-    if BUILTIN_NAMES.contains(&theme.name.as_str()) {
+    if super::theme::BUILTINS.contains(&theme.name.as_str()) {
         return Err(format!("theme name '{}' is reserved", theme.name));
     }
     Ok(theme)

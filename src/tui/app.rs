@@ -96,6 +96,16 @@ pub enum PickKind {
 }
 
 impl Modal {
+    fn picker(kind: PickKind, items: Vec<String>, loading: bool) -> Self {
+        Self::Picker {
+            kind,
+            items,
+            filter: String::new(),
+            selected: 0,
+            loading,
+        }
+    }
+
     /// Original item indices matching the filter via fuzzy subsequence rank. Empty for non-pickers.
     pub fn visible_indices(&self) -> Vec<usize> {
         match self {
@@ -275,47 +285,6 @@ pub const CONFIRM_CHOICES: &[ApprovalChoice] = &[
     },
 ];
 
-const HELP: &str = "Enter       send message or command (queued while a run works)
-/ask /plan /build   switch profile (ask and plan are read-only)
-/model [ID]         pick a model (catalog loads on connect/switch) or set one
-/provider [NAME]    switch to a connected provider; refreshes models
-/effort [LEVEL]     reasoning effort; lists only what the current model accepts
-/connect [PROVIDER[:ACCOUNT]] choose provider, then store its key
-/connections        list saved providers and key sources
-/init [NAME]        optional project scaffold (.devcode.json)
-/rollback [N]       undo the latest run (or step N and later)
-/thinking           show or hide model thinking (hidden by default)
-/ps                 list background processes (dev servers)
-/stop ID            stop a background process
-/tools              show current tools, shell programs and network policy
-/status             model, context use, tokens, branch, folder
-/theme              choose a session color palette
-!COMMAND            run a guarded local shell command in build mode
-/statusline [ITEM]  toggle status line items interactively (or minimal / all / off)
-/diff               view the current workspace diff
-/fork [ID]          branch this session or a saved conversation
-/tree               view conversation branches and switch between them
-/rewind [N]         rewind to an earlier prompt (or double-Esc while idle)
-/export PATH        write a redacted conversation export
-/vim [on|off]       toggle optional Vim composer keybindings
-/clear              clear the screen and start a new conversation
-/resume [ID]        continue a saved conversation (devcode -c: latest)
-@                  search workspace files to mention
-/exit               quit
-PgUp/PgDn           scroll transcript
-Ctrl-End            jump to latest (when scrolled up)
-Ctrl-T              cycle expanded tool cards, newest to oldest
-Ctrl-B              show or hide status line details
-Ctrl-K              command palette (search slash commands)
-Up/Down             input history when empty; otherwise move line (edges scroll)
-Mouse drag          select transcript text; release copies it
-Ctrl-P / Ctrl-N     input history (works even when typing)
-Ctrl-R              search saved prompts
-Ctrl-V              attach image from clipboard
-Shift+Enter         new line in message (Alt+Enter also)
-Shift-Tab           cycle ask → plan → build
-Ctrl-C              cancel prompt, or quit (twice while working)";
-
 impl App {
     pub fn new(profile: Profile, provider: String, startup_note: Option<String>) -> Self {
         let mut app = Self {
@@ -424,49 +393,10 @@ impl App {
                 Err(error) => self.items.push(Item::Error(error)),
             },
             Ev::PromptHistory(items) => {
-                if matches!(
-                    self.modal,
-                    Some(Modal::Picker {
-                        kind: PickKind::PromptHistory,
-                        ..
-                    })
-                ) {
-                    if items.is_empty() {
-                        self.modal = None;
-                        self.items.push(Item::Info("no saved prompts found".into()));
-                    } else if let Some(Modal::Picker {
-                        items: current,
-                        loading,
-                        ..
-                    }) = &mut self.modal
-                    {
-                        *current = items;
-                        *loading = false;
-                    }
-                }
+                self.fill_picker(PickKind::PromptHistory, items, "no saved prompts found")
             }
             Ev::FileMentions(items) => {
-                if matches!(
-                    self.modal,
-                    Some(Modal::Picker {
-                        kind: PickKind::FileMention,
-                        ..
-                    })
-                ) {
-                    if items.is_empty() {
-                        self.modal = None;
-                        self.items
-                            .push(Item::Info("no workspace files found".into()));
-                    } else if let Some(Modal::Picker {
-                        items: current,
-                        loading,
-                        ..
-                    }) = &mut self.modal
-                    {
-                        *current = items;
-                        *loading = false;
-                    }
-                }
+                self.fill_picker(PickKind::FileMention, items, "no workspace files found")
             }
             Ev::Forked(id) => self
                 .items
@@ -491,13 +421,11 @@ impl App {
                     *items = rows.iter().map(|(label, _)| label.clone()).collect();
                     *loading = false;
                 } else {
-                    self.modal = Some(Modal::Picker {
-                        kind: PickKind::Tree,
-                        items: rows.iter().map(|(label, _)| label.clone()).collect(),
-                        filter: String::new(),
-                        selected: 0,
-                        loading: false,
-                    });
+                    self.modal = Some(Modal::picker(
+                        PickKind::Tree,
+                        rows.iter().map(|(label, _)| label.clone()).collect(),
+                        false,
+                    ));
                 }
                 self.tree_items = rows;
             }
@@ -521,13 +449,7 @@ impl App {
                 } else {
                     let labels: Vec<String> =
                         points.iter().rev().map(format_rewind_point_label).collect();
-                    self.modal = Some(Modal::Picker {
-                        kind: PickKind::Rewind,
-                        items: labels,
-                        filter: String::new(),
-                        selected: 0,
-                        loading: false,
-                    });
+                    self.modal = Some(Modal::picker(PickKind::Rewind, labels, false));
                 }
                 self.rewind_points = points;
             }
@@ -667,13 +589,7 @@ impl App {
                 if names.is_empty() {
                     self.items.push(Item::Info("no connected providers".into()));
                 } else {
-                    self.modal = Some(Modal::Picker {
-                        kind: PickKind::Connection,
-                        items: names,
-                        filter: String::new(),
-                        selected: 0,
-                        loading: false,
-                    });
+                    self.modal = Some(Modal::picker(PickKind::Connection, names, false));
                     self.focus_current();
                 }
             }
@@ -721,15 +637,32 @@ impl App {
         }
     }
 
+    /// Loads `items` into the open `kind` picker, or closes it with `empty` when there are none.
+    fn fill_picker(&mut self, wanted: PickKind, new_items: Vec<String>, empty: &str) {
+        let Some(Modal::Picker {
+            kind,
+            items,
+            loading,
+            ..
+        }) = &mut self.modal
+        else {
+            return;
+        };
+        if *kind != wanted {
+            return;
+        }
+        if new_items.is_empty() {
+            self.modal = None;
+            self.items.push(Item::Info(empty.into()));
+        } else {
+            *items = new_items;
+            *loading = false;
+        }
+    }
+
     /// Opens the `/resume` picker; the worker fills it with saved conversations.
     pub fn open_resume(&mut self) -> Vec<Action> {
-        self.modal = Some(Modal::Picker {
-            kind: PickKind::Conversation,
-            items: Vec::new(),
-            filter: String::new(),
-            selected: 0,
-            loading: true,
-        });
+        self.modal = Some(Modal::picker(PickKind::Conversation, Vec::new(), true));
         vec![Action::Send(Cmd::ListConversations)]
     }
 
@@ -814,7 +747,7 @@ impl App {
         );
         match result {
             Ok(list) => {
-                // Hide embeddings, rerankers and guard models even if a provider lists them;
+                // Hide embeddings, rerankers and guard models even if a provider lists them.
                 let list: Vec<String> = list
                     .into_iter()
                     .filter(|id| crate::model_catalog::is_chat_model(id))
@@ -1042,13 +975,7 @@ impl App {
                 .iter()
                 .map(|(name, _)| name.to_string())
                 .collect();
-            self.modal = Some(Modal::Picker {
-                kind: PickKind::Statusline,
-                items,
-                filter: String::new(),
-                selected: 0,
-                loading: false,
-            });
+            self.modal = Some(Modal::picker(PickKind::Statusline, items, false));
             return Vec::new();
         };
         let name = raw.trim().to_ascii_lowercase();
@@ -1352,12 +1279,6 @@ impl App {
         }
         match result.exit_reason {
             ExitReason::Completed | ExitReason::NoProgress => {}
-            ExitReason::Incomplete | ExitReason::VerificationFailed => {
-                self.items.push(Item::Error(format!(
-                    "stopped early: {other:?}",
-                    other = result.exit_reason
-                )))
-            }
             ExitReason::Cancelled => self.items.push(Item::Info(
                 "cancelled (completed edits stay; /rollback undoes them)".into(),
             )),
@@ -1537,48 +1458,12 @@ impl App {
                 self.vim_pending = None;
                 return self.submit();
             }
-            KeyCode::Char('d') if ctrl => {
-                if self.input.is_empty() && !self.is_working() {
-                    return vec![Action::Quit];
-                }
-            }
-            KeyCode::Char('u') if ctrl => {
-                self.set_input(String::new());
-                self.pending_images.clear();
-            }
-            KeyCode::Char('v') if ctrl => return vec![Action::PasteImage],
-            KeyCode::Char('a') if ctrl => self.cursor = 0,
-            KeyCode::Char('e') if ctrl => self.cursor = self.input.chars().count(),
-            KeyCode::Char('w') if ctrl => self.delete_word(),
-            KeyCode::Char('g') if ctrl && !self.is_working() => return vec![Action::EditDraft],
-            KeyCode::Char('t') if ctrl => self.toggle_expanded_tool(),
-            KeyCode::Char('b') if ctrl => self.toggle_statusline_details(),
-            KeyCode::Char('k') if ctrl => {
-                self.open_command_palette();
-            }
-            KeyCode::Char('p') if ctrl => self.history_prev(),
-            KeyCode::Char('n') if ctrl => self.history_next(),
-            KeyCode::Char('r') if ctrl => {
-                self.modal = Some(Modal::Picker {
-                    kind: PickKind::PromptHistory,
-                    items: Vec::new(),
-                    filter: String::new(),
-                    selected: 0,
-                    loading: true,
-                });
-                return vec![Action::Send(Cmd::PromptHistory)];
-            }
-            KeyCode::Char('@') if !ctrl => {
-                self.modal = Some(Modal::Picker {
-                    kind: PickKind::FileMention,
-                    items: Vec::new(),
-                    filter: String::new(),
-                    selected: 0,
-                    loading: true,
-                });
+            KeyCode::Char(_) | KeyCode::End if ctrl => return self.ctrl_key(key.code),
+            KeyCode::Char('@') => {
+                self.modal = Some(Modal::picker(PickKind::FileMention, Vec::new(), true));
                 return vec![Action::Send(Cmd::FileMentions)];
             }
-            KeyCode::Char(c) if !ctrl => self.insert(c),
+            KeyCode::Char(c) => self.insert(c),
             KeyCode::Backspace if self.can_expand_paste() => {
                 if let Some(paste) = self.pastes.pop() {
                     self.input.replace_range(paste.bytes, "");
@@ -1603,7 +1488,6 @@ impl App {
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Right => self.cursor = (self.cursor + 1).min(self.input.chars().count()),
             KeyCode::Home => self.cursor = self.line_start(self.cursor),
-            KeyCode::End if ctrl => self.scroll = 0,
             KeyCode::End => self.cursor = self.line_end(self.cursor),
             KeyCode::Esc if self.input.is_empty() && !self.pending_images.is_empty() => {
                 self.pending_images.pop();
@@ -1619,8 +1503,8 @@ impl App {
                 self.items.push(Item::Info("cancelling run…".into()));
                 return vec![Action::Cancel];
             }
-            KeyCode::Esc if self.input.is_empty() && !self.is_working() => {
-                if self.vim_mode && self.vim_insert {
+            KeyCode::Esc if self.input.is_empty() => {
+                if self.vim_mode {
                     self.vim_insert = false;
                     self.vim_pending = None;
                 }
@@ -1634,7 +1518,7 @@ impl App {
                 }
                 self.esc_armed = Some(Instant::now());
             }
-            KeyCode::Esc if self.vim_mode && self.vim_insert => {
+            KeyCode::Esc if self.vim_mode => {
                 self.vim_insert = false;
                 self.vim_pending = None;
                 self.clamp_normal_cursor();
@@ -1669,67 +1553,66 @@ impl App {
         }
     }
 
+    /// Ctrl shortcuts, the same in normal editing and in Vim normal mode.
+    fn ctrl_key(&mut self, code: KeyCode) -> Vec<Action> {
+        match code {
+            KeyCode::Char('d') if self.input.is_empty() && !self.is_working() => {
+                vec![Action::Quit]
+            }
+            KeyCode::Char('u') => {
+                self.set_input(String::new());
+                self.pending_images.clear();
+                Vec::new()
+            }
+            KeyCode::Char('v') => vec![Action::PasteImage],
+            KeyCode::Char('a') => {
+                self.cursor = 0;
+                Vec::new()
+            }
+            KeyCode::Char('e') => {
+                self.cursor = self.input.chars().count();
+                Vec::new()
+            }
+            KeyCode::Char('w') => {
+                self.delete_word();
+                Vec::new()
+            }
+            KeyCode::Char('g') if !self.is_working() => vec![Action::EditDraft],
+            KeyCode::Char('t') => {
+                self.toggle_expanded_tool();
+                Vec::new()
+            }
+            KeyCode::Char('b') => {
+                self.toggle_statusline_details();
+                Vec::new()
+            }
+            KeyCode::Char('k') => {
+                self.open_command_palette();
+                Vec::new()
+            }
+            KeyCode::Char('p') => {
+                self.history_prev();
+                Vec::new()
+            }
+            KeyCode::Char('n') => {
+                self.history_next();
+                Vec::new()
+            }
+            KeyCode::Char('r') => {
+                self.modal = Some(Modal::picker(PickKind::PromptHistory, Vec::new(), true));
+                vec![Action::Send(Cmd::PromptHistory)]
+            }
+            KeyCode::End => {
+                self.scroll = 0;
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn vim_normal_key(&mut self, key: KeyEvent, ctrl: bool) -> Vec<Action> {
         if ctrl {
-            return match key.code {
-                KeyCode::Char('d') if self.input.is_empty() && !self.is_working() => {
-                    vec![Action::Quit]
-                }
-                KeyCode::Char('u') => {
-                    self.set_input(String::new());
-                    self.pending_images.clear();
-                    Vec::new()
-                }
-                KeyCode::Char('v') => vec![Action::PasteImage],
-                KeyCode::Char('a') => {
-                    self.cursor = 0;
-                    Vec::new()
-                }
-                KeyCode::Char('e') => {
-                    self.cursor = self.input.chars().count();
-                    Vec::new()
-                }
-                KeyCode::Char('w') => {
-                    self.delete_word();
-                    Vec::new()
-                }
-                KeyCode::Char('g') if !self.is_working() => vec![Action::EditDraft],
-                KeyCode::Char('t') => {
-                    self.toggle_expanded_tool();
-                    Vec::new()
-                }
-                KeyCode::Char('b') => {
-                    self.toggle_statusline_details();
-                    Vec::new()
-                }
-                KeyCode::Char('k') => {
-                    self.open_command_palette();
-                    Vec::new()
-                }
-                KeyCode::Char('p') => {
-                    self.history_prev();
-                    Vec::new()
-                }
-                KeyCode::Char('n') => {
-                    self.history_next();
-                    Vec::new()
-                }
-                KeyCode::Char('r') => {
-                    self.modal = Some(Modal::Picker {
-                        kind: PickKind::PromptHistory,
-                        items: Vec::new(),
-                        filter: String::new(),
-                        selected: 0,
-                        loading: true,
-                    });
-                    vec![Action::Send(Cmd::PromptHistory)]
-                }
-                KeyCode::End => {
-                    self.scroll = 0;
-                    Vec::new()
-                }
-                _ => Vec::new(),
-            };
+            return self.ctrl_key(key.code);
         }
 
         match key.code {
@@ -1762,7 +1645,7 @@ impl App {
                 } else if self.input.is_empty() && self.is_working() {
                     self.items.push(Item::Info("cancelling run…".into()));
                     return vec![Action::Cancel];
-                } else if self.input.is_empty() && !self.is_working() {
+                } else if self.input.is_empty() {
                     if self
                         .esc_armed
                         .take()
@@ -2611,8 +2494,7 @@ impl App {
         let model = parts.next();
         let effort = parts.find_map(|p| p.strip_prefix("effort "));
         match kind {
-            PickKind::Provider => Some(provider.to_string()),
-            PickKind::Connection => Some(provider.to_string()),
+            PickKind::Provider | PickKind::Connection => Some(provider.to_string()),
             PickKind::Model => model.map(str::to_string),
             PickKind::Theme => Some(self.theme.clone()),
             PickKind::Effort => Some(effort.unwrap_or("default").to_string()),
@@ -2649,16 +2531,14 @@ impl App {
     }
 
     fn open_command_palette(&mut self) {
-        self.modal = Some(Modal::Picker {
-            kind: PickKind::Command,
-            items: slash_command_items()
+        self.modal = Some(Modal::picker(
+            PickKind::Command,
+            slash_command_items()
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
-            filter: String::new(),
-            selected: 0,
-            loading: false,
-        });
+            false,
+        ));
     }
 
     fn toggle_expanded_tool(&mut self) {
@@ -2867,13 +2747,7 @@ impl App {
                     names.push(current.to_owned());
                 }
                 self.pending_connect = Some(String::new());
-                self.modal = Some(Modal::Picker {
-                    kind: PickKind::Provider,
-                    items: names,
-                    filter: String::new(),
-                    selected: 0,
-                    loading: false,
-                });
+                self.modal = Some(Modal::picker(PickKind::Provider, names, false));
                 self.focus_current();
                 Vec::new()
             }
@@ -2944,13 +2818,7 @@ impl App {
                 Vec::new()
             }
             "theme" => {
-                self.modal = Some(Modal::Picker {
-                    kind: PickKind::Theme,
-                    items: theme::theme_names(),
-                    filter: String::new(),
-                    selected: 0,
-                    loading: false,
-                });
+                self.modal = Some(Modal::picker(PickKind::Theme, theme::theme_names(), false));
                 self.focus_current();
                 Vec::new()
             }
@@ -2962,13 +2830,7 @@ impl App {
                 if busy {
                     return busy_block(&mut self.items);
                 }
-                self.modal = Some(Modal::Picker {
-                    kind: PickKind::Tree,
-                    items: Vec::new(),
-                    filter: String::new(),
-                    selected: 0,
-                    loading: true,
-                });
+                self.modal = Some(Modal::picker(PickKind::Tree, Vec::new(), true));
                 vec![Action::Send(Cmd::Tree)]
             }
             "rewind" => {
@@ -3082,24 +2944,11 @@ impl App {
                 "Fork new branch from before this prompt (/tree)".into(),
             ]
         };
-        self.modal = Some(Modal::Picker {
-            kind: PickKind::RewindMode,
-            items,
-            filter: String::new(),
-            selected: 0,
-            loading: false,
-        });
+        self.modal = Some(Modal::picker(PickKind::RewindMode, items, false));
     }
 
     /// `/model`, `/provider`, `/effort`: apply an argument directly, or open the picker.
     fn pick(&mut self, command: &str, arg: Option<&str>) -> Vec<Action> {
-        let picker = |kind, items: Vec<String>, loading| Modal::Picker {
-            kind,
-            items,
-            filter: String::new(),
-            selected: 0,
-            loading,
-        };
         match (command, arg) {
             ("model", Some(id)) => vec![Action::Send(Cmd::SetModel(id.to_string()))],
             ("provider", Some(name)) => vec![Action::Send(Cmd::SetProvider(name.to_string()))],
@@ -3115,9 +2964,9 @@ impl App {
                 }
                 // Cache from connect/provider prefetch opens instantly; still refresh.
                 if self.models.is_empty() {
-                    self.modal = Some(picker(PickKind::Model, Vec::new(), true));
+                    self.modal = Some(Modal::picker(PickKind::Model, Vec::new(), true));
                 } else {
-                    self.modal = Some(picker(PickKind::Model, self.models.clone(), false));
+                    self.modal = Some(Modal::picker(PickKind::Model, self.models.clone(), false));
                 }
                 vec![Action::Send(Cmd::ListModels)]
             }
@@ -3131,15 +2980,11 @@ impl App {
                     ));
                     return Vec::new();
                 }
-                self.modal = Some(picker(PickKind::Effort, Vec::new(), true));
+                self.modal = Some(Modal::picker(PickKind::Effort, Vec::new(), true));
                 vec![Action::Send(Cmd::ListEfforts)]
             }
         }
     }
-}
-
-pub fn help_text() -> &'static str {
-    HELP
 }
 
 pub fn command_about(name: &str) -> &'static str {
@@ -4485,7 +4330,6 @@ mod tests {
             command_picker(&a).visible().len(),
             slash_command_items().len()
         );
-        assert!(help_text().contains("Ctrl-K"));
     }
 
     #[test]
@@ -4645,21 +4489,6 @@ mod tests {
             [Action::Send(Cmd::Prompt(p))] if p == "line1\nline2"
         ));
         assert!(matches!(a.items.last(), Some(Item::User(u)) if u == "line1\nline2"));
-    }
-
-    #[test]
-    fn help_documents_shift_enter_multiline() {
-        assert!(help_text().contains("Shift+Enter"));
-    }
-
-    #[test]
-    fn help_documents_ctrl_p_history() {
-        assert!(help_text().contains("Ctrl-P"));
-    }
-
-    #[test]
-    fn help_documents_shift_tab_profile_cycle() {
-        assert!(help_text().contains("Shift-Tab"));
     }
 
     #[test]

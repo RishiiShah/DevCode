@@ -62,7 +62,7 @@ const DEFAULT: ThemePalette = ThemePalette {
     diff_del_fg: Color::Red,
 };
 
-const BUILTINS: &[&str] = &[
+pub(super) const BUILTINS: &[&str] = &[
     "default", "dark", "codex", "claude", "opencode", "light", "violet", "mint",
 ];
 
@@ -339,10 +339,7 @@ pub fn register_custom_themes(
 
 fn color_is_light(color: Color) -> Option<bool> {
     match color {
-        Color::Rgb(r, g, b) => {
-            let weighted = 2126u32 * u32::from(r) + 7152u32 * u32::from(g) + 722u32 * u32::from(b);
-            Some(weighted >= 1_275_000)
-        }
+        Color::Rgb(r, g, b) => Some(super::osc::is_light_rgb(r, g, b)),
         _ => None,
     }
 }

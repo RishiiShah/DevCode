@@ -45,7 +45,7 @@ fn draw_with_theme(frame: &mut Frame, app: &mut App, theme_name: &str) {
     } else {
         1
     };
-    let column = centered_column(area, u16::MAX);
+    let column = centered_column(area);
     let preview = app.paste_preview();
     let [hdr, body, status, input, info] = Layout::vertical([
         Constraint::Length(header_rows),
@@ -112,7 +112,7 @@ fn draw_with_theme(frame: &mut Frame, app: &mut App, theme_name: &str) {
     }
 }
 
-pub(super) fn centered_column(area: Rect, max_width: u16) -> Rect {
+pub(super) fn centered_column(area: Rect) -> Rect {
     let min_inset = if area.width >= 100 {
         2
     } else if area.width >= 20 {
@@ -120,12 +120,7 @@ pub(super) fn centered_column(area: Rect, max_width: u16) -> Rect {
     } else {
         0
     };
-    let base = inset_horizontal(area, min_inset);
-    if max_width == 0 || base.width <= max_width {
-        return base;
-    }
-    let pad = (base.width - max_width) / 2;
-    Rect::new(base.x + pad, base.y, max_width, base.height)
+    inset_horizontal(area, min_inset)
 }
 
 pub(super) fn inset_horizontal(area: Rect, margin: u16) -> Rect {
@@ -1092,7 +1087,7 @@ mod tests {
     fn composer_keeps_first_row_and_caret_across_inset_thresholds() {
         let mut app = App::new(Profile::Build, "p".into(), None);
         for width in [80, 99, 100, 104, 120] {
-            let columns = centered_column(Rect::new(0, 0, width, 24), u16::MAX).width - 6;
+            let columns = centered_column(Rect::new(0, 0, width, 24)).width - 6;
             for extra in 0..=2 {
                 app.input = "x".repeat(columns as usize) + &"a".repeat(extra);
                 app.cursor = app.input.len();

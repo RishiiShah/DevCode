@@ -31,8 +31,8 @@ fn centered(area: Rect, pct_w: u16, pct_h: u16) -> Rect {
     )
 }
 
-fn bottom_sheet(screen: Rect, max_width: u16, height: u16) -> Rect {
-    let col = centered_column(screen, max_width);
+fn bottom_sheet(screen: Rect, height: u16) -> Rect {
+    let col = centered_column(screen);
     let height = height.min(screen.height);
     Rect::new(
         col.x,
@@ -261,7 +261,7 @@ fn draw_approval(frame: &mut Frame, screen: Rect, app: &mut App) {
     let height = wanted
         .clamp(floor, max.max(floor))
         .min(screen.height.saturating_sub(1).max(1));
-    let area = bottom_sheet(screen, u16::MAX, height);
+    let area = bottom_sheet(screen, height);
     frame.render_widget(Clear, area);
 
     let card = Block::default()
@@ -556,7 +556,7 @@ fn draw_picker(frame: &mut Frame, screen: Rect, app: &App) {
     let list_rows = shown.len().clamp(1, MAX_ROWS) as u16;
     // top border (1) + top pad (1) + header (1) + subtitle (1) + filter (1) + blank (1) + list + blank (1) + footer (1)
     let height = (list_rows + 8).min(screen.height.saturating_sub(1).max(1));
-    let area = bottom_sheet(screen, u16::MAX, height);
+    let area = bottom_sheet(screen, height);
     frame.render_widget(Clear, area);
 
     let card = Block::default()
@@ -686,7 +686,7 @@ fn draw_picker(frame: &mut Frame, screen: Rect, app: &App) {
 
 fn draw_secret_prompt(frame: &mut Frame, screen: Rect, name: Option<&str>, input: &str) {
     let height = 8.min(screen.height);
-    let area = bottom_sheet(screen, u16::MAX, height);
+    let area = bottom_sheet(screen, height);
     frame.render_widget(Clear, area);
 
     let card = Block::default()
@@ -971,7 +971,7 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
         }
     };
 
-    let area = bottom_sheet(screen, u16::MAX, height);
+    let area = bottom_sheet(screen, height);
     frame.render_widget(Clear, area);
 
     let card = Block::default()
@@ -996,4 +996,16 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
     );
     draw_detail(frame, body_area, app, body);
     render_footer(frame, footer_area, left_foot, right_foot);
+}
+
+#[cfg(test)]
+#[test]
+fn help_sheet_documents_the_main_shortcuts() {
+    let text: Vec<String> = help_sheet_lines().iter().map(Line::to_string).collect();
+    for shortcut in ["Ctrl-K", "Shift+Enter", "Ctrl-P", "Shift+Tab"] {
+        assert!(
+            text.iter().any(|line| line.contains(shortcut)),
+            "{shortcut}"
+        );
+    }
 }

@@ -219,17 +219,21 @@ fn handle_tasks_cmd(
     }
 }
 
+fn provider_event(session: &Session) -> Ev {
+    Ev::Provider(
+        session.provider_label(),
+        session.context_window(),
+        session.context_window_source(),
+    )
+}
+
 fn switched(
     session: &Session,
     result: Result<Option<String>, crate::DevCodeError>,
     events: &Sender<Ev>,
 ) {
     let _ = events.send(match result {
-        Ok(_) => Ev::Provider(
-            session.provider_label(),
-            session.context_window(),
-            session.context_window_source(),
-        ),
+        Ok(_) => provider_event(session),
         Err(e) => Ev::Failed(e.to_string()),
     });
 }
@@ -295,11 +299,7 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
             let result = session.connect_with(name.as_deref(), true, move || Ok(key));
             match result {
                 Ok(()) => {
-                    let _ = events.send(Ev::Provider(
-                        session.provider_label(),
-                        session.context_window(),
-                        session.context_window_source(),
-                    ));
+                    let _ = events.send(provider_event(session));
                     prefetch_models(session, events);
                 }
                 Err(e) => {
@@ -459,11 +459,7 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
         }
         Cmd::Reload => match session.reload(cli) {
             Ok(()) => {
-                let _ = events.send(Ev::Provider(
-                    session.provider_label(),
-                    session.context_window(),
-                    session.context_window_source(),
-                ));
+                let _ = events.send(provider_event(session));
                 prefetch_if_ready(session, events);
             }
             Err(e) => {
@@ -482,11 +478,7 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
         }
         Cmd::SetProvider(name) => match session.set_provider(&name) {
             Ok(_) => {
-                let _ = events.send(Ev::Provider(
-                    session.provider_label(),
-                    session.context_window(),
-                    session.context_window_source(),
-                ));
+                let _ = events.send(provider_event(session));
                 prefetch_if_ready(session, events);
             }
             Err(e) => {

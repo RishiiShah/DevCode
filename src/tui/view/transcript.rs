@@ -682,48 +682,20 @@ fn transcript_lines_with_wraps(app: &App, width: u16) -> (Vec<Line<'static>>, Ve
                 continue;
             }
             Item::Tool { name, summary } => {
-                let expanded = expanded_tool == Some(i);
-                let result = match items.get(i + 1) {
-                    Some(Item::ToolResult { ok, preview, diff }) => Some((*ok, preview, diff)),
-                    _ => None,
-                };
-                let dot = match result {
-                    None => theme::warning(),
-                    Some((true, ..)) => theme::success(),
-                    Some((false, ..)) => theme::error(),
-                };
                 if i == 0 || !matches!(items[i - 1], Item::ToolResult { .. } | Item::Tool { .. }) {
                     push_line(&mut lines, &mut token_wraps, Line::raw(""), false);
                 }
-                push_line(
+                push_tool_card(
                     &mut lines,
-                    &mut token_wraps,
-                    Line::from(vec![
-                        Span::styled("  • ", Style::new().fg(dot)),
-                        Span::styled(name.clone(), Style::new().bold()),
-                        Span::styled(format!("  {summary}"), dim),
-                    ]),
-                    false,
+                    items,
+                    i,
+                    name,
+                    summary,
+                    expanded_tool == Some(i),
                 );
-                match result {
-                    Some((true, preview, Some(diff))) => {
-                        push_diff_lines(&mut lines, preview, diff, expanded);
-                        token_wraps.resize(lines.len(), false);
-                        i += 2;
-                        continue;
-                    }
-                    Some((ok, preview, _)) => {
-                        push_tool_result_lines(&mut lines, ok, preview, expanded);
-                        token_wraps.resize(lines.len(), false);
-                        i += 2;
-                        continue;
-                    }
-                    None => push_line(
-                        &mut lines,
-                        &mut token_wraps,
-                        Line::styled("    └ running…", dim),
-                        false,
-                    ),
+                token_wraps.resize(lines.len(), false);
+                if matches!(items.get(i + 1), Some(Item::ToolResult { .. })) {
+                    i += 1;
                 }
             }
             Item::ToolResult { ok, preview, .. } => {
