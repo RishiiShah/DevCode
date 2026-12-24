@@ -62,6 +62,7 @@ pub struct Session {
     tools: agent::ToolRegistry,
     model: std::sync::OnceLock<Result<Box<dyn agent::Model>, UnavailableModel>>,
     pub trace: bool,
+    pub skip_tests: bool,
     pub progress: Option<agent::ProgressSink>,
     pub cancel: agent::CancelToken,
     history: Vec<agent::Message>,
@@ -333,6 +334,7 @@ impl Session {
             tools,
             model: Default::default(),
             trace: false,
+            skip_tests: false,
             progress: None,
             cancel,
             history: Vec::new(),
@@ -433,6 +435,7 @@ impl Session {
             context_window: resolved.as_ref().map(|m| m.context_window),
             max_output_tokens: resolved.as_ref().map(|m| m.max_output_tokens),
             trace: self.trace,
+            skip_tests: self.skip_tests,
             progress,
             stream: self.progress.is_some()
                 && stream_enabled(std::env::var("DEVCODE_STREAM").ok().as_deref()),
@@ -1855,6 +1858,7 @@ where
     ));
     let mut session = Session::deferred(root, config, cli.profile, tools);
     session.trace = cli.trace;
+    session.skip_tests = cli.skip_tests;
     Ok(session)
 }
 
@@ -1935,6 +1939,7 @@ pub fn run_with_runtime(
     let tools = tools::registry_with_context(context);
     let mut session = Session::deferred(root, config, cli.profile, tools);
     session.trace = cli.trace;
+    session.skip_tests = cli.skip_tests;
     if let Some(prompt) = &cli.prompt {
         if !agent::capabilities::requested(prompt) {
             session.model = Ok(configured_model(&session.config)?).into();

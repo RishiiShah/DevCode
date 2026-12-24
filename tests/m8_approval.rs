@@ -471,6 +471,7 @@ fn test_cli_rollback_subcommand_execution() {
         provider: None,
         profile: devcode::Profile::Build,
         yes: false,
+        skip_tests: false,
         trace: false,
         plain: false,
         no_alt_screen: false,

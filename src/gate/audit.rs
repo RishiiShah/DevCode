@@ -89,7 +89,7 @@ fn append_audit_entry(
     Ok(())
 }
 
-/// Appends a hash-chained `skip_tests` override entry to `audit.log`.
+/// Appends a hash-chained `OVERRIDE_SKIP_TESTS` entry to `audit.log`.
 pub fn append_skip_tests_audit(
     root: &Path,
     actor: &str,
@@ -100,7 +100,7 @@ pub fn append_skip_tests_audit(
     append_audit_entry(
         root,
         actor,
-        "skip_tests",
+        "OVERRIDE_SKIP_TESTS",
         vec!["test_command".to_string()],
         files,
         diff_sha,

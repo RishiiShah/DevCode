@@ -40,6 +40,10 @@ pub struct Cli {
     #[arg(short = 'y', long = "yes", default_value_t = false)]
     pub yes: bool,
 
+    /// Finish without fresh tests: records the bypass in the audit log and reports unverified
+    #[arg(long, default_value_t = false)]
+    pub skip_tests: bool,
+
     /// Append metadata-only agent step traces
     #[arg(long, default_value_t = false)]
     pub trace: bool,

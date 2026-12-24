@@ -405,6 +405,8 @@ pub struct LoopLimits {
     pub context_window: Option<u64>,
     pub max_output_tokens: Option<u64>,
     pub trace: bool,
+    /// User `--skip-tests` flag: an audited bypass when the gate refuses for missing or stale tests.
+    pub skip_tests: bool,
     pub progress: Option<ProgressSink>,
     /// When a progress sink is set, deliver assistant text as it arrives.
     /// No sink (for example `--plain`) stays on one `complete` call.
@@ -480,6 +482,7 @@ impl Default for LoopLimits {
             context_window: None,
             max_output_tokens: None,
             trace: false,
+            skip_tests: false,
             progress: None,
             stream: true,
             cancel: None,
@@ -1136,6 +1139,8 @@ fn run_loop(
                             .find(|(_, cmd)| {
                                 state.log.check_status_for_command(cmd)
                                     != crate::gate::CheckStatus::Fresh
+                                    && !(limits.skip_tests
+                                        && config.verification.test_command.as_deref() == Some(cmd))
                             })
                     {
                         let reason = format!(
@@ -1168,6 +1173,7 @@ fn run_loop(
                         }
                         break ExitReason::Incomplete;
                     }
+                    let mut tests_bypassed = false;
                     if let Some(hash) = &state.log.test_workspace_hash {
                         if config
                             .verification
@@ -1179,40 +1185,58 @@ fn run_loop(
                             })
                             && *hash != crate::agent::session::workspace_hash(root)?
                         {
-                            let reason = format!(
-                                "Workspace changed since the test command ran. Run `{}` again.",
-                                config.verification.test_command.as_deref().unwrap()
-                            );
-                            verification = Some(format!("Verification Summary: {}", reason));
-                            if gate_nudges < 2 {
-                                gate_nudges += 1;
-                                let msg = Message::user(&reason);
-                                full_messages.push(msg.clone());
-                                messages.push(msg);
-                                continue;
+                            if !limits.skip_tests {
+                                let reason = format!(
+                                    "Workspace changed since the test command ran. Run `{}` again.",
+                                    config.verification.test_command.as_deref().unwrap()
+                                );
+                                verification = Some(format!("Verification Summary: {}", reason));
+                                if gate_nudges < 2 {
+                                    gate_nudges += 1;
+                                    let msg = Message::user(&reason);
+                                    full_messages.push(msg.clone());
+                                    messages.push(msg);
+                                    continue;
+                                }
+                                break ExitReason::VerificationFailed;
                             }
-                            break ExitReason::VerificationFailed;
+                            tests_bypassed = true;
                         }
                     }
                     let diff_sha = compute_diff_sha(&state.changes);
-                    match crate::gate::evaluate_gate(
-                        root,
-                        config,
-                        &state.log,
-                        &state.changes,
-                        false,
-                        None,
-                        &diff_sha,
-                    ) {
+                    let evaluate = |skip_tests| {
+                        crate::gate::evaluate_gate(
+                            root,
+                            config,
+                            &state.log,
+                            &state.changes,
+                            skip_tests,
+                            None,
+                            &diff_sha,
+                        )
+                    };
+                    let mut gate = evaluate(tests_bypassed);
+                    // The bypass covers only test evidence; other refusals occur again.
+                    if gate.is_err() && limits.skip_tests && !tests_bypassed {
+                        tests_bypassed = true;
+                        gate = evaluate(true);
+                    }
+                    match gate {
                         Ok(summary) => {
                             let has_meaningful_changes =
                                 has_meaningful_changes(root, &state.changes);
                             verification_outcome = if !has_meaningful_changes {
                                 VerificationOutcome::NotApplicable
+                            } else if tests_bypassed {
+                                VerificationOutcome::Unverified
                             } else {
                                 VerificationOutcome::Verified
                             };
-                            verification = Some(summary.to_string());
+                            verification = Some(if tests_bypassed && has_meaningful_changes {
+                                format!("Verification Summary: UNVERIFIED. Tests bypassed by --skip-tests (recorded in the audit log).\n{summary}")
+                            } else {
+                                summary.to_string()
+                            });
                         }
                         // No test command configured: the model cannot satisfy the gate, so
                         // finish honestly as unverified instead of looping until the step limit.

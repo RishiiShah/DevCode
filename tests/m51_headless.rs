@@ -745,3 +745,96 @@ fn local_inventory_needs_no_provider_credentials() {
     assert_eq!(last["steps"], 0);
     assert!(String::from_utf8_lossy(&output.stdout).contains("run_command"));
 }
+
+/// Runs a stale-test edit of "path" and returns the final record and the audit log text.
+fn skip_tests_run(path: &str, content: &str, flags: &[&str]) -> (Value, String) {
+    let scope = tool_call(
+        "declare_scope",
+        &json!({"files":[path], "reason":"edit"}).to_string(),
+    );
+    let edit = tool_call(
+        "write_file",
+        &json!({"path":path, "content":content}).to_string(),
+    );
+    let (root, settings, server) = fixture(vec![
+        tool_call("run_command", r#"{"command":"true"}"#),
+        scope,
+        edit,
+        answer("done"),
+        answer("done"),
+        answer("done"),
+    ]);
+    std::fs::write(
+        root.path().join(".devcode.json"),
+        json!({"verification":{"test_command":"true"}}).to_string(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .env("DEVCODE_STREAM", "0")
+        .args(["--output", "jsonl", "--profile", "build", "--yes"])
+        .args(flags)
+        .arg("hello")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    drop(server);
+    let last = records(&output.stdout).pop().unwrap_or_else(|| {
+        panic!(
+            "no final record: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    let audit = walk_for(settings.path(), "audit.log")
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .unwrap_or_default();
+    (last, audit)
+}
+
+fn walk_for(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            walk_for(&path, name)
+        } else {
+            (entry.file_name() == name).then_some(path)
+        }
+    })
+}
+
+#[test]
+fn skip_tests_flag_completes_unverified_with_one_audit_entry() {
+    let (refused, audit) = skip_tests_run("src/value.rs", "pub fn v() {}\n", &[]);
+    assert_eq!(refused["status"], "failed");
+    assert_eq!(audit, "");
+
+    let (last, audit) = skip_tests_run("src/value.rs", "pub fn v() {}\n", &["--skip-tests"]);
+    assert_eq!(last["exit_reason"], "completed", "{last}");
+    assert_eq!(last["status"], "unverified");
+    assert!(last["verification"]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("--skip-tests"));
+    let entries: Vec<Value> = audit
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(entries.len(), 1, "{audit}");
+    assert_eq!(entries[0]["action"], "OVERRIDE_SKIP_TESTS");
+    assert_eq!(entries[0]["actor"], "user_cli_flag");
+    assert_eq!(entries[0]["files"], json!(["src/value.rs"]));
+}
+
+#[test]
+fn skip_tests_flag_keeps_test_integrity_checks() {
+    let (last, audit) = skip_tests_run(
+        "tests/value.rs",
+        "#[test]\n#[ignore]\nfn v() { assert_eq!(1, 1); }\n",
+        &["--skip-tests"],
+    );
+    assert_eq!(last["status"], "policy_rejected", "{last}");
+    assert_eq!(audit, "");
+}
