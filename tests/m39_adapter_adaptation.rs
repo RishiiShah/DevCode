@@ -234,7 +234,7 @@ fn deepseek_reasoner_preserves_reasoning_content_and_strips_unsupported_params()
         Some("stream step done")
     );
 
-    // Reasoning-only OpenAI models (o3/gpt-5) keep reasoning_effort, omit temperature, and use max_completion_tokens.
+    // Reasoning-only OpenAI models (o3/gpt-5) keep reasoning_effort and omit temperature.
     let mut o3_cfg = base_provider(
         ProviderKind::OpenaiCompat,
         "http://localhost".into(),
@@ -246,11 +246,9 @@ fn deepseek_reasoner_preserves_reasoning_content_and_strips_unsupported_params()
     o3_cfg.extra_body.insert("temperature".into(), json!(0.3));
     let o3_body = OpenAiCompat::new(o3_cfg)
         .unwrap()
-        .request_body(&read_tool_request(), Some(512));
+        .request_body(&read_tool_request());
     assert_eq!(o3_body["reasoning_effort"], "medium");
     assert!(o3_body.get("temperature").is_none(), "{o3_body}");
-    assert!(o3_body.get("max_tokens").is_none(), "{o3_body}");
-    assert_eq!(o3_body["max_completion_tokens"], 512);
 }
 
 #[test]
@@ -268,7 +266,7 @@ fn anthropic_omits_incompatible_sampling_and_thinking_on_switch() {
     let model = Anthropic::new(cfg).unwrap();
 
     // Fresh turn with thinking enabled: temperature/top_p/top_k must be stripped.
-    let body = model.request_body(&read_tool_request(), None).unwrap();
+    let body = model.request_body(&read_tool_request()).unwrap();
     assert!(body.get("thinking").is_some(), "{body}");
     assert!(body.get("temperature").is_none(), "{body}");
     assert!(body.get("top_p").is_none(), "{body}");
@@ -289,7 +287,7 @@ fn anthropic_omits_incompatible_sampling_and_thinking_on_switch() {
     switched_req
         .messages
         .push(Message::tool("contents", "call_ext_1"));
-    let switched_body = model.request_body(&switched_req, None).unwrap();
+    let switched_body = model.request_body(&switched_req).unwrap();
     assert!(switched_body.get("thinking").is_none(), "{switched_body}");
 
     // Legacy non-thinking Claude also strips explicit extra_body.thinking.
@@ -304,7 +302,7 @@ fn anthropic_omits_incompatible_sampling_and_thinking_on_switch() {
     );
     let legacy_body = Anthropic::new(legacy_cfg)
         .unwrap()
-        .request_body(&read_tool_request(), None)
+        .request_body(&read_tool_request())
         .unwrap();
     assert!(legacy_body.get("thinking").is_none(), "{legacy_body}");
 }

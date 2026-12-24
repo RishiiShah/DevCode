@@ -40,18 +40,8 @@ impl OpenAiCompat {
     fn redact(&self, text: &str) -> String {
         self.auth.redact(text)
     }
-}
 
-impl OpenAiCompat {
-    pub fn complete_once(
-        &self,
-        req: &Request,
-        max_tokens: u32,
-    ) -> Result<(Response, Option<String>), ModelError> {
-        self.complete_inner(req, Some(max_tokens), false, None)
-    }
-
-    pub fn request_body(&self, req: &Request, max_tokens: Option<u32>) -> Value {
+    pub fn request_body(&self, req: &Request) -> Value {
         let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         let mut messages = Vec::new();
         if !req.system_prompt.is_empty() {
@@ -114,29 +104,16 @@ impl OpenAiCompat {
         if let Some(object) = body.as_object_mut() {
             object.extend(extra);
         }
-        if let Some(max_tokens) = max_tokens {
-            body[if self.config.model.starts_with("o1")
-                || self.config.model.starts_with("o3")
-                || self.config.model.starts_with("o4")
-                || self.config.model.starts_with("gpt-5")
-            {
-                "max_completion_tokens"
-            } else {
-                "max_tokens"
-            }] = json!(max_tokens);
-        }
         body
     }
 
     fn complete_inner(
         &self,
         req: &Request,
-        max_tokens: Option<u32>,
-        retries: bool,
         cancel: Option<&CancelToken>,
-    ) -> Result<(Response, Option<String>), ModelError> {
+    ) -> Result<Response, ModelError> {
         crate::agent::model::ensure_multimodal_supported(&self.config, req)?;
-        let body = self.request_body(req, max_tokens);
+        let body = self.request_body(req);
         let url = format!(
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
@@ -163,11 +140,11 @@ impl OpenAiCompat {
             match rx.recv()? {
                 Some(HttpEvent::Json(value)) => return parse_chat_completion(&value, req),
                 Some(HttpEvent::Status {
-                    code: 401,
+                    code,
                     retry_after,
                     body,
                 }) => {
-                    if !refreshed_401 {
+                    if code == 401 && !refreshed_401 {
                         if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&active_key) {
                             active_key = fresh.secret;
                             refreshed_401 = true;
@@ -175,23 +152,9 @@ impl OpenAiCompat {
                         }
                     }
                     http_retries.pause(
-                        401,
-                        retry_after,
-                        ModelError::http(401, self.redact(&body)),
-                        retries,
-                        cancel,
-                    )?;
-                }
-                Some(HttpEvent::Status {
-                    code,
-                    retry_after,
-                    body,
-                }) => {
-                    http_retries.pause(
                         code,
                         retry_after,
                         ModelError::http(code, self.redact(&body)),
-                        retries,
                         cancel,
                     )?;
                 }
@@ -299,7 +262,7 @@ impl OpenAiCompat {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
-        let mut body = self.request_body(req, None);
+        let mut body = self.request_body(req);
         body["stream"] = json!(true);
         body["stream_options"] = json!({"include_usage": true});
         let url = format!(
@@ -327,17 +290,17 @@ impl OpenAiCompat {
             });
             match rx.recv()? {
                 Some(HttpEvent::Json(value)) => {
-                    return parse_chat_completion(&value, req).map(|(response, _)| response);
+                    return parse_chat_completion(&value, req);
                 }
                 Some(HttpEvent::Status { code: 400, .. }) => {
                     return self.complete_cancellable(req, cancel);
                 }
                 Some(HttpEvent::Status {
-                    code: 401,
+                    code,
                     retry_after,
                     body,
                 }) => {
-                    if !refreshed_401 {
+                    if code == 401 && !refreshed_401 {
                         if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&active_key) {
                             active_key = fresh.secret;
                             refreshed_401 = true;
@@ -345,23 +308,9 @@ impl OpenAiCompat {
                         }
                     }
                     http_retries.pause(
-                        401,
-                        retry_after,
-                        ModelError::http(401, self.redact(&body)),
-                        true,
-                        cancel,
-                    )?;
-                }
-                Some(HttpEvent::Status {
-                    code,
-                    retry_after,
-                    body,
-                }) => {
-                    http_retries.pause(
                         code,
                         retry_after,
                         ModelError::http(code, self.redact(&body)),
-                        true,
                         cancel,
                     )?;
                 }
@@ -451,8 +400,7 @@ impl Model for OpenAiCompat {
         req: &Request,
         cancel: Option<&CancelToken>,
     ) -> Result<Response, ModelError> {
-        self.complete_inner(req, None, true, cancel)
-            .map(|(response, _)| response)
+        self.complete_inner(req, cancel)
     }
     fn complete_stream(
         &self,
@@ -718,10 +666,7 @@ struct StreamAccum {
     reasoning_redact: RedactTail,
 }
 
-fn parse_chat_completion(
-    value: &Value,
-    req: &Request,
-) -> Result<(Response, Option<String>), ModelError> {
+fn parse_chat_completion(value: &Value, req: &Request) -> Result<Response, ModelError> {
     let message = value
         .pointer("/choices/0/message")
         .ok_or_else(|| ModelError::FormatError("missing message".into()))?;
@@ -753,14 +698,13 @@ fn parse_chat_completion(
     }
     let finish_reason = value
         .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if finish_reason.as_deref() == Some("length") {
+        .and_then(Value::as_str);
+    if finish_reason == Some("length") {
         text.get_or_insert_default().push_str(TRUNC_NOTE);
     }
     let mut usage = Usage::default();
     apply_openai_usage(value, &mut usage);
-    finish_response(text, calls, usage, finish_reason)
+    finish_response(text, calls, usage)
 }
 
 fn validated_tool(
@@ -792,21 +736,17 @@ fn finish_response(
     text: Option<String>,
     tool_calls: Vec<ToolCall>,
     usage: Usage,
-    finish_reason: Option<String>,
-) -> Result<(Response, Option<String>), ModelError> {
+) -> Result<Response, ModelError> {
     if text.is_none() && tool_calls.is_empty() {
         return Err(ModelError::FormatError(
             "response has no text or tool calls; model may lack tool-calling support".into(),
         ));
     }
-    Ok((
-        Response {
-            text,
-            tool_calls,
-            usage,
-        },
-        finish_reason,
-    ))
+    Ok(Response {
+        text,
+        tool_calls,
+        usage,
+    })
 }
 
 fn assemble_stream(
@@ -835,7 +775,7 @@ fn assemble_stream(
             call.thought_signature.or_else(|| reasoning_tag.clone()),
         )?);
     }
-    finish_response(text, tool_calls, usage, None).map(|(response, _)| response)
+    finish_response(text, tool_calls, usage)
 }
 
 fn apply_tool_call(item: &Value, calls: &mut BTreeMap<u64, PartialTool>) -> Result<(), ModelError> {
@@ -905,7 +845,7 @@ mod catalog_tests {
                 "message": {"content": "partial"},
                 "finish_reason": reason
             }]});
-            super::parse_chat_completion(&value, &req).unwrap().0.text
+            super::parse_chat_completion(&value, &req).unwrap().text
         };
         assert_eq!(text_for("stop").as_deref(), Some("partial"));
         assert_eq!(
@@ -946,7 +886,7 @@ mod catalog_tests {
             )],
             tools: Vec::new(),
         };
-        let body = client.request_body(&req, None);
+        let body = client.request_body(&req);
         let parts = body["messages"][0]["content"].as_array().unwrap();
         assert_eq!(parts[0], json!({"type": "text", "text": "see screenshot"}));
         assert_eq!(

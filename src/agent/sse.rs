@@ -163,7 +163,6 @@ impl HttpRetries {
         status: u16,
         retry_after: Option<u64>,
         error: ModelError,
-        enabled: bool,
         cancel: Option<&CancelToken>,
     ) -> Result<(), ModelError> {
         let (count, cap) = match status {
@@ -173,7 +172,7 @@ impl HttpRetries {
         };
         *count += 1;
         // A server cannot make a synchronous caller sleep indefinitely. Fail without retrying early.
-        if !enabled || *count > cap || retry_after.is_some_and(|seconds| seconds > 120) {
+        if *count > cap || retry_after.is_some_and(|seconds| seconds > 120) {
             return Err(error);
         }
         let delay = retry_after
@@ -197,7 +196,7 @@ mod retry_after_regression {
         assert!(matches!(rx.recv(), Err(ModelError::Cancelled)));
         let mut retries = HttpRetries::default();
         assert!(matches!(
-            retries.pause(429, Some(60), ModelError::RateLimited, true, Some(&token)),
+            retries.pause(429, Some(60), ModelError::RateLimited, Some(&token)),
             Err(ModelError::Cancelled)
         ));
         assert!(!parent.is_cancelled());
@@ -217,7 +216,7 @@ mod retry_after_regression {
         assert_eq!(parse_retry_after(" 12 "), Some(12));
         let mut retries = HttpRetries::default();
         assert!(retries
-            .pause(429, Some(u64::MAX), ModelError::RateLimited, true, None)
+            .pause(429, Some(u64::MAX), ModelError::RateLimited, None)
             .is_err());
     }
 
@@ -226,45 +225,21 @@ mod retry_after_regression {
         let mut retries = HttpRetries::default();
         for _ in 0..5 {
             retries
-                .pause(
-                    429,
-                    Some(0),
-                    ModelError::http(429, "quota".into()),
-                    true,
-                    None,
-                )
+                .pause(429, Some(0), ModelError::http(429, "quota".into()), None)
                 .unwrap();
         }
         let err = retries
-            .pause(
-                429,
-                Some(0),
-                ModelError::http(429, "quota".into()),
-                true,
-                None,
-            )
+            .pause(429, Some(0), ModelError::http(429, "quota".into()), None)
             .unwrap_err();
         assert!(matches!(err, ModelError::Http { status: 429, .. }));
         assert!(err.to_string().contains("quota"));
         for _ in 0..2 {
             retries
-                .pause(
-                    503,
-                    Some(0),
-                    ModelError::http(503, "busy".into()),
-                    true,
-                    None,
-                )
+                .pause(503, Some(0), ModelError::http(503, "busy".into()), None)
                 .unwrap();
         }
         assert!(retries
-            .pause(
-                503,
-                Some(0),
-                ModelError::http(503, "busy".into()),
-                true,
-                None
-            )
+            .pause(503, Some(0), ModelError::http(503, "busy".into()), None)
             .is_err());
     }
 

@@ -269,14 +269,11 @@ fn extra_body_merge_and_override_rejection() {
     .provider
     .unwrap();
     let adapter = OpenAiCompat::new(config).unwrap();
-    let body = adapter.request_body(
-        &Request {
-            system_prompt: "s".into(),
-            messages: vec![],
-            tools: vec![],
-        },
-        None,
-    );
+    let body = adapter.request_body(&Request {
+        system_prompt: "s".into(),
+        messages: vec![],
+        tools: vec![],
+    });
     assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
     assert_eq!(body["model"], "m");
     for key in ["model", "messages", "tools", "stream"] {

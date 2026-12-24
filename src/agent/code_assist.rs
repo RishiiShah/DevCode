@@ -397,29 +397,21 @@ impl CodeAssist {
             match rx.recv()? {
                 Some(HttpEvent::Json(value)) => return parse_ca_response(&value, req),
                 Some(HttpEvent::Status {
-                    code: 401,
+                    code,
+                    retry_after,
                     body: err_body,
-                    ..
                 }) => {
-                    if !refreshed_401 {
+                    if code == 401 && !refreshed_401 {
                         if let Ok(new_token) = self.refresh_on_unauthorized() {
                             token = new_token;
                             refreshed_401 = true;
                             continue;
                         }
                     }
-                    return Err(ModelError::http(401, Self::redact_token(&token, &err_body)));
-                }
-                Some(HttpEvent::Status {
-                    code,
-                    retry_after,
-                    body: err_body,
-                }) => {
                     http_retries.pause(
                         code,
                         retry_after,
                         ModelError::http(code, Self::redact_token(&token, &err_body)),
-                        true,
                         cancel,
                     )?;
                 }
@@ -797,13 +789,6 @@ fn parse_function_call(
     req: &Request,
     index: usize,
 ) -> Result<ToolCall, ModelError> {
-    let name = fc
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ModelError::FormatError("missing tool name".into()))?;
-    if !req.tools.iter().any(|t| t.name == name) {
-        return Err(ModelError::FormatError("unknown tool name".into()));
-    }
     let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
     let arguments =
         serde_json::to_string(&args).map_err(|e| ModelError::FormatError(e.to_string()))?;
@@ -820,7 +805,7 @@ fn parse_function_call(
     crate::agent::model::validate_adapter_tool_call(
         req,
         Some(&id),
-        Some(name),
+        fc.get("name").and_then(Value::as_str),
         &args,
         &arguments,
         sig,

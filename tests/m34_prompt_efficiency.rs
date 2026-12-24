@@ -204,7 +204,7 @@ fn anthropic_attaches_ephemeral_cache_control_only_for_cacheable_prefixes() {
         messages: vec![Message::user("hi")],
         tools: Vec::new(),
     };
-    let small_body = adapter.request_body(&small_req, None).unwrap();
+    let small_body = adapter.request_body(&small_req).unwrap();
     assert_eq!(small_body["system"], "repo rules");
 
     let large_sys = "rule line for prompt caching verification\n".repeat(120);
@@ -223,7 +223,7 @@ fn anthropic_attaches_ephemeral_cache_control_only_for_cacheable_prefixes() {
             parameters: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}}}),
         }],
     };
-    let large_body = adapter.request_body(&large_req, None).unwrap();
+    let large_body = adapter.request_body(&large_req).unwrap();
     assert_eq!(
         large_body["system"][0]["cache_control"],
         serde_json::json!({"type": "ephemeral"})

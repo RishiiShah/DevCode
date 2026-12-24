@@ -92,7 +92,7 @@ fn tool_error_sets_is_error() {
         }],
     ));
     req.messages.push(Message::tool("Error: not found", "tu_1"));
-    let body = model.request_body(&req, None).unwrap();
+    let body = model.request_body(&req).unwrap();
     assert_eq!(body["messages"][1]["content"][0]["is_error"], true);
 }
 
@@ -153,7 +153,7 @@ fn base_url_with_v1_suffix_does_not_double() {
 #[test]
 fn request_body_uses_object_tool_choice_and_omits_when_no_tools() {
     let model = Anthropic::new(config("http://localhost".into())).unwrap();
-    let with_tools = model.request_body(&tool_request(), None).unwrap();
+    let with_tools = model.request_body(&tool_request()).unwrap();
     assert_eq!(
         with_tools["tool_choice"],
         serde_json::json!({"type": "auto"})
@@ -165,7 +165,7 @@ fn request_body_uses_object_tool_choice_and_omits_when_no_tools() {
         messages: vec![Message::user("hi")],
         tools: vec![],
     };
-    let without_tools = model.request_body(&no_tools_req, None).unwrap();
+    let without_tools = model.request_body(&no_tools_req).unwrap();
     assert!(without_tools.get("tools").is_none(), "{without_tools}");
     assert!(
         without_tools.get("tool_choice").is_none(),
@@ -261,7 +261,7 @@ fn thinking_blocks_replay_ahead_of_tool_use_only_when_effort_set() {
     assert_eq!(content.as_array().unwrap().len(), 3);
 
     let plain = Anthropic::new(config(url)).unwrap();
-    let body = plain.request_body(&follow_up, None).unwrap();
+    let body = plain.request_body(&follow_up).unwrap();
     assert_eq!(body["messages"][0]["content"][0]["type"], "tool_use");
     assert!(body.get("thinking").is_none());
 }
@@ -292,10 +292,7 @@ fn output_limit_comes_from_the_model_catalog_when_known() {
         cfg.context_window = window;
         let mut req = tool_request();
         req.messages.push(Message::user(prompt));
-        Anthropic::new(cfg)
-            .unwrap()
-            .request_body(&req, None)
-            .unwrap()["max_tokens"]
+        Anthropic::new(cfg).unwrap().request_body(&req).unwrap()["max_tokens"]
             .as_u64()
             .unwrap()
     };

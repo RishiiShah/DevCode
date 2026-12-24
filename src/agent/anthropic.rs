@@ -282,15 +282,7 @@ impl Anthropic {
         Ok(out)
     }
 
-    fn beta_header(&self, has_thinking: bool) -> Option<String> {
-        has_thinking.then(|| "interleaved-thinking-2025-05-14".to_owned())
-    }
-
-    pub fn request_body(
-        &self,
-        req: &Request,
-        max_tokens: Option<u32>,
-    ) -> Result<Value, ModelError> {
+    pub fn request_body(&self, req: &Request) -> Result<Value, ModelError> {
         crate::agent::model::ensure_multimodal_supported(&self.config, req)?;
         let resolved = crate::model_catalog::resolve_cached(&self.config);
         let caps = resolved.capabilities;
@@ -364,18 +356,16 @@ impl Anthropic {
                 _ => None,
             });
         const FALLBACK_MAX_TOKENS: u64 = 4096;
-        let base_max = max_tokens.unwrap_or_else(|| {
-            let limit = if resolved.max_output_known {
-                // The prompt and the answer share the context window.
-                let room = resolved.context_window.saturating_sub(total_tokens);
-                resolved
-                    .max_output_tokens
-                    .min(room.max(FALLBACK_MAX_TOKENS))
-            } else {
-                FALLBACK_MAX_TOKENS
-            };
-            u32::try_from(limit).unwrap_or(u32::MAX)
-        });
+        let limit = if resolved.max_output_known {
+            // The prompt and the answer share the context window.
+            let room = resolved.context_window.saturating_sub(total_tokens);
+            resolved
+                .max_output_tokens
+                .min(room.max(FALLBACK_MAX_TOKENS))
+        } else {
+            FALLBACK_MAX_TOKENS
+        };
+        let base_max = u32::try_from(limit).unwrap_or(u32::MAX);
         let effective_max = match effort_budget {
             Some(budget) => base_max.max(budget + 4096),
             None => base_max,
@@ -437,24 +427,13 @@ impl Anthropic {
                     }
                 }
                 "tool_use" => {
-                    let name = block
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| ModelError::FormatError("missing tool name".into()))?;
-                    if !req.tools.iter().any(|tool| tool.name == name) {
-                        return Err(ModelError::FormatError("unknown tool name".into()));
-                    }
-                    let id = block
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| ModelError::FormatError("missing tool call id".into()))?;
                     let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
                     let arguments = serde_json::to_string(&input)
                         .map_err(|e| ModelError::FormatError(e.to_string()))?;
                     calls.push(crate::agent::model::validate_adapter_tool_call(
                         req,
-                        Some(id),
-                        Some(name),
+                        block.get("id").and_then(Value::as_str),
+                        block.get("name").and_then(Value::as_str),
                         &input,
                         &arguments,
                         None,
@@ -490,25 +469,22 @@ impl Anthropic {
     }
 
     fn effective_beta(&self, with_thinking: bool) -> Option<String> {
-        let mut parts: Vec<String> = self.beta_header(with_thinking).into_iter().collect();
+        let mut parts = Vec::new();
+        if with_thinking {
+            parts.push("interleaved-thinking-2025-05-14");
+        }
         if self.auth.is_oauth() {
-            parts.push("oauth-2025-04-20".into());
+            parts.push("oauth-2025-04-20");
         }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(","))
-        }
+        (!parts.is_empty()).then(|| parts.join(","))
     }
 
     fn complete_inner(
         &self,
         req: &Request,
-        max_tokens: Option<u32>,
-        retries: bool,
         cancel: Option<&CancelToken>,
     ) -> Result<Response, ModelError> {
-        let body = self.request_body(req, max_tokens)?;
+        let body = self.request_body(req)?;
         let beta = self.effective_beta(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
         let mut resolved = self.auth.current().map_err(ModelError::Other)?;
@@ -537,11 +513,11 @@ impl Anthropic {
             match rx.recv()? {
                 Some(HttpEvent::Json(value)) => return Self::parse_response(&value, req),
                 Some(HttpEvent::Status {
-                    code: 401,
+                    code,
                     retry_after,
                     body: err_body,
                 }) => {
-                    if !refreshed_401 {
+                    if code == 401 && !refreshed_401 {
                         if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&resolved.secret)
                         {
                             resolved = fresh;
@@ -550,23 +526,9 @@ impl Anthropic {
                         }
                     }
                     http_retries.pause(
-                        401,
-                        retry_after,
-                        ModelError::http(401, self.redact(&err_body)),
-                        retries,
-                        cancel,
-                    )?;
-                }
-                Some(HttpEvent::Status {
-                    code,
-                    retry_after,
-                    body: err_body,
-                }) => {
-                    http_retries.pause(
                         code,
                         retry_after,
                         ModelError::http(code, self.redact(&err_body)),
-                        retries,
                         cancel,
                     )?;
                 }
@@ -592,7 +554,7 @@ impl Anthropic {
         cancel: Option<&CancelToken>,
         on_chunk: &mut dyn FnMut(StreamChunk<'_>),
     ) -> Result<Response, ModelError> {
-        let mut body = self.request_body(req, None)?;
+        let mut body = self.request_body(req)?;
         body["stream"] = json!(true);
         let beta = self.effective_beta(body.get("thinking").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
@@ -623,14 +585,14 @@ impl Anthropic {
                 Some(HttpEvent::Json(value)) => return Self::parse_response(&value, req),
                 // Status is known before any success-body byte. One non-streaming attempt.
                 Some(HttpEvent::Status { code: 400, .. }) => {
-                    return self.complete_inner(req, None, true, cancel);
+                    return self.complete_inner(req, cancel);
                 }
                 Some(HttpEvent::Status {
-                    code: 401,
+                    code,
                     retry_after,
                     body: err_body,
                 }) => {
-                    if !refreshed_401 {
+                    if code == 401 && !refreshed_401 {
                         if let Ok(Some(fresh)) = self.auth.refresh_on_unauthorized(&resolved.secret)
                         {
                             resolved = fresh;
@@ -639,23 +601,9 @@ impl Anthropic {
                         }
                     }
                     http_retries.pause(
-                        401,
-                        retry_after,
-                        ModelError::http(401, self.redact(&err_body)),
-                        true,
-                        cancel,
-                    )?;
-                }
-                Some(HttpEvent::Status {
-                    code,
-                    retry_after,
-                    body: err_body,
-                }) => {
-                    http_retries.pause(
                         code,
                         retry_after,
                         ModelError::http(code, self.redact(&err_body)),
-                        true,
                         cancel,
                     )?;
                 }
@@ -1047,7 +995,7 @@ impl Model for Anthropic {
     ) -> Result<Response, ModelError> {
         let caps = crate::model_catalog::resolve_cached(&self.config).capabilities;
         if caps.streaming == crate::model_catalog::SupportState::Unsupported {
-            let resp = self.complete_inner(req, None, true, cancel)?;
+            let resp = self.complete_inner(req, cancel)?;
             if let Some(text) = &resp.text {
                 let redacted = self.redact(text);
                 on_chunk(StreamChunk::Text(&redacted));

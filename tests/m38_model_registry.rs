@@ -133,7 +133,7 @@ fn adapters_omit_unsupported_parameters_and_fallback_when_streaming_unsupported(
         }],
     };
     let adapter = OpenAiCompat::new(cfg.clone()).unwrap();
-    let body = adapter.request_body(&req, None);
+    let body = adapter.request_body(&req);
     assert!(body.get("reasoning_effort").is_none(), "{body}");
     assert!(body.get("tools").is_none(), "{body}");
     assert!(body.get("tool_choice").is_none(), "{body}");
@@ -167,7 +167,7 @@ fn adapters_omit_unsupported_parameters_and_fallback_when_streaming_unsupported(
         .extra_body
         .insert("reasoning_effort".into(), serde_json::json!("high"));
     let ant = Anthropic::new(ant_cfg).unwrap();
-    let ant_body = ant.request_body(&req, None).unwrap();
+    let ant_body = ant.request_body(&req).unwrap();
     assert!(ant_body.get("thinking").is_none(), "{ant_body}");
 }
 

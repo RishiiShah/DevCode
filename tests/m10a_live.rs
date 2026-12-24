@@ -5,11 +5,12 @@ use devcode::config::{ProviderConfig, ProviderKind};
 #[test]
 #[ignore = "live; spends NIM credits"]
 fn nim_smoke() {
+    use devcode::agent::model::Model;
     if std::env::var_os("NVIDIA_API_KEY").is_none_or(|v| v.is_empty()) {
         println!("Skipped: NVIDIA_API_KEY is unset or empty");
         return;
     }
-    let config = ProviderConfig {
+    let mut config = ProviderConfig {
         kind: ProviderKind::OpenaiCompat,
         base_url: "https://integrate.api.nvidia.com/v1".into(),
         api_key_env: "NVIDIA_API_KEY".into(),
@@ -30,9 +31,10 @@ fn nim_smoke() {
             parameters: serde_json::json!({"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"]}),
         }],
     };
-    let (response, finish_reason) = OpenAiCompat::new(config)
+    config.extra_body.insert("max_tokens".into(), 512.into());
+    let response = OpenAiCompat::new(config)
         .unwrap()
-        .complete_once(&request, 512)
+        .complete(&request)
         .unwrap();
     println!("tool_calls: {}", !response.tool_calls.is_empty());
     let key = std::env::var("NVIDIA_API_KEY").unwrap();
@@ -49,12 +51,6 @@ fn nim_smoke() {
     println!(
         "content length: {}",
         response.text.as_ref().map_or(0, |s| s.len())
-    );
-    println!(
-        "finish_reason: {}",
-        finish_reason
-            .unwrap_or_default()
-            .replace(&key, "[REDACTED]")
     );
     println!(
         "usage: input={} output={}",

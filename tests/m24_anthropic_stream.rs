@@ -771,7 +771,7 @@ fn stream_keeps_thinking_signature_for_tool_turn_replay() {
         .messages
         .push(Message::assistant("", response.tool_calls));
     follow_up.messages.push(Message::tool("ok", "tu_a"));
-    let body = model.request_body(&follow_up, None).unwrap();
+    let body = model.request_body(&follow_up).unwrap();
     assert_eq!(
         body["messages"][0]["content"][0],
         json!({"type": "thinking", "thinking": "step one", "signature": "SIG-BLOB"})
