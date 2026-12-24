@@ -88,7 +88,7 @@ impl PlainStream {
     }
 }
 
-/// Plain REPL slash commands for provider switching (same Session API as the TUI).
+/// Plain REPL slash commands (same Session API as the TUI). Returns false for a model prompt.
 fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
     let mut words = line.split_whitespace();
     let Some(cmd) = words.next() else {
@@ -278,6 +278,14 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
         }
         "/usage" if words.next().is_none() => {
             println!("{}", session.format_usage());
+            true
+        }
+        // `/tools` is a local inventory prompt. Like the TUI, any other slash line is a command.
+        _ if cmd.starts_with('/') && line.trim() != "/tools" => {
+            eprintln!(
+                "unknown command {}; use /ask /plan /build /connect /connections /provider /model /effort /tasks /tools /compact /export /fork /diff /usage /exit",
+                line.trim()
+            );
             true
         }
         _ => false,

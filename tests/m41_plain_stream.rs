@@ -184,3 +184,59 @@ fn empty_pipe_fails_before_starting_session() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("empty stdin prompt"));
 }
+
+#[test]
+fn plain_repl_rejects_unknown_slash_commands_without_prompting() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::fs::write(settings.path().join("settings.json"), json!({
+        "provider":{"kind":"openai_compat","base_url":base,"api_key_env":"","model":"test","context_window":16384}
+    }).to_string()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env("DEVCODE_CONFIG_DIR", settings.path())
+        .env("DEVCODE_STATE_DIR", settings.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .args(["--plain", "--profile", "ask"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Like the TUI, a line that starts with a path is also a command. /tools stays a prompt.
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"/help\n  /rollback 2\n/diff now\n/usr/bin/x fails\n/tools\n/exit\n")
+        .unwrap();
+    let (done_tx, done_rx) = mpsc::channel();
+    let watcher = std::thread::spawn(move || {
+        while done_rx.try_recv().is_err() {
+            if listener.accept().is_ok() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        listener.accept().is_ok()
+    });
+    let output = child.wait_with_output().unwrap();
+    let _ = done_tx.send(());
+    assert!(
+        !watcher.join().unwrap(),
+        "a slash command reached the model"
+    );
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for command in ["/help", "/rollback 2", "/diff now", "/usr/bin/x fails"] {
+        assert!(
+            stderr.contains(&format!("unknown command {command}")),
+            "{command}: {stderr}"
+        );
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("ask tools"), "{stdout}");
+}
