@@ -1636,7 +1636,7 @@ impl Session {
 
     pub fn stop_process(&self, id: &str) -> Result<String, String> {
         self.tools
-            .with_processes(|processes, log| tools::managed::stop(processes, id, log))
+            .with_processes(|processes, log| tools::managed::stop(processes, id, log, None))
             .unwrap_or_else(|| Err("no managed processes in this session".into()))
     }
 

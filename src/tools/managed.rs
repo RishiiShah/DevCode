@@ -7,7 +7,10 @@
 //! Reconciliation records changes only; it never rolls files back.
 
 use crate::agent::{Tool, ToolRegistry};
-use crate::approval::{check_shell_command, now_ms, save_reconciled_changes, CommandCheck};
+use crate::approval::{
+    approve_dependency_additions, check_shell_command, now_ms, save_reconciled_changes,
+    CommandCheck,
+};
 use crate::gate::tool_log::ToolLog;
 
 use crate::manifest::snapshot::snapshot_after_command;
@@ -29,6 +32,11 @@ const MAX_READY_SECS: u64 = 120;
 const GROUP_EXIT_WAIT: Duration = Duration::from_secs(2);
 const LOG_TAIL_BYTES: u64 = 4096;
 
+type Prompt = crate::approval::ApprovalPrompt<
+    Box<dyn std::io::BufRead + Send>,
+    Box<dyn std::io::Write + Send>,
+>;
+
 struct Managed {
     id: String,
     command: String,
@@ -45,6 +53,8 @@ struct Managed {
     closed: Option<Option<i32>>,
     /// Set once changes are reconciled and the recovery file is removed.
     changed: Option<Vec<String>>,
+    /// Names the dependencies that were added without approval, for the stop and status reports.
+    dependency_note: String,
 }
 
 #[derive(Default)]
@@ -58,7 +68,7 @@ impl Drop for ManagedProcesses {
     fn drop(&mut self) {
         let mut log = ToolLog::new();
         for m in &mut self.items {
-            let _ = m.finalize(&mut log);
+            let _ = m.finalize(&mut log, None);
         }
     }
 }
@@ -144,7 +154,9 @@ impl Managed {
 
     /// Stops the group and reconciles changes against the pre-start snapshot.
     /// Idempotent: returns early once reconciled. On failure the recovery file is kept.
-    fn finalize(&mut self, log: &mut ToolLog) -> Result<(), String> {
+    /// Added dependencies need the same approval as for a command; without a prompt they are
+    /// recorded as unapproved, and the gate blocks completion.
+    fn finalize(&mut self, log: &mut ToolLog, prompt: Option<&mut Prompt>) -> Result<(), String> {
         if self.changed.is_some() {
             return Ok(());
         }
@@ -171,6 +183,11 @@ impl Managed {
         let changed = changed.map(|p| p.to_string_lossy().into_owned()).collect();
         fs::remove_file(&self.before_path).map_err(|e| format!("{e}; {keep}"))?;
         self.changed = Some(changed);
+        if let Err(note) =
+            approve_dependency_additions(&self.root, &self.before, &rec, prompt, log, ts)
+        {
+            self.dependency_note = format!("; {note}");
+        }
         Ok(())
     }
 
@@ -352,12 +369,12 @@ impl Tool for ManagedTool {
             Op::Status => {
                 let args: IdArgs = serde_json::from_str(arguments)
                     .map_err(|e| execution_error(format!("invalid arguments: {e}")))?;
-                status(processes, &args.id, log).map_err(execution_error)
+                status(processes, &args.id, log, prompt).map_err(execution_error)
             }
             Op::Stop => {
                 let args: IdArgs = serde_json::from_str(arguments)
                     .map_err(|e| execution_error(format!("invalid arguments: {e}")))?;
-                stop(processes, &args.id, log).map_err(execution_error)
+                stop(processes, &args.id, log, Some(prompt)).map_err(execution_error)
             }
             Op::List => {
                 let lines = processes.list();
@@ -392,10 +409,7 @@ fn start(
     root: &Path,
     started: Started<'_>,
     args: StartArgs,
-    prompt: &mut crate::approval::ApprovalPrompt<
-        Box<dyn std::io::BufRead + Send>,
-        Box<dyn std::io::Write + Send>,
-    >,
+    prompt: &mut Prompt,
     log: &mut ToolLog,
 ) -> Result<String, crate::tools::ToolError> {
     if args.port == 0 {
@@ -489,6 +503,7 @@ fn start(
         step: started.step,
         closed: None,
         changed: None,
+        dependency_note: String::new(),
     };
 
     let deadline = Instant::now() + Duration::from_secs(ready_secs);
@@ -533,11 +548,12 @@ fn start(
         return Ok(msg);
     }
     // Failed start: stop, reconcile, and keep the entry so status can report it.
-    let note = m.finalize(log).err().unwrap_or_default();
+    let note = m.finalize(log, Some(prompt)).err().unwrap_or_default();
     let failure = format!(
-        "{}; {id} stopped ({}). {note}\nlog:\n{}",
+        "{}; {id} stopped ({}){}. {note}\nlog:\n{}",
         outcome.unwrap_err(),
         m.exit_label(),
+        m.dependency_note,
         log_tail(&log_path)
     );
     processes.items.push(m);
@@ -556,10 +572,15 @@ fn find<'a>(processes: &'a mut ManagedProcesses, id: &str) -> Result<&'a mut Man
         .ok_or_else(|| format!("no managed process '{id}'"))
 }
 
-fn status(processes: &mut ManagedProcesses, id: &str, log: &mut ToolLog) -> Result<String, String> {
+fn status(
+    processes: &mut ManagedProcesses,
+    id: &str,
+    log: &mut ToolLog,
+    prompt: &mut Prompt,
+) -> Result<String, String> {
     let m = find(processes, id)?;
     if m.closed.is_none() && matches!(m.child.try_wait(), Ok(Some(_))) {
-        m.finalize(log)?;
+        m.finalize(log, Some(prompt))?;
     }
     let state = if m.closed.is_some() {
         format!("stopped ({})", m.exit_label())
@@ -572,7 +593,7 @@ fn status(processes: &mut ManagedProcesses, id: &str, log: &mut ToolLog) -> Resu
         "not responding"
     };
     let changes = match &m.changed {
-        Some(c) => changed_label(c),
+        Some(c) => changed_label(c) + &m.dependency_note,
         None => "changes pending reconcile".to_string(),
     };
     Ok(format!(
@@ -607,7 +628,7 @@ impl ProcessControl {
     pub fn stop(&self, id: &str) -> Result<String, String> {
         let mut guard = self.0.lock().map_err(|e| e.to_string())?;
         let ctx = &mut *guard;
-        stop(&mut ctx.processes, id, &mut ctx.log)
+        stop(&mut ctx.processes, id, &mut ctx.log, None)
     }
 }
 
@@ -615,14 +636,16 @@ pub(crate) fn stop(
     processes: &mut ManagedProcesses,
     id: &str,
     log: &mut ToolLog,
+    prompt: Option<&mut Prompt>,
 ) -> Result<String, String> {
     let m = find(processes, id)?;
-    m.finalize(log)?;
+    m.finalize(log, prompt)?;
     Ok(format!(
-        "stopped {}: {}; {}",
+        "stopped {}: {}; {}{}",
         m.id,
         m.exit_label(),
-        changed_label(m.changed.as_deref().unwrap_or(&[]))
+        changed_label(m.changed.as_deref().unwrap_or(&[])),
+        m.dependency_note
     ))
 }
 

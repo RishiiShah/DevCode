@@ -325,7 +325,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     fs::remove_file(&recovery_path).map_err(ExecutionError::Io)?;
     drop(after_lock);
 
-    approve_dependency_additions(root, &snap_before, &rec, prompt, tool_log, ts)
+    approve_dependency_additions(root, &snap_before, &rec, Some(prompt), tool_log, ts)
         .map_err(ExecutionError::Rejected)?;
     Ok(finish_command(cmd_str, &res, Some(rec), ts, tool_log))
 }
@@ -355,13 +355,13 @@ fn finish_command(
 }
 
 /// A command can add dependencies without the edit tools (`cargo add`, `npm install`). Asks once for
-/// the same justification as an edit. A refused addition stays in the workspace, and the gate blocks
+/// the same justification as an edit; without a prompt, the addition is refused. A refused addition stays in the workspace, and the gate blocks
 /// completion until it is gone: an automatic undo would also revert the command's other changes.
-fn approve_dependency_additions<R: BufRead, W: Write>(
+pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
     root: &Path,
     snap_before: &GuardSetSnapshot,
     rec: &ReconcileResult,
-    prompt: &mut ApprovalPrompt<R, W>,
+    prompt: Option<&mut ApprovalPrompt<R, W>>,
     tool_log: &mut ToolLog,
     ts: u64,
 ) -> Result<(), String> {
@@ -399,14 +399,16 @@ fn approve_dependency_additions<R: BufRead, W: Write>(
         return Ok(());
     }
     let names: Vec<&str> = additions.iter().map(|(name, _)| name.as_str()).collect();
-    let answer = prompt_dependency_addition(
-        &names.join("', '"),
-        &mut prompt.reader,
-        &mut prompt.writer,
-        prompt.is_tty,
-    );
+    let answer = prompt.map(|prompt| {
+        prompt_dependency_addition(
+            &names.join("', '"),
+            &mut prompt.reader,
+            &mut prompt.writer,
+            prompt.is_tty,
+        )
+    });
     // An unreadable answer is not an approval.
-    if let Ok(Some(justification)) = answer {
+    if let Some(Ok(Some(justification))) = answer {
         for (name, added) in additions {
             tool_log.record_dependency_justification(&name, &added, &justification, ts);
         }

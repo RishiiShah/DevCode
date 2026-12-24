@@ -1,6 +1,11 @@
-use devcode::agent::{ToolCall, ToolRegistry};
+use devcode::agent::{
+    run_agent_with_config, ExitReason, LoopLimits, Response, ScriptedModel, ToolCall, ToolRegistry,
+    Usage,
+};
 use devcode::approval::ApprovalPrompt;
+use devcode::config::Config;
 use devcode::tools::{registry_with_context, MutationContext};
+use devcode::Profile;
 use std::fs;
 use std::io::Cursor;
 use std::net::TcpListener;
@@ -247,4 +252,80 @@ fn sessions_in_one_project_do_not_share_a_recovery_snapshot() {
         .unwrap();
     let stopped = call(&second, "stop_process", serde_json::json!({"id": id})).unwrap();
     assert!(stopped.contains("no workspace changes"), "{stopped}");
+}
+
+#[test]
+fn dependency_added_by_a_process_needs_a_justification() {
+    let stop = |answers: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = registry(dir.path(), answers);
+        let command = "echo requests > requirements.txt; sleep 30";
+        start(&tools, command, free_port(), 1).unwrap();
+        call(&tools, "stop_process", serde_json::json!({"id": "proc-1"})).unwrap()
+    };
+    let refused = stop("y\nn\n");
+    assert!(refused.contains("stopped proc-1"), "{refused}");
+    assert!(refused.contains("requests"), "{refused}");
+    assert!(refused.contains("not approved"), "{refused}");
+    let approved = stop("y\nHTTP client\n");
+    assert!(approved.contains("requirements.txt"), "{approved}");
+    assert!(!approved.contains("not approved"), "{approved}");
+}
+
+#[test]
+fn unapproved_dependency_from_a_process_blocks_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = registry(dir.path(), "y\nn\n");
+    let reply = |text: Option<&str>, call: Option<(&str, serde_json::Value)>| {
+        Ok(Response {
+            text: text.map(str::to_owned),
+            tool_calls: call
+                .into_iter()
+                .map(|(name, args)| ToolCall {
+                    id: name.into(),
+                    name: name.into(),
+                    arguments: args.to_string(),
+                    thought_signature: None,
+                })
+                .collect(),
+            usage: Usage::default(),
+        })
+    };
+    let command = "echo requests > requirements.txt; sleep 30";
+    let model = ScriptedModel::new(vec![
+        reply(
+            None,
+            Some((
+                "start_process",
+                serde_json::json!({"command": command, "port": free_port(), "ready_timeout_secs": 1}),
+            )),
+        ),
+        reply(
+            None,
+            Some(("stop_process", serde_json::json!({"id": "proc-1"}))),
+        ),
+        reply(Some("done"), None),
+        reply(Some("done"), None),
+        reply(Some("done"), None),
+    ]);
+    let limits = LoopLimits {
+        skip_tests: true,
+        ..Default::default()
+    };
+    let result = run_agent_with_config(
+        Profile::Build,
+        &model,
+        &tools,
+        "start the server",
+        &limits,
+        dir.path(),
+        &Config::default(),
+    )
+    .unwrap();
+    assert_eq!(result.exit_reason, ExitReason::VerificationFailed);
+    let verification = result.verification.unwrap();
+    assert!(
+        verification.contains("unapproved dependency"),
+        "{verification}"
+    );
 }
