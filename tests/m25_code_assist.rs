@@ -3,7 +3,7 @@ use devcode::agent::model::{
     CancelToken, Message, Model, ModelError, Request, StreamChunk, ToolSchema,
 };
 use devcode::agent::ToolCall;
-use devcode::auth::{load_oauth, save_oauth, StoredOAuth, OAUTH_FILE, OAUTH_SLOT};
+use devcode::auth::{load_oauth, oauth_file, save_oauth, StoredOAuth, OAUTH_SLOT};
 use devcode::config::{ProviderConfig, ProviderKind};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -401,7 +401,7 @@ fn auth_switch_list_and_logout_support_gemini_oauth_slot() {
         "{}",
         String::from_utf8_lossy(&logout.stderr)
     );
-    assert!(!dir.join(OAUTH_FILE).exists());
+    assert!(!dir.join(oauth_file("gemini")).exists());
 }
 
 fn function_response_names(value: &Value, out: &mut Vec<String>) {

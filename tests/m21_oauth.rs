@@ -1,5 +1,7 @@
 use devcode::auth::{
-    login_gemini, save_oauth, valid_gemini_oauth, LoopbackServer, Pkce, StoredOAuth, OAUTH_FILE,
+    authorize_url_for, login_oauth_device, login_oauth_with_redirect, oauth_file, save_oauth,
+    valid_gemini_oauth, DeviceCodePrompt, LoopbackServer, OAuthClient, OAuthOverrides, Pkce,
+    StoredOAuth,
 };
 use devcode::credentials::{load, save};
 use std::collections::BTreeMap;
@@ -20,6 +22,29 @@ fn pkce() -> Pkce {
     }
 }
 
+fn gemini_client(token_url: &str, device_auth_url: Option<&str>) -> OAuthClient {
+    let overrides = OAuthOverrides {
+        token_url: Some(token_url.into()),
+        device_auth_url: device_auth_url.map(str::to_owned),
+        ..Default::default()
+    };
+    OAuthClient::for_connector("gemini", &overrides).unwrap()
+}
+
+fn login_gemini(dir: &std::path::Path, code: &str, token_url: &str) -> Result<(), String> {
+    let client = gemini_client(token_url, None);
+    login_oauth_with_redirect(dir, "gemini", code, &pkce(), &client, &client.redirect_uri)
+}
+
+fn login_gemini_device(
+    dir: &std::path::Path,
+    device_auth_url: &str,
+    token_url: &str,
+) -> Result<DeviceCodePrompt, String> {
+    let client = gemini_client(token_url, Some(device_auth_url));
+    login_oauth_device(dir, "gemini", &client, |_| {}, Some(Duration::ZERO))
+}
+
 #[test]
 fn exchange_saves_oauth_file_keeps_api_key() {
     let (url, requests) = scripted_server(vec![(
@@ -31,16 +56,17 @@ fn exchange_saves_oauth_file_keeps_api_key() {
     existing.insert("gemini".into(), "api-key-keep".into());
     existing.insert("nim".into(), "keep-me".into());
     save(dir.path(), &existing).unwrap();
-    login_gemini(dir.path(), "auth-code-xyz", &url, &pkce()).unwrap();
+    login_gemini(dir.path(), "auth-code-xyz", &url).unwrap();
     let creds = load(dir.path()).unwrap();
     assert_eq!(
         creds.get("gemini").map(String::as_str),
         Some("api-key-keep")
     );
     assert_eq!(creds.get("nim").map(String::as_str), Some("keep-me"));
-    let oauth: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.path().join(OAUTH_FILE)).unwrap())
-            .unwrap();
+    let oauth: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join(oauth_file("gemini"))).unwrap(),
+    )
+    .unwrap();
     assert_eq!(oauth["access_token"], "ya29.test");
     assert_eq!(oauth["refresh_token"], "refresh-keep");
     assert!(oauth.get("expires_at").and_then(|v| v.as_u64()).is_some());
@@ -59,20 +85,21 @@ fn exchange_failure_preserves_existing() {
     existing.insert("gemini".into(), "old-key".into());
     save(dir.path(), &existing).unwrap();
     let (url, _) = scripted_server(vec![(400, r#"{"error":"invalid_grant"}"#.into())]);
-    let err = login_gemini(dir.path(), "bad-code", &url, &pkce()).unwrap_err();
+    let err = login_gemini(dir.path(), "bad-code", &url).unwrap_err();
     assert!(
         err.contains("400") || err.contains("invalid_grant"),
         "{err}"
     );
     let creds = load(dir.path()).unwrap();
     assert_eq!(creds.get("gemini").map(String::as_str), Some("old-key"));
-    assert!(!dir.path().join(OAUTH_FILE).exists());
+    assert!(!dir.path().join(oauth_file("gemini")).exists());
 }
 
 #[test]
 fn authorize_url_contains_client_challenge_method_and_redirect() {
     let pkce = devcode::auth::generate_pkce().unwrap();
-    let url = devcode::auth::authorize_url(&pkce);
+    let client = OAuthClient::for_connector("gemini", &OAuthOverrides::default()).unwrap();
+    let url = authorize_url_for(&client, &pkce, &client.redirect_uri);
     assert!(url.contains(devcode::auth::CLIENT_ID), "{url}");
     assert!(url.contains("code_challenge_method=S256"), "{url}");
     assert!(
@@ -114,7 +141,7 @@ fn oauth_rejects_non_gemini() {
     let err = String::from_utf8_lossy(&output.stderr);
     assert!(err.contains("OAuth client_id required for 'nim'"), "{err}");
     assert!(!dir.join("credentials.json").exists());
-    assert!(!dir.join(OAUTH_FILE).exists());
+    assert!(!dir.join(oauth_file("gemini")).exists());
 }
 
 #[test]
@@ -224,8 +251,6 @@ fn loopback_server_receives_code_and_rejects_bad_state() {
 
 #[test]
 fn device_code_poll_handles_pending_slow_down_and_saves_oauth() {
-    use devcode::auth::login_gemini_device;
-
     // Google returns verification_url and string numbers.
     let (device_url, _) = scripted_server(vec![(
         200,
@@ -248,14 +273,7 @@ fn device_code_poll_handles_pending_slow_down_and_saves_oauth() {
         ),
     ]);
     let dir = tempfile::tempdir().unwrap();
-    let prompt = login_gemini_device(
-        dir.path(),
-        &device_url,
-        &token_url,
-        |_| {},
-        Some(Duration::ZERO),
-    )
-    .unwrap();
+    let prompt = login_gemini_device(dir.path(), &device_url, &token_url).unwrap();
     assert_eq!(prompt.verification_uri, "https://www.google.com/device");
     assert_eq!(prompt.interval, 1);
     assert_eq!(token_reqs.lock().unwrap().len(), 3);
@@ -266,8 +284,6 @@ fn device_code_poll_handles_pending_slow_down_and_saves_oauth() {
 
 #[test]
 fn device_code_denied_returns_error_without_writing() {
-    use devcode::auth::login_gemini_device;
-
     let (device_url, _) = scripted_server(vec![(
         200,
         serde_json::json!({
@@ -281,16 +297,9 @@ fn device_code_denied_returns_error_without_writing() {
     )]);
     let (token_url, _) = scripted_server(vec![(400, r#"{"error":"access_denied"}"#.into())]);
     let dir = tempfile::tempdir().unwrap();
-    let err = login_gemini_device(
-        dir.path(),
-        &device_url,
-        &token_url,
-        |_| {},
-        Some(Duration::ZERO),
-    )
-    .unwrap_err();
+    let err = login_gemini_device(dir.path(), &device_url, &token_url).unwrap_err();
     assert!(err.contains("denied"), "{err}");
-    assert!(!dir.path().join(OAUTH_FILE).exists());
+    assert!(!dir.path().join(oauth_file("gemini")).exists());
 }
 
 #[test]
@@ -412,14 +421,7 @@ fn gemini_device_flow_accepts_verification_url_and_string_interval() {
         r#"{"access_token":"ya29.goog-str","refresh_token":"r","expires_in":3600}"#.into(),
     )]);
     let dir = tempfile::tempdir().unwrap();
-    let prompt = devcode::auth::login_gemini_device(
-        dir.path(),
-        &device_url,
-        &token_url,
-        |_| {},
-        Some(Duration::ZERO),
-    )
-    .unwrap();
+    let prompt = login_gemini_device(dir.path(), &device_url, &token_url).unwrap();
     assert_eq!(prompt.verification_uri, "https://www.google.com/device");
     assert_eq!(prompt.interval, 1);
     assert_eq!(prompt.expires_in, 300);

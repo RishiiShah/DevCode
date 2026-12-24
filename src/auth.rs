@@ -14,7 +14,6 @@ pub const REDIRECT_URI: &str = "https://codeassist.google.com/authcode";
 pub const AUTHORIZE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const DEFAULT_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const DEFAULT_DEVICE_AUTH_URL: &str = "https://oauth2.googleapis.com/device/code";
-pub const OAUTH_FILE: &str = "oauth-gemini.json";
 pub const OAUTH_SLOT: &str = "gemini:oauth";
 
 const SCOPES: &[&str] = &[
@@ -296,16 +295,6 @@ pub fn authorize_url_for(client: &OAuthClient, pkce: &Pkce, redirect_uri: &str) 
     format!("{}?{query}", client.authorize_url)
 }
 
-pub fn authorize_url(pkce: &Pkce) -> String {
-    authorize_url_with_redirect(pkce, REDIRECT_URI)
-}
-
-pub fn authorize_url_with_redirect(pkce: &Pkce, redirect_uri: &str) -> String {
-    let client = OAuthClient::for_connector("gemini", &OAuthOverrides::default())
-        .expect("gemini preset OAuthClient is built in");
-    authorize_url_for(&client, pkce, redirect_uri)
-}
-
 pub fn exchange_code_for_client(
     token_url: &str,
     client_id: &str,
@@ -358,21 +347,33 @@ fn parse_u64_field(value: &serde_json::Value, key: &str) -> Option<u64> {
     })
 }
 
+fn json_response(
+    response: Result<ureq::Response, ureq::Error>,
+    label: &str,
+) -> Result<serde_json::Value, String> {
+    match response {
+        Ok(response) => response.into_json().map_err(|e| format!("{label}: {e}")),
+        Err(ureq::Error::Status(code, response)) => Err(http_error(code, response)),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+/// Reads the first of `keys` that is present. An empty or non-text value counts as missing.
+fn required_text(value: &serde_json::Value, keys: &[&str], label: &str) -> Result<String, String> {
+    keys.iter()
+        .find_map(|key| value.get(key))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{label} missing {}", keys[0]))
+}
+
 fn parse_token_response(
     response: Result<ureq::Response, ureq::Error>,
 ) -> Result<GoogleTokens, String> {
-    let response = match response {
-        Ok(response) => response,
-        Err(ureq::Error::Status(code, response)) => return Err(http_error(code, response)),
-        Err(err) => return Err(err.to_string()),
-    };
-    let value: serde_json::Value = response
-        .into_json()
-        .map_err(|e| format!("token response: {e}"))?;
-    let access_token = match value.get("access_token").and_then(|v| v.as_str()) {
-        Some(token) if !token.is_empty() => token.to_owned(),
-        _ => return Err("token response missing access_token".into()),
-    };
+    let label = "token response";
+    let value = json_response(response, label)?;
+    let access_token = required_text(&value, &["access_token"], label)?;
     let refresh_token = value
         .get("refresh_token")
         .and_then(|v| v.as_str())
@@ -632,28 +633,6 @@ pub fn login_oauth_with_redirect(
     save_login(dir, connector, client, tokens)
 }
 
-/// Exchange a paste-code and write `oauth-gemini.json`. Never touches `credentials.json`.
-pub fn login_gemini(dir: &Path, code: &str, token_url: &str, pkce: &Pkce) -> Result<(), String> {
-    login_gemini_with_redirect(dir, code, token_url, pkce, REDIRECT_URI)
-}
-
-pub fn login_gemini_with_redirect(
-    dir: &Path,
-    code: &str,
-    token_url: &str,
-    pkce: &Pkce,
-    redirect_uri: &str,
-) -> Result<(), String> {
-    let client = OAuthClient::for_connector(
-        "gemini",
-        &OAuthOverrides {
-            token_url: Some(token_url.to_owned()),
-            ..Default::default()
-        },
-    )?;
-    login_oauth_with_redirect(dir, "gemini", code, pkce, &client, redirect_uri)
-}
-
 fn is_openai_device_auth_url(url: &str) -> bool {
     url.trim_end_matches('/').ends_with("/deviceauth/usercode")
 }
@@ -677,27 +656,10 @@ fn request_openai_device_code(
     let response = ureq::post(device_auth_url)
         .set("Accept", "application/json")
         .send_json(serde_json::json!({ "client_id": client_id }));
-    let response = match response {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => return Err(http_error(code, r)),
-        Err(err) => return Err(err.to_string()),
-    };
-    let value: serde_json::Value = response
-        .into_json()
-        .map_err(|e| format!("device authorization response: {e}"))?;
-    let device_code = value
-        .get("device_auth_id")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "device authorization response missing device_auth_id".to_string())?
-        .to_owned();
-    let user_code = value
-        .get("user_code")
-        .or_else(|| value.get("usercode"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "device authorization response missing user_code".to_string())?
-        .to_owned();
+    let label = "device authorization response";
+    let value = json_response(response, label)?;
+    let device_code = required_text(&value, &["device_auth_id"], label)?;
+    let user_code = required_text(&value, &["user_code", "usercode"], label)?;
     let interval = parse_u64_field(&value, "interval").unwrap_or(5).max(1);
     let expires_in = parse_u64_field(&value, "expires_in").unwrap_or(900);
     Ok(DeviceCodePrompt {
@@ -741,38 +703,20 @@ fn poll_openai_device_token(
             }));
         match response {
             Ok(resp) => {
-                let value: serde_json::Value = resp
-                    .into_json()
-                    .map_err(|e| format!("device authorization token response: {e}"))?;
-                let authorization_code = value
-                    .get("authorization_code")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        "device authorization token response missing authorization_code".to_string()
-                    })?;
-                let code_verifier = value
-                    .get("code_verifier")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        "device authorization token response missing code_verifier".to_string()
-                    })?;
-                let code_challenge = value
-                    .get("code_challenge")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned();
+                let label = "device authorization token response";
+                let value = json_response(Ok(resp), label)?;
+                let authorization_code = required_text(&value, &["authorization_code"], label)?;
                 let pkce = Pkce {
-                    verifier: code_verifier.to_owned(),
-                    challenge: code_challenge,
+                    verifier: required_text(&value, &["code_verifier"], label)?,
+                    // The token exchange sends only the verifier.
+                    challenge: String::new(),
                     state: String::new(),
                 };
                 return exchange_code_for_client(
                     &client.token_url,
                     &client.client_id,
                     client.client_secret.as_deref(),
-                    authorization_code,
+                    &authorization_code,
                     &pkce,
                     &redirect_uri,
                 );
@@ -797,33 +741,11 @@ pub fn request_device_code(
     let response = ureq::post(device_auth_url)
         .set("Accept", "application/json")
         .send_form(&form);
-    let response = match response {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => return Err(http_error(code, r)),
-        Err(err) => return Err(err.to_string()),
-    };
-    let value: serde_json::Value = response
-        .into_json()
-        .map_err(|e| format!("device authorization response: {e}"))?;
-    let device_code = value
-        .get("device_code")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "device authorization response missing device_code".to_string())?
-        .to_owned();
-    let user_code = value
-        .get("user_code")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "device authorization response missing user_code".to_string())?
-        .to_owned();
-    let verification_uri = value
-        .get("verification_uri")
-        .or_else(|| value.get("verification_url"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "device authorization response missing verification_uri".to_string())?
-        .to_owned();
+    let label = "device authorization response";
+    let value = json_response(response, label)?;
+    let device_code = required_text(&value, &["device_code"], label)?;
+    let user_code = required_text(&value, &["user_code"], label)?;
+    let verification_uri = required_text(&value, &["verification_uri", "verification_url"], label)?;
     let verification_uri_complete = value
         .get("verification_uri_complete")
         .and_then(|v| v.as_str())
@@ -945,31 +867,6 @@ pub fn login_oauth_device(
     };
     save_login(dir, connector, client, tokens)?;
     Ok(prompt)
-}
-
-/// Runs RFC 8628 device authorization for Gemini and saves `oauth-gemini.json`.
-pub fn login_gemini_device(
-    dir: &Path,
-    device_auth_url: &str,
-    token_url: &str,
-    notify_prompt: impl FnOnce(&DeviceCodePrompt),
-    poll_interval_override: Option<Duration>,
-) -> Result<DeviceCodePrompt, String> {
-    let client = OAuthClient::for_connector(
-        "gemini",
-        &OAuthOverrides {
-            device_auth_url: Some(device_auth_url.to_owned()),
-            token_url: Some(token_url.to_owned()),
-            ..Default::default()
-        },
-    )?;
-    login_oauth_device(
-        dir,
-        "gemini",
-        &client,
-        notify_prompt,
-        poll_interval_override,
-    )
 }
 
 pub struct LoopbackServer {
