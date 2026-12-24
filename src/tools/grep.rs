@@ -776,15 +776,7 @@ fn discover_dependencies_cancellable(
     let mut forward = Vec::new();
     for (idx, line) in content.lines().enumerate() {
         let t = line.trim();
-        let is_import = t.starts_with("use ")
-            || t.starts_with("pub use ")
-            || t.starts_with("mod ")
-            || t.starts_with("pub mod ")
-            || t.starts_with("import ")
-            || t.starts_with("from ")
-            || t.contains("require(")
-            || t.starts_with("#include ");
-        if is_import {
+        if is_import_line(t) {
             let resolved = resolve_local_import(root, target_dir, t);
             let suffix = resolved
                 .map(|p| format!(" -> {}", crate::platform::rel_display(&p)))
@@ -840,14 +832,7 @@ fn discover_dependencies_cancellable(
                 let txt = String::from_utf8_lossy(&b);
                 for (idx, line) in txt.lines().enumerate() {
                     let t = line.trim();
-                    let importish = t.starts_with("use ")
-                        || t.starts_with("pub use ")
-                        || t.starts_with("mod ")
-                        || t.starts_with("import ")
-                        || t.starts_with("from ")
-                        || t.contains("require(")
-                        || t.starts_with("#include ");
-                    if importish && re.is_match(t) {
+                    if is_import_line(t) && re.is_match(t) {
                         reverse.push(format!(
                             "  {}:{}: {}",
                             crate::platform::rel_display(rel_path),
@@ -886,6 +871,19 @@ fn discover_dependencies_cancellable(
         truncate_output(&out, TOOL_OUTPUT_CAP),
         skipped,
     ))
+}
+
+fn is_import_line(trimmed: &str) -> bool {
+    const PREFIXES: [&str; 7] = [
+        "use ",
+        "pub use ",
+        "mod ",
+        "pub mod ",
+        "import ",
+        "from ",
+        "#include ",
+    ];
+    PREFIXES.iter().any(|p| trimmed.starts_with(p)) || trimmed.contains("require(")
 }
 
 fn resolve_local_import(root: &Path, target_dir: &Path, line: &str) -> Option<PathBuf> {

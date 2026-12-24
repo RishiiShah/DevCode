@@ -115,6 +115,13 @@ fn symbol_lookup_and_dependency_discovery_find_defs_and_importers() {
         "reverse importer missing:\n{deps}"
     );
 
+    fs::write(root.join("src/lib.rs"), "pub mod billing;\n").unwrap();
+    let deps = discover_dependencies(root, Path::new("src/billing.rs"), None).unwrap();
+    assert!(
+        deps.contains("src/lib.rs:1: pub mod billing;"),
+        "public module declaration missing:\n{deps}"
+    );
+
     let tool = GrepTool {
         root: root.to_path_buf(),
     };
