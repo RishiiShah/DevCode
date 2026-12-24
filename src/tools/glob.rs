@@ -39,12 +39,7 @@ pub fn glob_paths(root: &Path, pattern: &str) -> Result<Vec<PathBuf>, ToolError>
             continue;
         }
 
-        // Exclude .devcode/ and .git/
-        let is_excluded = rel_path.components().any(|c| {
-            let s = c.as_os_str().to_string_lossy();
-            s.eq_ignore_ascii_case(".devcode") || s == ".git"
-        });
-        if is_excluded {
+        if crate::manifest::snapshot::excluded_guard_path(rel_path) {
             continue;
         }
 
@@ -163,7 +158,7 @@ impl Tool for GlobTool {
     }
 }
 
-fn is_noise_path(path: &Path) -> bool {
+pub(super) fn is_noise_path(path: &Path) -> bool {
     path.components().any(|c| {
         let s = c.as_os_str().to_string_lossy();
         matches!(

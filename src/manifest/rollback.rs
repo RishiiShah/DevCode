@@ -1,8 +1,7 @@
-use crate::manifest::blob::read_blob;
+use crate::manifest::blob::{hash_bytes, read_blob};
 use crate::manifest::record::{load_manifest, FileType, StepManifest};
 use crate::manifest::ManifestError;
 use crate::platform::{set_mode, symlink};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -143,6 +142,22 @@ pub fn rollback(
     rollback_locked(root, session_id, target_step)
 }
 
+/// Lists the step id and path of each `<step>.json` manifest in a session directory.
+fn step_files(session_dir: &Path) -> Result<Vec<(usize, PathBuf)>, ManifestError> {
+    let mut steps = Vec::new();
+    for entry in fs::read_dir(session_dir).map_err(ManifestError::Io)? {
+        let path = entry.map_err(ManifestError::Io)?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str());
+        if let Some(id) = stem.and_then(|s| s.parse().ok()) {
+            steps.push((id, path));
+        }
+    }
+    Ok(steps)
+}
+
 fn rollback_locked(
     root: &Path,
     session_id: &str,
@@ -154,25 +169,12 @@ fn rollback_locked(
         return Ok(RollbackReport::default());
     }
 
-    let mut step_ids = Vec::new();
-    for entry in fs::read_dir(&session_dir).map_err(ManifestError::Io)? {
-        let entry = entry.map_err(ManifestError::Io)?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) == Some("json") {
-            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if let Ok(id) = stem.parse::<usize>() {
-                    step_ids.push(id);
-                }
-            }
-        }
-    }
-
-    step_ids.sort_unstable_by(|a, b| b.cmp(a));
-
-    let steps_to_rollback: Vec<usize> = match target_step {
-        Some(target) => step_ids.into_iter().filter(|&id| id >= target).collect(),
-        None => step_ids,
-    };
+    let mut steps_to_rollback: Vec<usize> = step_files(&session_dir)?
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| target_step.is_none_or(|target| *id >= target))
+        .collect();
+    steps_to_rollback.sort_unstable_by(|a, b| b.cmp(a));
 
     let marker = session_dir.join(".pruned_through");
     match fs::read_to_string(&marker) {
@@ -313,11 +315,7 @@ fn rollback_locked(
 
                 if cur_type == FileType::File {
                     let content = fs::read(&full_path).map_err(ManifestError::Io)?;
-                    let mut hasher = Sha256::new();
-                    hasher.update(&content);
-                    let cur_hash = format!("{:x}", hasher.finalize());
-
-                    if Some(cur_hash) != post.sha256 {
+                    if Some(hash_bytes(&content)) != post.sha256 {
                         return Err(ManifestError::Conflict {
                             path: post.path.clone(),
                             reason: "file content modified externally since step completion"
@@ -373,7 +371,7 @@ fn rollback_locked(
             )?;
 
             if !pre.exists {
-                if full_path.exists() || fs::symlink_metadata(&full_path).is_ok() {
+                if fs::symlink_metadata(&full_path).is_ok() {
                     let res = if full_path.is_dir()
                         && !fs::symlink_metadata(&full_path)
                             .map(|m| m.file_type().is_symlink())
@@ -439,7 +437,7 @@ fn rollback_locked(
                                     source,
                                 }
                             })?;
-                            let actual_sha = format!("{:x}", Sha256::digest(&written));
+                            let actual_sha = hash_bytes(&written);
                             if actual_sha != *expected_sha {
                                 return Err(ManifestError::Conflict {
                                     path: pre.path.clone(),
@@ -459,7 +457,7 @@ fn rollback_locked(
                                     path: pre.path.clone(),
                                     reason: "missing symlink target in pre-state".into(),
                                 })?;
-                        if full_path.exists() || fs::symlink_metadata(&full_path).is_ok() {
+                        if fs::symlink_metadata(&full_path).is_ok() {
                             fs::remove_file(&full_path).map_err(|source| {
                                 ManifestError::PartialRecovery {
                                     restored: restored_paths.clone(),
@@ -529,21 +527,11 @@ pub fn rollback_latest(
         if path.is_dir() {
             let name = entry.file_name().to_string_lossy().to_string();
             let mut max_ts: Option<u64> = None;
-            for f in fs::read_dir(&path).map_err(ManifestError::Io)? {
-                let f = f.map_err(ManifestError::Io)?;
-                let fp = f.path();
-                if fp.extension().and_then(|s| s.to_str()) == Some("json") {
-                    if let Some(id) = fp
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .and_then(|s| s.parse::<usize>().ok())
-                    {
-                        let ts = load_manifest(root, &name, id)
-                            .map(|m| m.timestamp_ms())
-                            .unwrap_or(0);
-                        max_ts = Some(max_ts.map_or(ts, |prev| prev.max(ts)));
-                    }
-                }
+            for (id, _) in step_files(&path)? {
+                let ts = load_manifest(root, &name, id)
+                    .map(|m| m.timestamp_ms())
+                    .unwrap_or(0);
+                max_ts = Some(max_ts.map_or(ts, |prev| prev.max(ts)));
             }
             let Some(latest_ts) = max_ts else {
                 continue;
@@ -577,22 +565,12 @@ pub fn prune_manifests_from(
     if !session_dir.exists() {
         return Ok(());
     }
-    for entry in fs::read_dir(&session_dir).map_err(ManifestError::Io)? {
-        let entry = entry.map_err(ManifestError::Io)?;
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) == Some("json") {
-            if let Some(id) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.parse::<usize>().ok())
-            {
-                if id >= min_step_id {
-                    match fs::remove_file(&path) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(ManifestError::Io(e)),
-                    }
-                }
+    for (id, path) in step_files(&session_dir)? {
+        if id >= min_step_id {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(ManifestError::Io(e)),
             }
         }
     }

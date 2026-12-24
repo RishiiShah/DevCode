@@ -66,10 +66,6 @@ struct PendingFile {
     oversized_hash_only: bool,
 }
 
-fn metadata_ctime_ns(meta: &fs::Metadata) -> i128 {
-    crate::platform::ctime_ns(meta)
-}
-
 type WorkerSlot = Mutex<Option<Result<(PathBuf, FileFingerprint), ManifestError>>>;
 
 fn can_reuse_fingerprint(
@@ -114,16 +110,11 @@ fn guard_set_walker(root: &Path) -> WalkBuilder {
     builder
 }
 
-fn excluded_guard_path(rel_path: &Path) -> bool {
-    let is_devcode = rel_path.components().any(|c| {
-        c.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(".devcode")
-    });
-    let is_git = rel_path
-        .components()
-        .any(|c| c.as_os_str().to_string_lossy() == ".git");
-    is_devcode || is_git
+pub(crate) fn excluded_guard_path(rel_path: &Path) -> bool {
+    rel_path.components().any(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        s.eq_ignore_ascii_case(".devcode") || s == ".git"
+    })
 }
 
 /// Lists every guard-set path without reading file contents or writing blobs.
@@ -188,9 +179,6 @@ fn take_snapshot(
     let mut current_files: HashMap<PathBuf, FileFingerprint> = previous
         .map(|p| HashMap::with_capacity(p.files.len()))
         .unwrap_or_default();
-    // Count only newly stored unique blob bytes per snapshot so post-command
-    // reconciliation does not double-count `previous.total_blob_bytes`.
-    let base_blob_bytes = 0;
     let mut pending: Vec<PendingFile> = Vec::new();
 
     for result in builder.build() {
@@ -245,7 +233,7 @@ fn take_snapshot(
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let ctime_ns = metadata_ctime_ns(&meta);
+        let ctime_ns = crate::platform::ctime_ns(&meta);
         let inode = crate::platform::inode(&meta);
 
         if size > MAX_PER_FILE_BYTES {
@@ -322,7 +310,9 @@ fn take_snapshot(
         });
     }
 
-    let mut total_blob_bytes = base_blob_bytes;
+    // Count only newly stored unique blob bytes per snapshot so post-command
+    // reconciliation does not double-count `previous.total_blob_bytes`.
+    let mut total_blob_bytes = 0;
     if !pending.is_empty() {
         let need_blobs = pending.iter().any(|p| !p.oversized_hash_only);
         let blobs_dir = if need_blobs {
@@ -331,7 +321,7 @@ fn take_snapshot(
             None
         };
         let known_blobs = Mutex::new(std::collections::HashSet::new());
-        let budget_counter = AtomicU64::new(base_blob_bytes);
+        let budget_counter = AtomicU64::new(0);
         let cursor = AtomicUsize::new(0);
         let worker_count = std::thread::available_parallelism()
             .map_or(2, |n| n.get().clamp(2, MAX_HASH_WORKERS))

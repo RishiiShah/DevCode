@@ -1,5 +1,6 @@
 use crate::agent::{CancelToken, Tool};
 use crate::guard::canonicalize;
+use crate::manifest::snapshot::excluded_guard_path;
 use crate::tools::cap::{is_binary_content, truncate_output, TOOL_OUTPUT_CAP};
 use crate::tools::ToolError;
 use ignore::{WalkBuilder, WalkState};
@@ -128,14 +129,7 @@ fn validate_walk_entry<'a>(
         .ok()?;
     let resolved = fs::canonicalize(full_path).ok()?;
     let resolved_rel = resolved.strip_prefix(canonical_root).ok()?;
-    if rel_path
-        .components()
-        .chain(resolved_rel.components())
-        .any(|c| {
-            let s = c.as_os_str().to_string_lossy();
-            s.eq_ignore_ascii_case(".devcode") || s == ".git"
-        })
-    {
+    if excluded_guard_path(rel_path) || excluded_guard_path(resolved_rel) {
         return None;
     }
     Some((full_path, rel_path))
@@ -174,13 +168,8 @@ fn walk_workspace_files<F>(
 
 fn is_test_or_fixture_path(rel_path: &Path) -> bool {
     let s = rel_path.to_string_lossy();
-    rel_path.components().any(|c| {
-        let comp = c.as_os_str().to_string_lossy();
-        matches!(
-            comp.as_ref(),
-            "tests" | "test" | "__tests__" | "fixtures" | "benches" | "examples"
-        )
-    }) || s.ends_with("_test.rs")
+    super::glob::is_noise_path(rel_path)
+        || s.ends_with("_test.rs")
         || s.ends_with(".test.ts")
         || s.ends_with(".test.js")
         || s.ends_with(".spec.ts")
@@ -256,7 +245,7 @@ fn defines_symbol(trimmed: &str, symbol_hint: &str) -> bool {
             let header = rest.split('{').next().unwrap_or(rest);
             return has_word_boundary(header, symbol_hint);
         }
-        return rest.starts_with(' ') || rest.starts_with('<');
+        return rest.starts_with('<');
     }
     false
 }
@@ -1168,13 +1157,7 @@ fn collect_multitoken_in_file(
             score += 120;
         }
         let trimmed = line.trim_start();
-        if defines_symbol(trimmed, "")
-            || trimmed.starts_with("pub fn ")
-            || trimmed.starts_with("fn ")
-            || trimmed.starts_with("def ")
-            || trimmed.starts_with("func ")
-            || trimmed.starts_with("export function ")
-        {
+        if defines_symbol(trimmed, "") {
             score += 80;
         }
         if is_comment_line(trimmed) {
