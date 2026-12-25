@@ -502,7 +502,6 @@ Windows 11 native (x86_64) rules:
    - The gate refuses completion while the unapproved dependency remains in its manifest. `--skip-tests` does not bypass this check.
    - Managed processes follow the same rule when they stop and reconcile. A stop without a prompt (TUI `/stop`) records the dependency as unapproved.
    - Before the gate runs, check the manifests against the pre-start snapshot of each process that still runs. Do not stop the process.
-   - Manifests that the command created, and manifests under `node_modules/`, are exempt.
 5. Rollback does not restore derived artifacts in ignored paths. Clean them with project commands (`cargo clean`, `npm run clean`), never `git clean -fd`.
 
 **Not protected, stated plainly**:
