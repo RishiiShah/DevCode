@@ -762,6 +762,7 @@ fn lexical_guard_blocks_low_severity_bypasses_s1_to_s7() {
     assert_eq!(check("ls 2>&1"), CommandCheck::Allowed);
 }
 
+#[cfg(unix)]
 fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
     devcode::state::dir(root)
         .join("manifests")
