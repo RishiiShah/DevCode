@@ -123,8 +123,11 @@ pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
     }
     if let Some(justification) = justification {
         summary.dependencies_added += 1;
+        // A refusal is stored under the plain path, so `./Cargo.toml` must match `Cargo.toml`.
+        let canonical_root = root.canonicalize().map_err(ExecutionError::Io)?;
+        let relative = full_path.strip_prefix(&canonical_root).unwrap_or(rel_path);
         tool_log.record_dependency_justification(
-            &rel_path.to_string_lossy(),
+            &relative.to_string_lossy(),
             &added,
             &justification,
             ts,

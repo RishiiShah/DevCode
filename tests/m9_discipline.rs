@@ -1034,3 +1034,29 @@ fn dependency_in_a_manifest_that_a_command_creates_needs_approval() {
     let key = ("requirements.txt".to_string(), "requests".to_string());
     assert!(log.unapproved_dependencies.contains(&key));
 }
+
+#[test]
+fn justification_clears_a_refusal_for_another_spelling_of_the_path() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("Cargo.toml"), "[dependencies]\n").unwrap();
+    let scope = ScopeContract::new();
+    scope.declare(vec![PathBuf::from("Cargo.toml")]);
+    let mut log = ToolLog::new();
+    log.unapproved_dependencies
+        .insert(("Cargo.toml".into(), "serde = \"1\"".into()));
+    let input = Cursor::new(b"config parsing\n");
+    let mut prompt = ApprovalPrompt::new(input, Vec::new(), true, true);
+    let applied = apply_disciplined_file_edit(
+        temp.path(),
+        Path::new("./Cargo.toml"),
+        "[dependencies]\nserde = \"1\"\n",
+        "dep-spelling",
+        1,
+        &scope,
+        &mut prompt,
+        &mut log,
+        &mut TaskSummary::default(),
+    );
+    assert!(applied.unwrap());
+    assert!(log.unapproved_dependencies.is_empty(), "{log:?}");
+}
