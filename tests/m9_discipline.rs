@@ -1106,3 +1106,28 @@ fn an_unreadable_manifest_does_not_hide_other_additions() {
     let readable = [(PathBuf::from("a/package.json"), String::new(), js.into())];
     assert!(gate(&readable).unwrap_err().contains("left-pad"));
 }
+
+#[test]
+fn a_refused_dependency_keeps_the_command_output_and_log_entry() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b"".as_slice()), Vec::new(), false, true);
+    let mut log = ToolLog::new();
+    let command = "echo requests > requirements.txt; echo resolver-warning; exit 3";
+    let error = devcode::approval::execute_guarded_command(
+        temp.path(),
+        command,
+        "dep-output",
+        1,
+        30,
+        &mut prompt,
+        &mut log,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("not approved"), "{error}");
+    assert!(error.contains("resolver-warning"), "{error}");
+    assert!(error.contains("exit code: Some(3)"), "{error}");
+    let run = log.entries.iter().find(|e| e.kind == ToolKind::RunCommand);
+    let run = run.expect("the command must be logged");
+    assert_eq!((run.detail.as_str(), run.exit_code), (command, Some(3)));
+}

@@ -325,9 +325,17 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     fs::remove_file(&recovery_path).map_err(ExecutionError::Io)?;
     drop(after_lock);
 
-    approve_dependency_additions(root, &snap_before, &rec, Some(prompt), tool_log, ts)
-        .map_err(ExecutionError::Rejected)?;
-    Ok(finish_command(cmd_str, &res, Some(rec), ts, tool_log))
+    let approval =
+        approve_dependency_additions(root, &snap_before, &rec, Some(prompt), tool_log, ts);
+    let output = finish_command(cmd_str, &res, Some(rec), ts, tool_log);
+    // The command ran, so a refusal still reports what it printed and how it ended.
+    approval.map_err(|reason| {
+        ExecutionError::Rejected(format!(
+            "{reason}\n{}\nexit code: {:?}; timed out: {}",
+            output.stdout_stderr, output.exit_code, output.timed_out
+        ))
+    })?;
+    Ok(output)
 }
 
 pub(crate) fn now_ms() -> u64 {
