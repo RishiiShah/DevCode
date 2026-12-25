@@ -450,3 +450,93 @@ fn gemini_refresh_uses_the_client_that_issued_the_token() {
     let form = String::from_utf8_lossy(&captured[0]);
     assert!(form.contains("client_id=own-client"), "{form}");
 }
+
+/// Reruns `test` of this file in a child process with OAuth client settings in its environment, so
+/// that other tests do not see them. Returns true in the child.
+fn in_child_with_client_env(test: &str) -> bool {
+    if std::env::var_os("DEVCODE_OAUTH_CLIENT_SECRET").is_some() {
+        return true;
+    }
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("DEVCODE_OAUTH_CLIENT_ID", "env-client")
+        .env("DEVCODE_OAUTH_CLIENT_SECRET", "env-secret")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    false
+}
+
+/// The form that a refresh sends for a stored Gemini login of `client_id`.
+fn refresh_form(dir: &std::path::Path, client_id: &str) -> String {
+    let mut stored = devcode::auth::load_oauth_for(dir, "gemini")
+        .unwrap()
+        .unwrap_or_default();
+    stored.client_id = Some(client_id.into());
+    stored.refresh_token = Some("refresh".into());
+    stored.expires_at = Some(1);
+    save_oauth(dir, &stored).unwrap();
+    let (url, requests) = scripted_server(vec![(200, r#"{"access_token":"fresh"}"#.into())]);
+    valid_gemini_oauth(dir, &url).unwrap().unwrap();
+    let captured = requests.lock().unwrap();
+    String::from_utf8_lossy(&captured[0]).into_owned()
+}
+
+#[test]
+fn refresh_never_mixes_the_builtin_client_with_another_secret() {
+    use devcode::auth::{CLIENT_ID, CLIENT_SECRET};
+    let dir = tempfile::tempdir().unwrap();
+    // A custom client never gets the built-in secret.
+    let form = refresh_form(dir.path(), "own-client");
+    assert!(form.contains("client_id=own-client"), "{form}");
+    assert!(!form.contains("client_secret"), "{form}");
+
+    if !in_child_with_client_env("refresh_never_mixes_the_builtin_client_with_another_secret") {
+        return;
+    }
+    // The built-in client ignores the environment at login and at refresh.
+    let builtin = OAuthOverrides {
+        client_id: Some(CLIENT_ID.into()),
+        ..Default::default()
+    };
+    let client = OAuthClient::for_connector("gemini", &builtin).unwrap();
+    assert_eq!(client.client_secret.as_deref(), Some(CLIENT_SECRET));
+    let form = refresh_form(dir.path(), CLIENT_ID);
+    assert!(
+        form.contains(&format!("client_secret={CLIENT_SECRET}")),
+        "{form}"
+    );
+    // The environment secret goes only to the client that the environment names.
+    let form = refresh_form(dir.path(), "env-client");
+    assert!(form.contains("client_secret=env-secret"), "{form}");
+}
+
+#[test]
+fn custom_client_refreshes_with_the_secret_used_at_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _) = scripted_server(vec![(
+        200,
+        r#"{"access_token":"first","refresh_token":"refresh","expires_in":3600}"#.into(),
+    )]);
+    let overrides = OAuthOverrides {
+        client_id: Some("own-client".into()),
+        client_secret: Some("own-secret".into()),
+        token_url: Some(url),
+        ..Default::default()
+    };
+    let client = OAuthClient::for_connector("gemini", &overrides).unwrap();
+    login_oauth_with_redirect(
+        dir.path(),
+        "gemini",
+        "code",
+        &pkce(),
+        &client,
+        &client.redirect_uri,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        // The second refresh proves that a refresh keeps the stored secret.
+        let form = refresh_form(dir.path(), "own-client");
+        assert!(form.contains("client_secret=own-secret"), "{form}");
+    }
+}

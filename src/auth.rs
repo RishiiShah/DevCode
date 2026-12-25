@@ -160,11 +160,16 @@ impl OAuthClient {
             .clone()
             .or_else(|| env_opt("DEVCODE_OAUTH_DEVICE_URL"))
             .or_else(|| preset.device.map(str::to_owned));
-        let client_secret = overrides
-            .client_secret
-            .clone()
-            .or_else(|| env_opt("DEVCODE_OAUTH_CLIENT_SECRET"))
-            .or_else(|| preset.secret.map(str::to_owned));
+        // An id and its secret are one pair: a built-in client uses only its built-in secret, and
+        // a custom client never gets that one.
+        let client_secret = if preset.id == Some(client_id.as_str()) {
+            preset.secret.map(str::to_owned)
+        } else {
+            overrides
+                .client_secret
+                .clone()
+                .or_else(|| env_opt("DEVCODE_OAUTH_CLIENT_SECRET"))
+        };
         let scopes = overrides
             .scopes
             .clone()
@@ -216,6 +221,9 @@ pub struct StoredOAuth {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Secret of a custom client, kept for the refresh. Never set for a built-in client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_url: Option<String>,
 }
@@ -520,6 +528,10 @@ fn save_login(
             None
         },
         client_id: Some(client.client_id.clone()),
+        client_secret: client
+            .client_secret
+            .clone()
+            .filter(|_| client.client_id != CLIENT_ID),
         token_url: Some(client.token_url.clone()),
         ..StoredOAuth::default()
     };
@@ -579,8 +591,21 @@ fn refresh_oauth(
         .ok_or_else(|| {
             format!("{connector} OAuth token expired and has no client_id for refresh")
         })?;
-    let client_secret = defaults.as_ref().and_then(|c| c.client_secret.as_deref());
-    let tokens = refresh_access_token_for_client(token_url, client_id, client_secret, refresh)?;
+    // The secret in the environment belongs to the client id in the environment, not to another
+    // custom client that logged in earlier.
+    let env_id = std::env::var("DEVCODE_OAUTH_CLIENT_ID").ok();
+    let env_matches = client_id == CLIENT_ID || env_id.is_some_and(|id| id.trim() == client_id);
+    let client_secret = stored.client_secret.as_deref().or_else(|| {
+        let defaults = defaults.as_ref().filter(|_| env_matches)?;
+        defaults.client_secret.as_deref()
+    });
+    let tokens = refresh_access_token_for_client(token_url, client_id, client_secret, refresh)
+        .map_err(|e| match client_secret {
+            Some(_) => e,
+            None => format!(
+                "{e}; no client secret is stored for this login. If the client needs one, run `devcode auth login {connector} --oauth` again"
+            ),
+        })?;
     let updated = stored.clone().with_tokens(tokens);
     save_oauth_for(dir, connector, &updated).map_err(|e| e.to_string())?;
     Ok(updated)
