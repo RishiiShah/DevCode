@@ -105,6 +105,19 @@ impl ToolRegistry {
         Some(f(&mut ctx.processes, &mut ctx.log))
     }
 
+    /// Checks the managed processes that are not reconciled yet; see `check_dependencies`.
+    pub(crate) fn check_process_dependencies(
+        &self,
+    ) -> Result<Vec<(std::path::PathBuf, String, String)>, String> {
+        let Some(context) = &self.context else {
+            return Ok(Vec::new());
+        };
+        let mut guard = context.lock().map_err(|e| e.to_string())?;
+        let ctx = &mut *guard;
+        ctx.processes
+            .check_dependencies(&mut ctx.log, &mut ctx.prompt)
+    }
+
     pub fn schemas(&self) -> Vec<ToolSchema> {
         self.tools
             .values()

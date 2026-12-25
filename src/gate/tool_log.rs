@@ -33,6 +33,10 @@ pub struct ToolLog {
     /// refuses completion while one of them is still in its manifest.
     #[serde(default)]
     pub unapproved_dependencies: BTreeSet<(String, String)>,
+    /// Entries that the user approved. A managed process is compared with its pre-start state, so
+    /// without this record it would ask again for each dependency approved while it runs.
+    #[serde(default)]
+    pub approved_dependencies: BTreeSet<(String, String)>,
 }
 
 impl ToolLog {
@@ -84,6 +88,8 @@ impl ToolLog {
     ) {
         self.unapproved_dependencies
             .retain(|(path, dep)| path != file || !added.contains(dep));
+        let approved = added.iter().map(|dep| (file.to_string(), dep.clone()));
+        self.approved_dependencies.extend(approved);
         self.push(
             ToolKind::DependencyJustification,
             format!("{}: {}", file, justification),

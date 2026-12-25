@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.16-draft
+REVISION       : 0.4.17-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -501,6 +501,7 @@ Windows 11 native (x86_64) rules:
    - Without approval or a TTY, report the command as rejected and name the dependency and `devcode rollback`. Keep the changes and the step manifest: an undo would also revert the command's other changes, such as a branch switch.
    - The gate refuses completion while the unapproved dependency remains in its manifest. `--skip-tests` does not bypass this check.
    - Managed processes follow the same rule when they stop and reconcile. A stop without a prompt (TUI `/stop`) records the dependency as unapproved.
+   - Before the gate runs, check the manifests against the pre-start snapshot of each process that still runs. Do not stop the process.
    - Manifests that the command created, and manifests under `node_modules/`, are exempt.
 5. Rollback does not restore derived artifacts in ignored paths. Clean them with project commands (`cargo clean`, `npm run clean`), never `git clean -fd`.
 

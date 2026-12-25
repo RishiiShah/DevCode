@@ -8,12 +8,13 @@
 
 use crate::agent::{Tool, ToolRegistry};
 use crate::approval::{
-    approve_dependency_additions, check_shell_command, now_ms, save_reconciled_changes,
-    CommandCheck,
+    approve_additions, approve_dependency_additions, check_shell_command, dependency_additions,
+    now_ms, save_reconciled_changes, CommandCheck,
 };
+use crate::discipline::is_dependency_manifest;
 use crate::gate::tool_log::ToolLog;
 
-use crate::manifest::snapshot::snapshot_after_command;
+use crate::manifest::snapshot::{list_guard_set_paths, snapshot_after_command};
 use crate::manifest::{reconcile, snapshot_guard_set, GuardSetSnapshot, StateLock};
 use crate::tools::mutate::MutationContext;
 use serde::Deserialize;
@@ -95,6 +96,37 @@ impl ManagedProcesses {
             .iter_mut()
             .filter_map(|m| m.running().then_some(()))
             .count()
+    }
+
+    /// Asks about dependencies that unreconciled processes added, without stopping a process.
+    /// Returns the manifests with refused entries and their pre-start and current text: the step
+    /// records hold a process's changes only after it stops, so the gate cannot see them there.
+    pub(crate) fn check_dependencies(
+        &self,
+        log: &mut ToolLog,
+        prompt: &mut Prompt,
+    ) -> Result<Vec<(PathBuf, String, String)>, String> {
+        let mut refused = Vec::new();
+        for m in self.items.iter().filter(|m| m.changed.is_none()) {
+            let mut manifests = list_guard_set_paths(&m.root)
+                .map_err(|e| format!("cannot check {} for added dependencies: {e}", m.id))?;
+            manifests.retain(|path| {
+                // A link that did not change is not an addition, even when its target is missing.
+                let link = m.before.files.get(path);
+                let link = link.and_then(|f| f.symlink_target.as_ref());
+                let same_link =
+                    link.is_some() && fs::read_link(m.root.join(path)).ok().as_ref() == link;
+                is_dependency_manifest(path) && !same_link
+            });
+            let additions = dependency_additions(&m.root, &m.before, manifests.iter(), log);
+            // One refusal is enough; a later stop of the process asks again.
+            let asked = additions.iter().all(|a| a.unapproved(log));
+            // A refusal is recorded in the log, where the gate finds it.
+            let _ = approve_additions(&additions, (!asked).then_some(&mut *prompt), log, now_ms());
+            let unapproved = additions.into_iter().filter(|a| a.unapproved(log));
+            refused.extend(unapproved.map(|a| (PathBuf::from(a.name), a.old, a.new)));
+        }
+        Ok(refused)
     }
 }
 

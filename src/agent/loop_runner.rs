@@ -1162,7 +1162,13 @@ fn run_loop(
                     break ExitReason::VerificationFailed;
                 }
                 if let Some((root, config)) = context {
-                    let state = crate::agent::session::session_state(tools)?;
+                    let process_changes = tools.check_process_dependencies();
+                    let mut state = crate::agent::session::session_state(tools)?;
+                    for change in process_changes.iter().flatten() {
+                        if !state.changes.iter().any(|(path, ..)| *path == change.0) {
+                            state.changes.push(change.clone());
+                        }
+                    }
                     if let Some((task, cmd)) =
                         task_list
                             .required_verifications()
@@ -1236,6 +1242,11 @@ fn run_loop(
                     }
                     let diff_sha = compute_diff_sha(&state.changes);
                     let evaluate = |skip_tests| {
+                        if let Err(reason) = &process_changes {
+                            return Err(crate::gate::GateError::Io(std::io::Error::other(
+                                reason.clone(),
+                            )));
+                        }
                         crate::gate::evaluate_gate(
                             root,
                             config,

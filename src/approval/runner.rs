@@ -362,6 +362,28 @@ fn finish_command(
     }
 }
 
+/// A manifest that gained dependency entries, with its text before and after the change.
+pub(crate) struct DependencyAddition {
+    pub(crate) name: String,
+    /// Only `UNREADABLE_MANIFEST` when the manifest could not be read.
+    pub(crate) added: Vec<String>,
+    pub(crate) old: String,
+    pub(crate) new: String,
+}
+
+impl DependencyAddition {
+    pub(crate) fn unapproved(&self, tool_log: &ToolLog) -> bool {
+        self.added.iter().any(|dep| {
+            let key = (self.name.clone(), dep.clone());
+            tool_log.unapproved_dependencies.contains(&key)
+        })
+    }
+
+    fn unreadable(&self) -> bool {
+        self.added.iter().any(|dep| dep == UNREADABLE_MANIFEST)
+    }
+}
+
 /// A command can add dependencies without the edit tools (`cargo add`, `npm install`). Asks once for
 /// the same justification as an edit; without a prompt, the addition is refused. A refused addition stays in the workspace, and the gate blocks
 /// completion until it is gone: an automatic undo would also revert the command's other changes.
@@ -373,9 +395,20 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
     tool_log: &mut ToolLog,
     ts: u64,
 ) -> Result<(), String> {
+    let changed = rec.created.iter().chain(&rec.modified);
+    let additions = dependency_additions(root, snap_before, changed, tool_log);
+    approve_additions(&additions, prompt, tool_log, ts)
+}
+
+/// The entries that the `changed` manifests gained since `snap_before` and that nobody approved yet.
+pub(crate) fn dependency_additions<'a>(
+    root: &Path,
+    snap_before: &GuardSetSnapshot,
+    changed: impl Iterator<Item = &'a PathBuf>,
+    tool_log: &mut ToolLog,
+) -> Vec<DependencyAddition> {
     let mut additions = Vec::new();
-    let mut listed = Vec::new();
-    for path in rec.created.iter().chain(&rec.modified) {
+    for path in changed {
         // Installed and vendored packages carry manifests of their own.
         let installed = |c: Component| {
             ["node_modules", "vendor", "target"]
@@ -394,27 +427,42 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
             .and_then(|f| f.sha256.as_deref())
             .and_then(|hash| crate::manifest::read_blob(root, hash).ok())
             .unwrap_or_default();
-        let unread = (name.clone(), UNREADABLE_MANIFEST.to_string());
-        let new = match fs::read(root.join(path)) {
-            Ok(new) => new,
-            // Nobody can approve what cannot be read. The other manifests are still checked.
-            Err(e) => {
-                listed.push(format!("'{name}' (cannot read it: {e})"));
-                tool_log.unapproved_dependencies.insert(unread);
-                continue;
+        let old = String::from_utf8_lossy(&old).into_owned();
+        let (new, added) = match fs::read(root.join(path)) {
+            Ok(new) => {
+                let new = String::from_utf8_lossy(&new).into_owned();
+                let unread = (name.clone(), UNREADABLE_MANIFEST.to_string());
+                tool_log.unapproved_dependencies.remove(&unread);
+                let mut added = added_dependencies(path, &old, &new);
+                added.retain(|dep| {
+                    let key = (name.clone(), dep.clone());
+                    !tool_log.approved_dependencies.contains(&key)
+                });
+                (new, added)
             }
+            Err(_) => (String::new(), vec![UNREADABLE_MANIFEST.to_string()]),
         };
-        tool_log.unapproved_dependencies.remove(&unread);
-        let added = added_dependencies(
-            path,
-            &String::from_utf8_lossy(&old),
-            &String::from_utf8_lossy(&new),
-        );
         if !added.is_empty() {
-            additions.push((name, added));
+            additions.push(DependencyAddition {
+                name,
+                added,
+                old,
+                new,
+            });
         }
     }
-    let names: Vec<&str> = additions.iter().map(|(name, _)| name.as_str()).collect();
+    additions
+}
+
+pub(crate) fn approve_additions<R: BufRead, W: Write>(
+    additions: &[DependencyAddition],
+    prompt: Option<&mut ApprovalPrompt<R, W>>,
+    tool_log: &mut ToolLog,
+    ts: u64,
+) -> Result<(), String> {
+    // Nobody can approve what cannot be read.
+    let readable = additions.iter().filter(|a| !a.unreadable());
+    let names: Vec<&str> = readable.map(|a| a.name.as_str()).collect();
     let answer = prompt.filter(|_| !names.is_empty()).map(|prompt| {
         prompt_dependency_addition(
             &names.join("', '"),
@@ -424,15 +472,22 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
         )
     });
     // An unreadable answer is not an approval.
-    if let Some(Ok(Some(justification))) = answer {
-        for (name, added) in additions {
-            tool_log.record_dependency_justification(&name, &added, &justification, ts);
-        }
-    } else {
-        for (name, added) in additions {
-            listed.push(format!("'{name}' ({})", added.join(", ")));
-            let keys = added.into_iter().map(|dep| (name.clone(), dep));
-            tool_log.unapproved_dependencies.extend(keys);
+    let justification = match answer {
+        Some(Ok(answer)) => answer,
+        _ => None,
+    };
+    let mut listed = Vec::new();
+    for addition in additions {
+        let (name, added) = (&addition.name, &addition.added);
+        match &justification {
+            Some(justification) if !addition.unreadable() => {
+                tool_log.record_dependency_justification(name, added, justification, ts);
+            }
+            _ => {
+                listed.push(format!("'{name}' ({})", added.join(", ")));
+                let keys = added.iter().map(|dep| (name.clone(), dep.clone()));
+                tool_log.unapproved_dependencies.extend(keys);
+            }
         }
     }
     if listed.is_empty() {

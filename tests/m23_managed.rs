@@ -329,3 +329,47 @@ fn unapproved_dependency_from_a_process_blocks_completion() {
         "{verification}"
     );
 }
+
+#[test]
+fn dependency_from_a_running_process_is_checked_before_completion() {
+    let run = |answers: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = registry(dir.path(), answers);
+        let command = "echo requests > requirements.txt; sleep 30";
+        start(&tools, command, free_port(), 1).unwrap();
+        let done = || {
+            Ok(Response {
+                text: Some("done".into()),
+                tool_calls: Vec::new(),
+                usage: Usage::default(),
+            })
+        };
+        let result = run_agent_with_config(
+            Profile::Build,
+            &ScriptedModel::new(vec![done(), done(), done()]),
+            &tools,
+            "start the server",
+            &LoopLimits {
+                skip_tests: true,
+                ..Default::default()
+            },
+            dir.path(),
+            &Config::default(),
+        )
+        .unwrap();
+        // The check must not stop a server that the user wants to keep.
+        let listed = call(&tools, "list_processes", serde_json::json!({})).unwrap();
+        assert!(listed.contains("proc-1  running"), "{listed}");
+        let stopped = call(&tools, "stop_process", serde_json::json!({"id": "proc-1"})).unwrap();
+        (result, stopped)
+    };
+    let (refused, _) = run("y\nn\n");
+    assert_eq!(refused.exit_reason, ExitReason::VerificationFailed);
+    let verification = refused.verification.unwrap();
+    assert!(verification.contains("requests"), "{verification}");
+
+    let (approved, stopped) = run("y\nHTTP client\n");
+    assert_eq!(approved.exit_reason, ExitReason::Completed);
+    // One approval is enough: the stop does not ask for the same dependency again.
+    assert!(!stopped.contains("not approved"), "{stopped}");
+}
