@@ -486,7 +486,8 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
                 | "!"
                 | "function"
         );
-        let function_name = i > 0 && words[i - 1] == "function";
+        // After a wrapper, `function` is an argument (`env -u function rm`), not the keyword.
+        let function_name = !wrapped && i > 0 && words[i - 1] == "function";
         if assignment || keyword || function_name {
             after_option = false;
             continue;

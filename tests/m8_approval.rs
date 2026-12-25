@@ -883,6 +883,10 @@ fn lexical_guard_sees_commands_behind_keywords_and_wrappers() {
         "timeout -s KILL 5 rm -rf .devcode",
         "timeout .5 rm -rf .devcode",
         "function f { rm -rf .devcode; }",
+        // After a wrapper, `function` is an argument and not the shell keyword.
+        "env -u function rm -rf .devcode",
+        "sudo -u function rm -rf .devcode",
+        "exec -a function rm -rf .devcode",
         "env -S bash <<'EOF'\nrm -rf .devcode\nEOF",
         "echo hi | sudo tee src/lib.rs",
         "(echo hi > src/lib.rs)",
