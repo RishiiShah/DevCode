@@ -337,7 +337,10 @@ fn is_error_observation(msg: &Message) -> bool {
                 || lower.contains("panicked at")
                 || lower.contains("exit code: some(")
         }
-        Role::User => trimmed.starts_with("Verification blocked:"),
+        Role::User => {
+            crate::agent::loop_runner::is_harness_nudge(msg)
+                && trimmed.starts_with("Verification blocked:")
+        }
         _ => false,
     }
 }
@@ -392,7 +395,7 @@ fn build_compacted(
         .filter(|m| {
             m.role == Role::User
                 && m.tool_call_id.is_none()
-                && !crate::agent::loop_runner::is_harness_nudge(&m.content)
+                && !crate::agent::loop_runner::is_harness_nudge(m)
         })
         .collect();
     let initial_goal = users
@@ -572,6 +575,7 @@ fn build_compacted(
         tool_calls: Vec::new(),
         tool_call_id: None,
         images: Vec::new(),
+        from_loop: None,
     });
 
     // Retain up to last 2 messages (e.g. latest assistant call and tool output)
@@ -818,7 +822,11 @@ mod tests {
             let msgs = vec![
                 Message::user("fix the parser"),
                 Message::assistant("done", Vec::new()),
-                Message::user(nudge),
+                // As an older version saved it: the text alone must identify it.
+                Message {
+                    from_loop: None,
+                    ..Message::user(nudge)
+                },
                 Message::assistant("still working", Vec::new()),
             ];
             let compacted = compact_messages_bounded(&msgs, &ctx, "", "[]", 512, None).unwrap();

@@ -609,7 +609,7 @@ fn saved_prompt_history(directory: &std::path::Path) -> Vec<String> {
                     message.role == crate::agent::Role::User
                         && message.tool_call_id.is_none()
                         && message.content.len() <= PROMPT_BYTES
-                        && !crate::agent::loop_runner::is_harness_nudge(&message.content)
+                        && !crate::agent::loop_runner::is_harness_nudge(message)
                 })
                 .map(|message| message.content.clone()),
         );
@@ -649,7 +649,7 @@ mod prompt_history_tests {
                 crate::agent::Message::assistant("answer", Vec::new()),
                 crate::agent::Message::user(long.clone()),
                 crate::agent::Message::user(oversized),
-                crate::agent::Message::user("Verification blocked: run the tests."),
+                crate::agent::Message::nudge("Verification blocked: run the tests."),
             ],
         )
         .unwrap();

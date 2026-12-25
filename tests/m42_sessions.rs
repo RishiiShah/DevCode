@@ -130,6 +130,7 @@ fn save_load_preserves_tool_outcomes_and_loads_old_records() {
             tool_calls: vec![],
             tool_call_id: None,
             images: vec![],
+            from_loop: None,
         },
     ];
     let results = vec![conversation::SavedToolResult {

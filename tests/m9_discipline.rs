@@ -1131,3 +1131,32 @@ fn a_refused_dependency_keeps_the_command_output_and_log_entry() {
     let run = run.expect("the command must be logged");
     assert_eq!((run.detail.as_str(), run.exit_code), (command, Some(3)));
 }
+
+#[test]
+fn a_prompt_that_reads_like_a_loop_message_stays_the_goal() {
+    let config = Config::default();
+    let log = ToolLog::new();
+    let ctx = CompactionContext {
+        context_window: 1000,
+        active_manifest: None,
+        current_diff: "",
+        config: &config,
+        tool_log: &log,
+    };
+    let prompt = "Format error: invalid date in parser.rs, fix it";
+    let goal = |messages: &[Message]| compact_messages(messages, &ctx)[0].content.clone();
+    let mut messages = vec![
+        Message::user("hello"),
+        Message::assistant("hi", Vec::new()),
+        Message::user(prompt),
+        Message::assistant("reading", Vec::new()),
+    ];
+    assert_eq!(goal(&messages), prompt);
+    // The origin survives a save. A record from an older version has none, so its text decides.
+    let saved = serde_json::to_value(&messages).unwrap();
+    let loaded: Vec<Message> = serde_json::from_value(saved).unwrap();
+    assert_eq!(goal(&loaded), prompt);
+    let old = serde_json::json!({"role": messages[2].role, "content": prompt});
+    messages[2] = serde_json::from_value(old).unwrap();
+    assert_eq!(goal(&messages), "hello");
+}

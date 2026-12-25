@@ -118,7 +118,12 @@ pub(crate) fn retry_entropy() -> u64 {
 
 /// True for user-role messages that the loop wrote itself. The user did not send them, so they
 /// are neither the goal of a turn nor a turn boundary.
-pub(crate) fn is_harness_nudge(content: &str) -> bool {
+pub(crate) fn is_harness_nudge(message: &Message) -> bool {
+    if let Some(from_loop) = message.from_loop {
+        return from_loop;
+    }
+    // A record from an older version does not name the writer.
+    let content = &message.content;
     [
         "Format error: ",
         "Verification blocked: ",
@@ -1062,13 +1067,13 @@ fn run_loop(
                 );
                 if let Some(last) = messages
                     .last_mut()
-                    .filter(|m| m.role == Role::User && m.content.starts_with("Format error:"))
+                    .filter(|m| is_harness_nudge(m) && m.content.starts_with("Format error:"))
                 {
                     last.content = recovery.clone();
                 } else {
-                    messages.push(Message::user(recovery.clone()));
+                    messages.push(Message::nudge(recovery.clone()));
                 }
-                full_messages.push(Message::user(recovery));
+                full_messages.push(Message::nudge(recovery));
                 continue;
             }
             Err(ModelError::RateLimited | ModelError::Http { status: 429, .. }) => {
@@ -1124,6 +1129,7 @@ fn run_loop(
                     tool_calls: Vec::new(),
                     tool_call_id: None,
                     images: Vec::new(),
+                    from_loop: None,
                 };
                 full_messages.push(msg.clone());
                 messages.push(msg);
@@ -1149,7 +1155,7 @@ fn run_loop(
                         verification = Some(format!(
                             "Verification Summary: UNVERIFIED. Unfinished required tasks:\n{details}"
                         ));
-                        let msg = Message::user(format!(
+                        let msg = Message::nudge(format!(
                             "Unfinished required tasks remain:\n{details}\nComplete them or update task status before finishing."
                         ));
                         full_messages.push(msg.clone());
@@ -1187,7 +1193,7 @@ fn run_loop(
                         verification = Some(format!("Verification Summary: UNVERIFIED. {reason}"));
                         if task_nudges < 2 {
                             task_nudges += 1;
-                            let msg = Message::user(format!("Verification blocked: {reason}"));
+                            let msg = Message::nudge(format!("Verification blocked: {reason}"));
                             full_messages.push(msg.clone());
                             messages.push(msg);
                             continue;
@@ -1203,7 +1209,7 @@ fn run_loop(
                         verification = Some(format!("Verification Summary: INCOMPLETE. {reason}"));
                         if completion_nudges < 2 {
                             completion_nudges += 1;
-                            let msg = Message::user(format!("Completion blocked: {reason}"));
+                            let msg = Message::nudge(format!("Completion blocked: {reason}"));
                             full_messages.push(msg.clone());
                             messages.push(msg);
                             continue;
@@ -1230,7 +1236,7 @@ fn run_loop(
                                 verification = Some(format!("Verification Summary: {}", reason));
                                 if gate_nudges < 2 {
                                     gate_nudges += 1;
-                                    let msg = Message::user(&reason);
+                                    let msg = Message::nudge(&reason);
                                     full_messages.push(msg.clone());
                                     messages.push(msg);
                                     continue;
@@ -1304,7 +1310,7 @@ fn run_loop(
                             verification = Some(format!("Verification Summary: {reason}"));
                             if gate_nudges < 2 {
                                 gate_nudges += 1;
-                                let msg = Message::user(format!("Verification blocked: {reason}"));
+                                let msg = Message::nudge(format!("Verification blocked: {reason}"));
                                 full_messages.push(msg.clone());
                                 messages.push(msg);
                                 continue;
@@ -1323,6 +1329,7 @@ fn run_loop(
             tool_calls: response.tool_calls.clone(),
             tool_call_id: None,
             images: Vec::new(),
+            from_loop: None,
         };
         full_messages.push(assistant_call_msg.clone());
         messages.push(assistant_call_msg);
@@ -1606,7 +1613,7 @@ fn run_loop(
             call_idx += 1;
         }
         if let Some(note) = recovery_note {
-            let msg = Message::user(note);
+            let msg = Message::nudge(note);
             full_messages.push(msg.clone());
             messages.push(msg);
         }

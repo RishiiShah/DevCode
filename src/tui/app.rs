@@ -690,7 +690,7 @@ impl App {
             match message.role {
                 Role::User
                     if message.tool_call_id.is_none()
-                        && crate::agent::loop_runner::is_harness_nudge(&message.content) => {}
+                        && crate::agent::loop_runner::is_harness_nudge(message) => {}
                 Role::User if message.tool_call_id.is_none() => {
                     prompts += 1;
                     self.items.push(Item::User(format_user_with_images(
@@ -3812,8 +3812,9 @@ mod tests {
                     }],
                 ),
                 Message::tool("fn main() {}", "1"),
-                Message::user("Verification blocked: run the tests."),
+                Message::nudge("Verification blocked: run the tests."),
                 Message::assistant("done", Vec::new()),
+                Message::user("Format error: invalid date in parser.rs, fix it"),
             ],
             vec![crate::conversation::SavedToolResult {
                 name: "read_file".into(),
@@ -3839,7 +3840,7 @@ mod tests {
             .iter()
             .any(|i| matches!(i, Item::Assistant(t) if t == "done")));
         assert!(
-            matches!(a.items.last(), Some(Item::Note(t)) if t == "Resumed conversation · 1 prompt restored. New messages below.")
+            matches!(a.items.last(), Some(Item::Note(t)) if t == "Resumed conversation · 2 prompts restored. New messages below.")
         );
     }
 

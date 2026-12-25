@@ -879,7 +879,7 @@ impl Session {
                 .filter(|(_, m)| {
                     m.role == agent::Role::User
                         && m.tool_call_id.is_none()
-                        && !agent::loop_runner::is_harness_nudge(&m.content)
+                        && !agent::loop_runner::is_harness_nudge(m)
                 })
                 .map(|(msg_index, _)| TurnSnapshot {
                     msg_index,

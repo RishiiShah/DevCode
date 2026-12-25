@@ -89,6 +89,10 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
+    /// For a user-role message: true when the loop wrote it, false when the user sent it. Absent
+    /// in records from older versions, where only the text can tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_loop: Option<bool>,
 }
 
 impl Message {
@@ -103,6 +107,15 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: None,
             images,
+            from_loop: Some(false),
+        }
+    }
+
+    /// A user-role message that the loop wrote itself.
+    pub(crate) fn nudge(content: impl Into<String>) -> Self {
+        Self {
+            from_loop: Some(true),
+            ..Self::user(content)
         }
     }
 
@@ -113,6 +126,7 @@ impl Message {
             tool_calls,
             tool_call_id: None,
             images: Vec::new(),
+            from_loop: None,
         }
     }
 
@@ -123,6 +137,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             images: Vec::new(),
+            from_loop: None,
         }
     }
 }
