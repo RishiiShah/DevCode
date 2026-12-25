@@ -1,7 +1,7 @@
 use crate::approval::lexical::{check_shell_command, CommandCheck};
 use crate::approval::prompt::ApprovalPrompt;
 use crate::discipline::{added_dependencies, is_dependency_manifest, prompt_dependency_addition};
-use crate::gate::tool_log::ToolLog;
+use crate::gate::tool_log::{ToolLog, UNREADABLE_MANIFEST};
 use crate::guard::path::check_write_path;
 use crate::guard::process::{run_command, RunResult, DEFAULT_OUT_CAP};
 use crate::guard::GuardError;
@@ -366,6 +366,7 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
     ts: u64,
 ) -> Result<(), String> {
     let mut additions = Vec::new();
+    let mut listed = Vec::new();
     for path in rec.created.iter().chain(&rec.modified) {
         // Installed and vendored packages carry manifests of their own.
         let installed = |c: Component| {
@@ -385,7 +386,17 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
             .and_then(|f| f.sha256.as_deref())
             .and_then(|hash| crate::manifest::read_blob(root, hash).ok())
             .unwrap_or_default();
-        let new = fs::read(root.join(path)).map_err(|e| format!("cannot read '{name}': {e}"))?;
+        let unread = (name.clone(), UNREADABLE_MANIFEST.to_string());
+        let new = match fs::read(root.join(path)) {
+            Ok(new) => new,
+            // Nobody can approve what cannot be read. The other manifests are still checked.
+            Err(e) => {
+                listed.push(format!("'{name}' (cannot read it: {e})"));
+                tool_log.unapproved_dependencies.insert(unread);
+                continue;
+            }
+        };
+        tool_log.unapproved_dependencies.remove(&unread);
         let added = added_dependencies(
             path,
             &String::from_utf8_lossy(&old),
@@ -395,11 +406,8 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
             additions.push((name, added));
         }
     }
-    if additions.is_empty() {
-        return Ok(());
-    }
     let names: Vec<&str> = additions.iter().map(|(name, _)| name.as_str()).collect();
-    let answer = prompt.map(|prompt| {
+    let answer = prompt.filter(|_| !names.is_empty()).map(|prompt| {
         prompt_dependency_addition(
             &names.join("', '"),
             &mut prompt.reader,
@@ -412,13 +420,15 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
         for (name, added) in additions {
             tool_log.record_dependency_justification(&name, &added, &justification, ts);
         }
-        return Ok(());
+    } else {
+        for (name, added) in additions {
+            listed.push(format!("'{name}' ({})", added.join(", ")));
+            let keys = added.into_iter().map(|dep| (name.clone(), dep));
+            tool_log.unapproved_dependencies.extend(keys);
+        }
     }
-    let mut listed = Vec::new();
-    for (name, added) in additions {
-        listed.push(format!("'{name}' ({})", added.join(", ")));
-        let keys = added.into_iter().map(|dep| (name.clone(), dep));
-        tool_log.unapproved_dependencies.extend(keys);
+    if listed.is_empty() {
+        return Ok(());
     }
     Err(format!(
         "dependency addition to {} not approved. The command ran and its changes were kept; `devcode rollback` undoes the run",

@@ -7,6 +7,7 @@ pub use classifier::{classify_diff, ArtifactFilter, ChangeClass};
 pub use tool_log::{ToolKind, ToolLog, ToolLogEntry};
 
 use crate::config::Config;
+use crate::gate::tool_log::UNREADABLE_MANIFEST;
 use globset::Glob;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -213,14 +214,28 @@ pub fn evaluate_gate(
 
     for (path, old, new) in modified_files {
         let name = path.to_string_lossy().into_owned();
+        let unread = (name.clone(), UNREADABLE_MANIFEST.to_string());
+        let unread = tool_log.unapproved_dependencies.contains(&unread);
         for dep in crate::discipline::added_dependencies(path, old, new) {
             let key = (name.clone(), dep);
-            if tool_log.unapproved_dependencies.contains(&key) {
+            if unread || tool_log.unapproved_dependencies.contains(&key) {
                 return Err(GateError::UnapprovedDependency(format!(
                     "'{}' in '{}'",
                     key.1, key.0
                 )));
             }
+        }
+    }
+    // A manifest that is still unreadable, such as a dangling link, shows no content change.
+    for (name, dep) in &tool_log.unapproved_dependencies {
+        let path = root.join(name);
+        if dep == UNREADABLE_MANIFEST
+            && path.symlink_metadata().is_ok()
+            && std::fs::read(&path).is_err()
+        {
+            return Err(GateError::UnapprovedDependency(format!(
+                "{UNREADABLE_MANIFEST} '{name}'"
+            )));
         }
     }
 

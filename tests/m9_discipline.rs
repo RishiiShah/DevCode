@@ -1060,3 +1060,49 @@ fn justification_clears_a_refusal_for_another_spelling_of_the_path() {
     assert!(applied.unwrap());
     assert!(log.unapproved_dependencies.is_empty(), "{log:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_manifest_does_not_hide_other_additions() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = "[dependencies]\n";
+    let new = "[dependencies]\nevil = \"1\"\n";
+    // The walk order is not fixed, so the unreadable manifest sits on both sides of the other one.
+    for dir in ["a", "m", "x"] {
+        fs::create_dir(temp.path().join(dir)).unwrap();
+    }
+    fs::write(temp.path().join("m/Cargo.toml"), old).unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b"".as_slice()), Vec::new(), false, true);
+    let mut log = ToolLog::new();
+    let error = devcode::approval::execute_guarded_command(
+        temp.path(),
+        "echo 'evil = \"1\"' | python3 -c 'import sys; open(\"m/Cargo.toml\",\"a\").write(sys.stdin.read())'; ln -s /missing a/package.json; ln -s /missing x/package.json",
+        "dep-unreadable-manifest",
+        1,
+        30,
+        &mut prompt,
+        &mut log,
+    )
+    .unwrap_err()
+    .to_string();
+    for expected in ["evil", "a/package.json", "x/package.json"] {
+        assert!(error.contains(expected), "{error}");
+    }
+
+    let config = Config::default();
+    let gate = |changes: &[(PathBuf, String, String)]| {
+        evaluate_gate(temp.path(), &config, &log, changes, true, None, "sha")
+            .map_err(|e| e.to_string())
+    };
+    let evil = [(PathBuf::from("m/Cargo.toml"), old.into(), new.into())];
+    assert!(gate(&evil).unwrap_err().contains("evil"));
+    // A dangling link has no content change, so only the record can block completion.
+    assert!(gate(&[]).unwrap_err().contains("a/package.json"));
+    fs::remove_file(temp.path().join("a/package.json")).unwrap();
+    fs::remove_file(temp.path().join("x/package.json")).unwrap();
+    gate(&[]).unwrap();
+    // Once the manifest is readable, its additions were still never approved.
+    let js = r#"{"dependencies":{"left-pad":"1"}}"#;
+    let readable = [(PathBuf::from("a/package.json"), String::new(), js.into())];
+    assert!(gate(&readable).unwrap_err().contains("left-pad"));
+}

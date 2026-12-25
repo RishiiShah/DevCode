@@ -21,6 +21,9 @@ pub struct ToolLogEntry {
     pub timestamp: u64,
 }
 
+/// Stands in for the entries of a manifest that could not be read after a command changed it.
+pub(crate) const UNREADABLE_MANIFEST: &str = "unreadable manifest";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolLog {
     pub entries: Vec<ToolLogEntry>,
