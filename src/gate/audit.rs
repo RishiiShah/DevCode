@@ -65,7 +65,10 @@ fn append_audit_entry(
         actor: actor.to_string(),
         action: action.to_string(),
         skipped_checks,
-        files: files.to_vec(),
+        files: files
+            .iter()
+            .map(|file| crate::platform::slashed(file).into())
+            .collect(),
         diff_sha: diff_sha.to_string(),
         prev_entry_sha: prev_sha,
         reason: reason.to_string(),

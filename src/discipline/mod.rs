@@ -127,7 +127,7 @@ pub fn apply_disciplined_file_edit<R: BufRead, W: Write>(
         let canonical_root = root.canonicalize().map_err(ExecutionError::Io)?;
         let relative = full_path.strip_prefix(&canonical_root).unwrap_or(rel_path);
         tool_log.record_dependency_justification(
-            &relative.to_string_lossy(),
+            &crate::platform::slashed(relative),
             &added,
             &justification,
             ts,

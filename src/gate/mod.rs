@@ -213,7 +213,7 @@ pub fn evaluate_gate(
     verify_audit_chain(root)?;
 
     for (path, old, new) in modified_files {
-        let name = path.to_string_lossy().into_owned();
+        let name = crate::platform::slashed(path);
         let unread = (name.clone(), UNREADABLE_MANIFEST.to_string());
         let unread = tool_log.unapproved_dependencies.contains(&unread);
         for dep in crate::discipline::added_dependencies(path, old, new) {

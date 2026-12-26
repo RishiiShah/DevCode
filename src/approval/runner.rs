@@ -418,7 +418,7 @@ pub(crate) fn dependency_additions<'a>(
         if !is_dependency_manifest(path) || path.components().any(installed) {
             continue;
         }
-        let name = path.to_string_lossy().into_owned();
+        let name = crate::platform::slashed(path);
         // A new manifest has no old version. An unreadable one counts as empty, which asks
         // rather than allows.
         let old = snap_before

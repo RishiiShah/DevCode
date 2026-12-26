@@ -189,3 +189,14 @@ pub fn isolate_group(cmd: &mut std::process::Command) -> &mut std::process::Comm
         cmd
     }
 }
+
+/// A path as text with `/` separators, so records and prompts read the same on every platform.
+/// A backslash is a legal file name character on unix, so only Windows rewrites it.
+pub fn slashed(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
+}

@@ -904,7 +904,7 @@ fn dependency_added_by_a_command_needs_a_justification() {
         // Stands in for `cargo add serde`, which needs a registry.
         let result = devcode::approval::execute_guarded_command(
             temp.path(),
-            "python3 -c 'open(\"Cargo.toml\",\"a\").write(\"serde = \\\"1\\\"\\n\"); open(\"Cargo.lock\",\"w\").write(\"lock\")'",
+            "python3 -c 'open(\"Cargo.toml\",\"a\",newline=\"\").write(\"serde = \\\"1\\\"\\n\"); open(\"Cargo.lock\",\"w\").write(\"lock\")'",
             session,
             1,
             30,
