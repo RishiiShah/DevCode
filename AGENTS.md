@@ -20,7 +20,7 @@ Read what the task needs and nothing else. Every fact has one owner document; ot
 | Security scanners | `docs/codebaseunderstanding.md` §5 | |
 | Why a design choice was made, or peer evidence | the one `docs/research/` note below | the rest |
 | Peer clone locations and licenses | `references/README.md` §2.0 | clone contents |
-| User-facing commands and install | `README.md` | |
+| User-facing commands and install | `README.md`; details in `docs/guide.md` | |
 
 Never read: `references/<peer>/` clone contents (search them only for a named question), `target/`, `.env*`.
 
