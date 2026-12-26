@@ -50,8 +50,12 @@ fn free_port() -> u16 {
         .port()
 }
 
+// `socketserver`, not `http.server.HTTPServer`: the latter looks up the host name before it
+// listens, which can take longer than the ready timeout on macOS CI runners.
 fn server(port: u16) -> String {
-    format!("python3 -m http.server {port} --bind 127.0.0.1")
+    format!(
+        "python3 -c \"import http.server,socketserver\nsocketserver.TCPServer(('127.0.0.1', {port}), http.server.SimpleHTTPRequestHandler).serve_forever()\""
+    )
 }
 
 fn port_open(port: u16) -> bool {
@@ -98,7 +102,7 @@ fn ready_on_ipv6_loopback_and_port_the_server_chose() {
     let tools = registry(dir.path(), "y\n");
     let actual = free_port();
     let command = format!(
-        "python3 -c \"import http.server,socket,sys\nclass S(http.server.HTTPServer): address_family = socket.AF_INET6\ns = S(('::1', {actual}), http.server.SimpleHTTPRequestHandler)\nprint('Local: http://localhost:{actual}/', flush=True)\ns.serve_forever()\""
+        "python3 -c \"import http.server,socket,socketserver\nclass S(socketserver.TCPServer): address_family = socket.AF_INET6\ns = S(('::1', {actual}), http.server.SimpleHTTPRequestHandler)\nprint('Local: http://localhost:{actual}/', flush=True)\ns.serve_forever()\""
     );
     let ok = start(&tools, &command, free_port(), 10).unwrap();
     assert!(ok.contains(&format!("http://localhost:{actual}")), "{ok}");
