@@ -32,7 +32,7 @@ pub struct Cli {
     #[arg(long, value_enum, default_value_t = Profile::Build)]
     pub profile: Profile,
 
-    /// Startup provider preset (`nim`, `gemini`). Fills connector, base URL, and key env.
+    /// Startup provider preset: nim (default), gemini, openai, anthropic or openrouter
     #[arg(long, value_parser = parse_provider_preset)]
     pub provider: Option<String>,
 

@@ -146,3 +146,23 @@ fn resolve_config_rejects_untrusted_project_provider() {
         "repo .devcode.json must not override preset api_key_env"
     );
 }
+
+#[test]
+fn a_missing_key_names_the_other_providers() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .current_dir(root.path())
+        .env_clear()
+        .env("HOME", home.path())
+        .env("DEVCODE_CONFIG_DIR", home.path().join("config"))
+        .env("DEVCODE_STATE_DIR", home.path().join("state"))
+        .env("DEVCODE_CREDENTIALS_STORE", "file")
+        .args(["--profile", "ask", "hi"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("devcode auth login nim"), "{stderr}");
+    assert!(stderr.contains("--provider"), "{stderr}");
+    assert!(stderr.contains("anthropic"), "{stderr}");
+}

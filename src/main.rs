@@ -101,7 +101,12 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
     let Some(cmd) = words.next() else {
         return false;
     };
+    const COMMANDS: &str = "/ask /plan /build /connect /connections /provider /model /effort /tasks /tools /compact /export /fork /diff /usage /help /exit";
     match cmd {
+        "/help" if words.next().is_none() => {
+            eprintln!("commands: {COMMANDS}");
+            true
+        }
         "/connections" if words.next().is_none() => {
             match session.connections() {
                 Ok(lines) => {
@@ -281,10 +286,7 @@ fn handle_plain_slash(line: &str, session: &mut devcode::Session) -> bool {
         }
         // `/tools` is a local inventory prompt. A second slash makes the word a path, not a command.
         _ if cmd.starts_with('/') && !cmd[1..].contains('/') && line.trim() != "/tools" => {
-            eprintln!(
-                "unknown command {}; use /ask /plan /build /connect /connections /provider /model /effort /tasks /tools /compact /export /fork /diff /usage /exit",
-                line.trim()
-            );
+            eprintln!("unknown command {}; use {COMMANDS}", line.trim());
             true
         }
         _ => false,

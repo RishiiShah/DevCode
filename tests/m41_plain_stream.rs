@@ -243,7 +243,7 @@ fn plain_repl_rejects_unknown_slash_commands_without_prompting() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"/help\n  /rollback 2\n/diff now\n/tools\n/exit\n")
+        .write_all(b"/help\n/nope\n  /rollback 2\n/diff now\n/tools\n/exit\n")
         .unwrap();
     let (done_tx, done_rx) = mpsc::channel();
     let watcher = std::thread::spawn(move || {
@@ -263,7 +263,9 @@ fn plain_repl_rejects_unknown_slash_commands_without_prompting() {
     );
     assert!(output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for command in ["/help", "/rollback 2", "/diff now"] {
+    assert!(stderr.contains("commands: /ask"), "{stderr}");
+    assert!(!stderr.contains("unknown command /help"), "{stderr}");
+    for command in ["/nope", "/rollback 2", "/diff now"] {
         assert!(
             stderr.contains(&format!("unknown command {command}")),
             "{command}: {stderr}"

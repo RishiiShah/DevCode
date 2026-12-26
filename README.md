@@ -6,21 +6,19 @@ DevCode is a terminal coding agent. Ask questions about a repository, review pro
 
 ## Install
 
-**v0.1.0-beta.2 builds from source** on Apple Silicon macOS and ARM64 Linux with glibc. You don’t need to clone this repository. Install [stable Rust and Cargo](https://www.rust-lang.org/tools/install) and Git first.
+**v0.1.0-beta.2 builds from source** on Apple Silicon macOS and ARM64 Linux with glibc. You don’t need to clone this repository. Install [stable Rust and Cargo](https://www.rust-lang.org/tools/install) with rustup, and Git, first. rustup puts Cargo's `bin` directory on your `PATH`.
 
 - **macOS** — Run `xcode-select --install` if you don’t have the Command Line Tools.
 - **Debian or Ubuntu** — Run `sudo apt install build-essential git pkg-config libdbus-1-dev`. Other Linux distributions need equivalent D-Bus development headers and build tools.
 
 ```sh
-cargo install --locked --git https://github.com/RishiiShah/DevCode.git \
-  --tag v0.1.0-beta.2 --root "$HOME/.local/share/devcode-beta" devcode
-export PATH="$HOME/.local/share/devcode-beta/bin:$PATH"
+cargo install --locked --git https://github.com/RishiiShah/DevCode.git --tag v0.1.0-beta.2 devcode
 devcode --version
 ```
 
-To upgrade from beta.1 installed with Cargo, rerun the commands above.
+Expect `devcode 0.1.0-beta.2`. The build takes a few minutes. To upgrade, rerun the command with the newer tag.
 
-Expect `devcode 0.1.0-beta.2`. To keep `devcode` available in new terminals, add the `export PATH` line to `~/.zshrc` or `~/.bashrc`.
+If you installed an earlier beta with `--root "$HOME/.local/share/devcode-beta"`, remove it with `cargo uninstall --root "$HOME/.local/share/devcode-beta" devcode` and delete its `PATH` line.
 
 ## Quickstart
 
@@ -30,7 +28,7 @@ Start in **read-only mode**. DevCode can search and read files in this mode, but
 devcode --profile ask
 ```
 
-1. **Connect a model.** Type `/connect`, choose a provider, and enter your key at the masked prompt. NVIDIA NIM is the default. If you already set `NVIDIA_API_KEY` or saved a key, skip this step. See [Accounts and keys](#accounts-and-keys) for storage options.
+1. **Connect a model.** Type `/connect`, choose a provider, and enter your key at the masked prompt. NVIDIA NIM is the default. If you already set `NVIDIA_API_KEY` or saved a key, skip this step. To start on another provider, run `devcode --provider anthropic --profile ask` (or `openai`, `gemini`, `openrouter`) with its API key variable set. See [Accounts and keys](#accounts-and-keys) for storage options.
 2. **Ask a question.** Try `Where does this project start? Show me the entry point and the command to run its tests.` Check the answer against the files DevCode names.
 3. **Explore the controls.** Use `/model` to choose a model, `/help` for shortcuts, or `/exit` to quit.
 
@@ -44,9 +42,9 @@ devcode --profile ask "Explain the test setup and cite the relevant files."
 
 ### Troubleshooting and removal
 
-- **Command not found** — Run `"$HOME/.local/share/devcode-beta/bin/devcode" --version`. If that works, repeat the PATH step above.
+- **Command not found** — Run `"$HOME/.cargo/bin/devcode" --version`. If that works, add `$HOME/.cargo/bin` to your `PATH`.
 - **No model connected** — Use `/connections` to list saved providers, `/connect` to add one, and `/provider` to switch between them.
-- **Uninstall** — Run `cargo uninstall --root "$HOME/.local/share/devcode-beta" devcode` and remove the PATH line if you added it.
+- **Uninstall** — Run `cargo uninstall devcode`.
 - **Found a bug?** [Open an issue](https://github.com/RishiiShah/DevCode/issues/new) with your OS, DevCode version, steps to reproduce, and sanitized output. Omit API keys and private code.
 
 ### Terminal workflows

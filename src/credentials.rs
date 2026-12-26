@@ -976,12 +976,13 @@ fn resolve_provider_auth_with_source(
         }
         let label = selected_slot_name(&dir, name).map_err(|e| e.to_string())?;
         return Err(format!(
-            "run `devcode auth login {label}` or set {}",
+            "run `devcode auth login {label}` or set {}. To use another provider, pass --provider ({})",
             if config.api_key_env.is_empty() {
                 "API_KEY_ENV"
             } else {
                 &config.api_key_env
-            }
+            },
+            crate::config::PRESETS.map(|p| p.name).join(", ")
         ));
     }
     Err(format!(
