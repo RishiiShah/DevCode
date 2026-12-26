@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "devcode"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 dependencies = [
  "base64",
  "clap",

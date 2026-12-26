@@ -9,7 +9,7 @@ It is a beta. It runs on Apple Silicon macOS and ARM64 Linux (glibc), and you bu
 You need [Rust](https://www.rust-lang.org/tools/install) and Git. On macOS also run `xcode-select --install`. On Debian/Ubuntu also run `sudo apt install build-essential git pkg-config libdbus-1-dev`.
 
 ```sh
-cargo install --locked --git https://github.com/RishiiShah/DevCode.git --tag v0.1.0-beta.2 devcode
+cargo install --locked --git https://github.com/RishiiShah/DevCode.git --tag v0.1.0-beta.3 devcode
 ```
 
 ## quick start

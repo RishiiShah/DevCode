@@ -18,15 +18,15 @@ else
 fi
 export DEVCODE_RELEASE_KEY_SHA256
 { echo 'untrusted comment: DevCode disposable key; never publish'; sed -n '2p' test.pub; } > dev.pub
-if sh "$root/packaging/prepare-release.sh" dev.pub v0.1.0-beta.2; then exit 1; fi
-if DEVCODE_RELEASE_KEY_SHA256=invalid sh "$root/packaging/prepare-release.sh" test.pub v0.1.0-beta.2; then exit 1; fi
-printf '#!/bin/sh\ntest "$1" = --version || exit 1\necho smoke > "$DEVCODE_INSTALL_DIR.smoke"\necho devcode 0.1.0-beta.2\n' > devcode
+if sh "$root/packaging/prepare-release.sh" dev.pub v0.1.0-beta.3; then exit 1; fi
+if DEVCODE_RELEASE_KEY_SHA256=invalid sh "$root/packaging/prepare-release.sh" test.pub v0.1.0-beta.3; then exit 1; fi
+printf '#!/bin/sh\ntest "$1" = --version || exit 1\necho smoke > "$DEVCODE_INSTALL_DIR.smoke"\necho devcode 0.1.0-beta.3\n' > devcode
 chmod 755 devcode
 echo 'Fixture notices' > devcode-THIRD-PARTY-NOTICES.txt
 for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
   tar -czf "devcode-$target.tar.gz" devcode devcode-THIRD-PARTY-NOTICES.txt
 done
-sh "$root/packaging/prepare-release.sh" test.pub v0.1.0-beta.2
+sh "$root/packaging/prepare-release.sh" test.pub v0.1.0-beta.3
 minisign -S -s test.key -m SHA256SUMS
 export DEVCODE_INSTALL_DIR="$temp/bin" DEVCODE_BASE_URL="file://$temp"
 # The fixture executable is a portable shell script. Simulate the beta CPU only.
@@ -34,7 +34,7 @@ mkdir "$temp/platform"
 printf '#!/bin/sh\nif [ "$1" = -m ]; then echo arm64; else exec /usr/bin/uname "$@"; fi\n' > "$temp/platform/uname"
 chmod 755 "$temp/platform/uname"
 export PATH="$temp/platform:$PATH"
-sh install.sh --version v0.1.0-beta.2 --no-modify-path
+sh install.sh --version v0.1.0-beta.3 --no-modify-path
 test -f "$temp/bin.smoke"
 cmp devcode bin/devcode
 cmp devcode-THIRD-PARTY-NOTICES.txt bin/devcode.NOTICES
@@ -49,7 +49,7 @@ reject
 mv valid.sig SHA256SUMS.minisig
 if PATH="$temp/missing-tools" /bin/sh install.sh 2> "$temp/dependency-error"; then exit 1; fi
 grep -q 'minisign is required' "$temp/dependency-error"
-reject --version v0.1.0-beta.3
+reject --version v0.1.0-beta.4
 cp SHA256SUMS original
 echo altered >> SHA256SUMS
 reject
@@ -104,13 +104,13 @@ chmod 755 "$stubs/uname" "$stubs/sysctl"
 cp original SHA256SUMS
 minisign -S -s test.key -m SHA256SUMS >/dev/null
 rm -f "$temp/bin/devcode"
-PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.2 --no-modify-path
+PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.3 --no-modify-path
 test -f "$temp/bin/devcode"
 
 # Upgrade, rollback and uninstall affect only the two binary paths.
 mkdir -p "$temp/bin-data"
 echo settings > "$temp/bin-data/settings"
-sed 's/devcode 0.1.0-beta.2/devcode 0.1.0-beta.3/' devcode > next
+sed 's/devcode 0.1.0-beta.3/devcode 0.1.0-beta.4/' devcode > next
 mv next devcode
 chmod 755 devcode
 echo 'Fixture notices v2' > devcode-THIRD-PARTY-NOTICES.txt
@@ -118,32 +118,32 @@ for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
   tar -czf "devcode-$target.tar.gz" devcode devcode-THIRD-PARTY-NOTICES.txt
 done
 rm SHA256SUMS SHA256SUMS.minisig install.sh
-sh "$root/packaging/prepare-release.sh" test.pub v0.1.0-beta.2
+sh "$root/packaging/prepare-release.sh" test.pub v0.1.0-beta.3
 # Simulate a separately approved next release with the same disposable key.
-sed 's/v0.1.0-beta.2/v0.1.0-beta.3/' SHA256SUMS > next-sums
+sed 's/v0.1.0-beta.3/v0.1.0-beta.4/' SHA256SUMS > next-sums
 mv next-sums SHA256SUMS
 minisign -S -s test.key -m SHA256SUMS >/dev/null
-sh install.sh --version v0.1.0-beta.3
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
+sh install.sh --version v0.1.0-beta.4
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.4'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices v2'
-test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.2'
+test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.3'
 sh install.sh --rollback
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.2'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices'
 
 # Failure before replacement preserves the installed binary.
 printf '#!/bin/sh\nexit 1\n' > "$stubs/install"
 chmod 755 "$stubs/install"
-if PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.3; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.2'
+if PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.4; then exit 1; fi
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
 test ! -e bin/.devcode-install-lock
 printf '#!/bin/sh\nprintf "#!/bin/sh\\nexit 1\\n" > "$4"\nchmod 755 "$4"\n' > "$stubs/install"
-if PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.3; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.2'
+if PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.4; then exit 1; fi
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
 test ! -e bin/.devcode-install-lock
 printf '#!/bin/sh\nkill -TERM "$PPID"\nexit 1\n' > "$stubs/install"
-if PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.3; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.2'
+if PATH="$stubs:$PATH" sh install.sh --version v0.1.0-beta.4; then exit 1; fi
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
 test ! -e bin/.devcode-install-lock
 mv bin/devcode.previous bin/saved
 ln -s "$temp/bin-data/settings" bin/devcode.previous

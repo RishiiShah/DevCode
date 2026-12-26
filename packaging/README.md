@@ -1,6 +1,6 @@
 # Packaging
 
-The second beta is a GitHub source release for macOS ARM64 and glibc Linux ARM64. The binary workflow excludes `v0.1.0-beta.1` and `v0.1.0-beta.2`. The signing steps below are for future binary tags with matching versions.
+The third beta installs from source on macOS ARM64 and glibc Linux ARM64. The binary workflow excludes `v0.1.0-beta.1` and `v0.1.0-beta.2`; the `v0.1.0-beta.3` tag stages an unpublished binary draft. The signing steps below are for future binary tags with matching versions.
 Homebrew, PyPI wheels and source distributions are deferred.
 Windows and x86_64 releases await native verification.
 Project license: [Apache-2.0](../LICENSE).
@@ -14,9 +14,9 @@ No workflow publishes a release.
 
 1. After owner approval, create the release tag from the reviewed commit and allow the workflow to stage its draft.
 2. On a connected verification machine, download only the two archives and their checksum files into a fresh directory.
-3. From the reviewed checkout, run `python3 -B packaging/verify-release.py DIST v0.1.0-beta.2 OWNER/REPO COMMIT_SHA`. Confirm the commit independently.
+3. From the reviewed checkout, run `python3 -B packaging/verify-release.py DIST v0.1.0-beta.3 OWNER/REPO COMMIT_SHA`. Confirm the commit independently.
 4. Transfer only the verified archives to a fresh offline signing directory. Keep private keys outside the directory.
-5. Set `DEVCODE_RELEASE_KEY_SHA256` to the independently approved SHA-256 of the public key's second line without a newline. Run `sh /path/to/DevCode/packaging/prepare-release.sh /path/to/minisign.pub v0.1.0-beta.2` there.
+5. Set `DEVCODE_RELEASE_KEY_SHA256` to the independently approved SHA-256 of the public key's second line without a newline. Run `sh /path/to/DevCode/packaging/prepare-release.sh /path/to/minisign.pub v0.1.0-beta.3` there.
 6. Sign `SHA256SUMS` with `minisign -S -s /offline/path/to/minisign.key -m SHA256SUMS`. Verify with `minisign -V -p /path/to/minisign.pub -m SHA256SUMS`.
 7. After independent review, attach `SHA256SUMS` and `SHA256SUMS.minisig` to the matching draft. Verify the uploaded assets and provenance before owner-authorized publication.
 8. Distribute the generated installer through an independently trusted channel. Verify its hash and public-key fingerprint out of band. Never bootstrap trust from an unverified installer download.
@@ -29,7 +29,7 @@ Never reuse `dist/h14-rc/` or any disposable candidate for publication.
 ## Installation and recovery
 
 Use `sh install.sh` with the trusted generated installer.
-It defaults to its pinned beta version. Use `--version v0.1.0-beta.2` to select it explicitly.
+It defaults to its pinned beta version. Use `--version v0.1.0-beta.3` to select it explicitly.
 Linux requires glibc and `libdbus-1.so.3`. Installation also requires `minisign`, `curl`, `tar` and `sha256sum` or `shasum`.
 Shell profiles remain unchanged.
 
