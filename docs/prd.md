@@ -85,6 +85,7 @@ Answer: a CLI harness whose gate, not its chat, is the product.
   - Validate chain, count, and anchor at session start and before finalization.
   - Deletion, truncation, or mismatch blocks finalization.
   - Mechanism and error codes: ARCH §5.2.
+  - Status: the anchor is deferred (FUTURE F3). Today only the hash chain is checked. It detects a changed or removed entry that has a later entry, not truncation at the end, a changed last entry or a deleted log.
 - **FR-2.4 (Policy Integrity)**:
   - Check proposed changes to gate commands, test discovery, or classification rules against user-approved pre-step policy.
   - They cannot exempt themselves or take effect before explicit user acceptance.
@@ -262,7 +263,7 @@ task ──▶ apply profile ──▶ manifest pre-run blobs ──▶ allowlis
    - Editing a Class A source file without adding or modifying tests triggers an automated refusal. `--skip-tests` overrides the refusal.
    - Every override appends a verifiable JSON entry in `.devcode/audit.log`.
    - Deny every agent write to `.devcode/` through a file tool.
-   - A tampered or truncated log blocks finalization.
+   - A broken hash chain blocks finalization. Truncation and deletion block it only once the FR-2.3 anchor ships.
 3. **Gate 3 (Process Tree Cleanup)**:
    - A command with background sub-processes that exceeds timeout kills the entire process tree. No orphaned daemons remain, on every Tier 1 platform.
 4. **Gate 4 (Concurrent Edit and Recovery Failure)**:

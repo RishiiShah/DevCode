@@ -130,7 +130,9 @@ pub fn append_override_no_snapshot_audit(
     )
 }
 
-/// Returns an error if any entry was tampered with, deleted, or corrupted.
+/// Returns an error if an entry is corrupt or does not match the hash in the entry after it.
+/// Entries cut from the end, a changed last entry and a deleted log pass: detecting those needs
+/// the anchors of ARCH §5.2, which are deferred (FUTURE F3).
 pub fn verify_audit_chain(root: &Path) -> Result<(), GateError> {
     let audit_path = crate::state::dir(root).join("audit.log");
     if !audit_path.exists() {
