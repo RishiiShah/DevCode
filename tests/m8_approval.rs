@@ -917,6 +917,46 @@ fn nested_script_checks_do_bounded_work() {
     }
 }
 
+#[test]
+fn readers_that_can_write_git_hooks_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "sed -n 'w .git/hooks/pre-commit' f",
+        "awk '{print > \".git/hooks/pre-commit\"}' f",
+        "sort -o .git/config f",
+        "git diff --no-index --output=.git/hooks/pre-commit /dev/null f",
+        "git diff --output .git/hooks/pre-commit",
+        "git init --template=t",
+        "git clone --template t url",
+        "git -c core.hooksPath=t commit",
+        "git -c CORE.HOOKSPATH=t commit",
+        "find f -fprintf .git/hooks/pre-commit x",
+        "git config core.hooksPath hooks --list",
+        "git config --type bool core.bare true",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "tar --exclude='.git/*' -czf x.tgz .",
+        "rsync -a --exclude '.git/hooks' a b",
+        "sort .git/config",
+        "awk '/url/' .git/config",
+        "sed -n 1,5p .git/config",
+        "git config -f .gitmodules submodule.x.url",
+        "git config --type bool core.bare",
+        "git config --global --list",
+        "git -c core.pager=cat log --oneline",
+        "git init",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
+
 #[cfg(unix)]
 fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
     devcode::state::dir(root)

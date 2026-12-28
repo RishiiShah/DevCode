@@ -445,7 +445,7 @@ Reference evidence:
    - Deny a command that names the DevCode config directory or a path in it, also through `~`, a variable, `..`, a glob, or an earlier `cd`.
 5. **Git metadata**:
    - File tools and shell redirection, `tee`, `cp`, and `mv` cannot write to `.git`, because its hooks and config run code later. The match ignores case.
-   - Ask before a `git config` write, a `cd` into `.git`, and any other command that names `.git` hooks or config and is not a known reader. Other Git commands do not ask.
+   - Ask before a `git config` write, a `cd` into `.git`, a hooks path or template option of Git, and any other command that can write to the `.git` hooks or config that it names. Other Git commands do not ask.
 
 #### 4. Windows-Specific Shell Write Policy
 

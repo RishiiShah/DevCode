@@ -654,10 +654,12 @@ fn check_script(
                 if words.iter().any(|w| {
                     matches!(
                         w.as_str(),
-                        "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete"
-                    )
+                        "-exec" | "-execdir" | "-ok" | "-okdir" | "-delete" | "-fls"
+                    ) || w.starts_with("-fprint")
                 }) {
-                    return CommandCheck::Ask("find executes commands or removes files".into());
+                    return CommandCheck::Ask(
+                        "find executes commands, or removes or writes files".into(),
+                    );
                 }
             }
             "rm" => {
@@ -690,7 +692,16 @@ fn check_script(
                 }
             }
             "git" => {
+                let sets_hooks = words.windows(2).any(|pair| {
+                    matches!(pair[0].as_str(), "-c" | "--config" | "--config-env")
+                        && pair[1].to_ascii_lowercase().starts_with("core.hookspath")
+                });
                 let subcmd_opt = git_subcommand(&words);
+                let uses_template = matches!(subcmd_opt, Some("init" | "clone"))
+                    && words.iter().any(|w| w.starts_with("--template"));
+                if sets_hooks || uses_template {
+                    return CommandCheck::Ask("git: runs or installs the named hooks".into());
+                }
                 match subcmd_opt {
                     Some("clean") => {
                         return CommandCheck::Ask(
@@ -728,43 +739,32 @@ fn check_script(
             _ => {}
         }
 
-        let args = &words[1..];
-        let enters_git = matches!(bin_name, "cd" | "pushd")
-            && args.iter().any(|arg| enters_git_dir(Path::new(arg)));
-        // The checks above cover the writes of `cp`, `find`, `git` and `sed`.
-        let only_reads = matches!(
-            bin_name,
-            "cat"
-                | "ls"
-                | "head"
-                | "tail"
-                | "less"
-                | "more"
-                | "grep"
-                | "egrep"
-                | "fgrep"
-                | "rg"
-                | "find"
-                | "fd"
-                | "stat"
-                | "file"
-                | "wc"
-                | "diff"
-                | "cmp"
-                | "test"
-                | "["
-                | "[["
-                | "echo"
-                | "printf"
-                | "sed"
-                | "readlink"
-                | "realpath"
-                | "tree"
-                | "du"
-                | "cp"
-                | "git"
-        );
-        if enters_git || !only_reads && args.iter().any(|arg| names_git_hooks_or_config(arg)) {
+        // An `--exclude` value is a pattern and not a target.
+        let args: Vec<&str> = words
+            .windows(2)
+            .filter(|pair| pair[0] != "--exclude" && !pair[1].starts_with("--exclude"))
+            .map(|pair| pair[1].as_str())
+            .collect();
+        let has_output_option = args.iter().any(|arg| {
+            arg.starts_with("--out")
+                || arg.starts_with('-') && !arg.starts_with("--") && arg.contains('o')
+        });
+        let may_write_git = match bin_name {
+            "cd" | "pushd" => args.iter().any(|arg| enters_git_dir(Path::new(arg))),
+            // The destination of `cp` is checked above.
+            "cat" | "ls" | "head" | "tail" | "more" | "grep" | "egrep" | "fgrep" | "rg"
+            | "find" | "stat" | "file" | "wc" | "diff" | "cmp" | "test" | "[" | "[[" | "echo"
+            | "printf" | "readlink" | "realpath" | "du" | "cp" => false,
+            "git" | "sort" | "tree" | "less" => {
+                has_output_option && args.iter().any(|arg| names_git_hooks_or_config(arg))
+            }
+            // A script can write to a file that it names. A plain file argument is only read.
+            "awk" | "sed" => args
+                .iter()
+                .any(|arg| arg.contains([' ', '"', '>']) && names_git_hooks_or_config(arg)),
+            _ => args.iter().any(|arg| names_git_hooks_or_config(arg)),
+        };
+        if may_write_git {
             return CommandCheck::Ask(
                 "may change Git hooks or config, which run code later".into(),
             );
@@ -962,21 +962,24 @@ fn git_subcommand(words: &[String]) -> Option<&str> {
     None
 }
 
-/// True unless `git config` only reads: a `get` or `list` form, or a name without a value.
+/// True unless `git config` only reads: a `get` or `list` form, or a name without a value. Git
+/// takes every word after the name as a value, so only the options before it count.
 fn git_config_writes(words: &[String]) -> bool {
-    let args = || words.iter().skip_while(|w| *w != "config").skip(1);
-    if args().any(|w| w.starts_with("--get") || w == "--list" || w == "-l") {
-        return false;
-    }
-    let mut names = args().filter(|w| !w.starts_with('-'));
-    match names.next().map(String::as_str) {
-        Some("get" | "list") => false,
-        Some("edit") => true,
-        _ => {
-            names.next().is_some()
-                || args().any(|w| w.starts_with("--unset") || w == "--edit" || w == "-e")
+    let mut args = words.iter().skip_while(|w| *w != "config").skip(1);
+    while let Some(word) = args.next() {
+        match word.as_str() {
+            "get" | "list" | "--list" | "-l" => return false,
+            "-f" | "--file" | "--blob" | "--type" | "--default" => {
+                args.next();
+            }
+            "edit" | "--edit" | "-e" | "--remove-section" => return true,
+            w if w.starts_with("--get") => return false,
+            w if w.starts_with("--unset") => return true,
+            w if w.starts_with('-') => {}
+            _ => return args.next().is_some(),
         }
     }
+    false
 }
 
 fn parse_subcommand(
