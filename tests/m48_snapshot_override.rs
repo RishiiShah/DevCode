@@ -451,3 +451,31 @@ fn override_without_a_snapshot_still_checks_added_dependencies() {
     assert_eq!(log.unapproved_dependencies.len(), 1);
     assert_eq!(log.approved_dependencies.len(), 1);
 }
+
+#[test]
+fn gate_blocks_a_dependency_refused_after_an_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    seed_over_budget(root);
+    let prompt = ApprovalPrompt::new(Cursor::new(b"y\n".to_vec()), Sink::default(), true, false);
+    let tools = devcode::tools::registry_with_context(devcode::tools::MutationContext::new(
+        root.to_path_buf(),
+        devcode::tools::new_session_id(),
+        prompt,
+    ));
+    let command = r#"python3 -c 'open("requirements.txt", "w").write("requests\n")'"#;
+    let refused = tools.execute(&devcode::agent::ToolCall {
+        id: "c1".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({ "command": command }).to_string(),
+        thought_signature: None,
+    });
+    assert!(refused.unwrap_err().contains("requirements.txt"));
+    let state = devcode::agent::session::session_state(&tools).unwrap();
+    let config = devcode::config::Config::default();
+    let gate = |changes: &[_]| {
+        devcode::gate::evaluate_gate(root, &config, &state.log, changes, true, None, "sha")
+    };
+    let error = gate(&state.changes).unwrap_err().to_string();
+    assert!(error.contains("unapproved dependency"), "{error}");
+}

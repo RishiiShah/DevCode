@@ -252,18 +252,15 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
             let lock =
                 crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
             let before = snapshot_dependency_manifests(root, &unprotected_paths);
-            save_manifest(
-                root,
-                &StepManifest {
-                    session_id: session_id.to_string(),
-                    step_id,
-                    timestamp: ts_pre,
-                    pre_state: Vec::new(),
-                    post_state: Some(Vec::new()),
-                    rollback: Some("unavailable".to_string()),
-                },
-            )
-            .map_err(ExecutionError::Manifest)?;
+            let mut step = StepManifest {
+                session_id: session_id.to_string(),
+                step_id,
+                timestamp: ts_pre,
+                pre_state: Vec::new(),
+                post_state: Some(Vec::new()),
+                rollback: Some("unavailable".to_string()),
+            };
+            save_manifest(root, &step).map_err(ExecutionError::Manifest)?;
             drop(lock);
 
             let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel)
@@ -280,6 +277,15 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
                         || fs::read(root.join(path)).is_ok())
             });
             let additions = dependency_additions(root, &before, manifests.iter(), tool_log);
+            if !additions.is_empty() {
+                // The gate finds a refused addition through the records of the session.
+                let readable = additions.iter().filter(|a| !a.unreadable());
+                let names = readable.map(|a| Path::new(&a.name));
+                step.pre_state = names.map(|p| snapshot_record(&before, p)).collect();
+                let _lock =
+                    crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
+                save_manifest(root, &step).map_err(ExecutionError::Manifest)?;
+            }
             let approval = approve_additions(&additions, Some(prompt), tool_log, ts);
             let output = finish_command(cmd_str, &res, None, ts, tool_log);
             return with_approval(output, approval);
@@ -448,6 +454,7 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
     let changed = rec.created.iter().chain(&rec.modified);
     let additions = dependency_additions(root, snap_before, changed, tool_log);
     approve_additions(&additions, prompt, tool_log, ts)
+        .map_err(|reason| format!("{reason}; `devcode rollback` undoes the run"))
 }
 
 /// The entries that the `changed` manifests gained since `snap_before` and that nobody approved yet.
@@ -544,7 +551,7 @@ pub(crate) fn approve_additions<R: BufRead, W: Write>(
         return Ok(());
     }
     Err(format!(
-        "dependency addition to {} not approved. The command ran and its changes were kept; `devcode rollback` undoes the run",
+        "dependency addition to {} not approved. The command ran and its changes were kept",
         listed.join(", ")
     ))
 }
