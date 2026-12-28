@@ -77,6 +77,14 @@ impl TaskItem {
             note: None,
         }
     }
+
+    fn verifies(&self) -> bool {
+        self.required
+            && self
+                .verification
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,10 +136,12 @@ impl TaskList {
     pub fn apply_update_json(&mut self, arguments: &str) -> Result<(), String> {
         let args: UpdateTasksArgs =
             serde_json::from_str(arguments).map_err(|e| format!("invalid arguments json: {e}"))?;
-        let required: Vec<String> = self
-            .unfinished_required()
+        // Each required task that is unfinished or has a verification command, and which it is.
+        let required: Vec<(String, bool)> = self
+            .items
             .iter()
-            .map(|t| t.id.clone())
+            .filter(|t| t.required && (t.status != TaskStatus::Completed || t.verifies()))
+            .map(|t| (t.id.clone(), t.verifies()))
             .collect();
         if args.replace {
             self.items.clear();
@@ -147,20 +157,28 @@ impl TaskList {
                 return Err(format!("unknown task id '{}'", patch.id));
             }
         }
-        let dropped = required.into_iter().find(|id| {
+        let dropped = required.into_iter().find(|(id, verified)| {
             let task = self.items.iter().find(|t| t.id == *id);
             task.is_none_or(|t| {
-                t.status != TaskStatus::Completed && (!t.required || args.remove.contains(id))
+                (*verified || t.status != TaskStatus::Completed)
+                    && (!t.required || args.remove.contains(id))
+                    || *verified && !t.verifies()
             })
         });
         for id in args.remove {
             self.remove(&id);
         }
         // Checked last, so that replaying a session saved before this rule still applies it whole.
-        if let Some(id) = dropped {
-            return Err(format!(
-                "required task '{id}' is unfinished; complete it, or ask the user to remove it"
-            ));
+        if let Some((id, verified)) = dropped {
+            return Err(if verified {
+                format!(
+                    "required task '{id}' has a verification command; keep both in the list, or ask the user to remove the task"
+                )
+            } else {
+                format!(
+                    "required task '{id}' is unfinished; complete it, or ask the user to remove it"
+                )
+            });
         }
         Ok(())
     }

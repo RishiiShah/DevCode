@@ -318,3 +318,31 @@ fn model_cannot_drop_an_unfinished_required_task() {
     update(json!({"update": {"id": "t1", "status": "completed"}, "remove": ["t1"]})).unwrap();
     assert!(tracker.snapshot().is_empty());
 }
+
+#[test]
+fn model_cannot_drop_the_verification_of_a_required_task() {
+    let tracker = TaskTracker::new();
+    let tool = UpdateTasksTool::new(tracker.clone());
+    let update = |args: serde_json::Value| tool.execute(&args.to_string());
+    let task = |id: &str, verification: &str| json!({"id": id, "title": "Fix", "status": "completed", "verification": verification});
+    update(json!({"tasks": [task("t1", "cargo test")]})).unwrap();
+    for args in [
+        json!({"remove": ["t1"]}),
+        json!({"replace": true}),
+        json!({"tasks": [{"id": "t1", "title": "Fix", "status": "completed"}]}),
+        json!({"tasks": [task("t1", " ")]}),
+        json!({"tasks": [{"id": "t1", "title": "Fix", "status": "completed",
+            "required": false, "verification": "cargo test"}]}),
+    ] {
+        let err = update(args.clone()).unwrap_err();
+        assert!(err.contains("t1"), "{args}: {err}");
+        assert_eq!(tracker.snapshot().required_verifications().len(), 1);
+    }
+    // A wrong command stays correctable, and a new list can carry the task along.
+    update(json!({"replace": true, "tasks": [task("t1", "cargo test --lib"), task("t2", "")]}))
+        .unwrap();
+    assert_eq!(
+        tracker.snapshot().required_verifications()[0].1,
+        "cargo test --lib"
+    );
+}
