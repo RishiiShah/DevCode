@@ -127,6 +127,10 @@ sh install.sh --version v0.1.0-beta.4
 test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.4'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices v2'
 test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.3'
+# Reinstalling the current version keeps the rollback copy of the version before it.
+sh install.sh --version v0.1.0-beta.4
+test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.3'
+test "$(cat bin/devcode.previous.NOTICES)" = 'Fixture notices'
 sh install.sh --rollback
 test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices'
