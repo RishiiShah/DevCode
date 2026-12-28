@@ -667,7 +667,8 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
     let relative = full_path
         .strip_prefix(&canonical_root)
         .map_err(|e| ExecutionError::Denied(e.to_string()))?;
-    capture(root, session_id, step_id, &[relative]).map_err(ExecutionError::Manifest)?;
+    let captured =
+        capture(root, session_id, step_id, &[relative]).map_err(ExecutionError::Manifest)?;
 
     let approval = confirm_edit(
         root,
@@ -694,8 +695,18 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
         )));
     }
 
-    crate::manifest::record::record_post(root, session_id, step_id)
-        .map_err(ExecutionError::Manifest)?;
+    if let Err(error) = crate::manifest::record::record_post(root, session_id, step_id) {
+        // Without a post-state, the record would block later steps and rollback.
+        let existed = captured.pre_state.iter().any(|record| record.exists);
+        let old = existed.then_some(old_content.as_str());
+        if undo_edit(root, relative, &full_path, old, new_content).is_err() {
+            return Err(ExecutionError::Manifest(error));
+        }
+        discard_manifest(root, session_id, step_id)?;
+        return Err(ExecutionError::Io(std::io::Error::other(format!(
+            "edit undone because its record could not be saved: {error}"
+        ))));
+    }
 
     let ts = now_ms();
     tool_log.record_file_edit(&rel_path.to_string_lossy(), ts);
@@ -732,6 +743,23 @@ fn confirm_edit<R: BufRead, W: Write>(
         }));
     }
     Ok(true)
+}
+
+/// Restores the content from before an edit; `None` means that the edit created the file.
+fn undo_edit(
+    root: &Path,
+    relative: &Path,
+    full_path: &Path,
+    old_content: Option<&str>,
+    new_content: &str,
+) -> std::io::Result<()> {
+    if fs::read(full_path)? != new_content.as_bytes() {
+        return Err(std::io::Error::other("file changed after the edit"));
+    }
+    match old_content {
+        Some(old) => crate::guard::write_workspace_file(root, relative, old.as_bytes(), None),
+        None => fs::remove_file(full_path),
+    }
 }
 
 /// Removes the record of a step that changed nothing.

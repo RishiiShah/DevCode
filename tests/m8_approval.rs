@@ -1392,3 +1392,46 @@ fn new_file_over_the_size_cap_is_reported_as_unprotected() {
     assert!(!run("touch small.txt", 2).contains("big.bin"));
     assert!(run("python3 -c 'import os; os.remove(\"big.bin\")'", 3).contains("big.bin"));
 }
+
+#[cfg(unix)]
+#[test]
+fn edit_is_undone_when_its_post_state_cannot_be_recorded() {
+    use std::os::unix::fs::PermissionsExt;
+    /// Makes blob storage read-only while the approval prompt waits.
+    struct LockStorage(PathBuf);
+    impl std::io::Read for LockStorage {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            fs::set_permissions(&self.0, fs::Permissions::from_mode(0o500))?;
+            buf[..2].copy_from_slice(b"y\n");
+            Ok(2)
+        }
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let blobs = devcode::state::dir(root).join("blobs");
+    fs::create_dir_all(&blobs).unwrap();
+    fs::write(root.join("old.txt"), "before\n").unwrap();
+    let mut log = ToolLog::new();
+    for (step, name) in ["old.txt", "new.txt"].into_iter().enumerate() {
+        let input = std::io::BufReader::new(LockStorage(blobs.clone()));
+        let mut prompt = ApprovalPrompt::new(input, Vec::new(), true, false);
+        let result = apply_guarded_file_edit(
+            root,
+            Path::new(name),
+            "after\n",
+            "unrecorded",
+            step,
+            &mut prompt,
+            &mut log,
+        );
+        fs::set_permissions(&blobs, fs::Permissions::from_mode(0o700)).unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("edit undone"), "{error}");
+        assert!(!manifest_path(root, "unrecorded", step).exists());
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("old.txt")).unwrap(),
+        "before\n"
+    );
+    assert!(!root.join("new.txt").exists());
+}
