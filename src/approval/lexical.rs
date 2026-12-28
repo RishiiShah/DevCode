@@ -738,10 +738,13 @@ fn check_script(
             }
             "sed" => {
                 if words.iter().any(|w| {
-                    w == "-i"
-                        || (w.starts_with("-i") && w.len() > 2)
-                        || w == "--in-place"
-                        || w.starts_with("--in-place=")
+                    // The letters before `i` take no value. BSD `sed` also has `-I`.
+                    w.starts_with("--i")
+                        || w.strip_prefix('-').is_some_and(|flags| {
+                            flags
+                                .trim_start_matches(['n', 'E', 'r', 's', 'u', 'z', 'a', 'l'])
+                                .starts_with(['i', 'I'])
+                        })
                 }) {
                     return CommandCheck::Ask(
                         "sed -i: destructive in-place modification".to_string(),

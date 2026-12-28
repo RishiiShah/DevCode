@@ -1197,3 +1197,19 @@ fn non_ascii_text_does_not_hide_commands_or_protected_paths() {
         CommandCheck::Ask(_)
     ));
 }
+
+#[test]
+fn sed_in_place_option_is_found_in_a_cluster() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "sed -Ei 's/a/b/' f",
+        "sed -ni.bak p f",
+        "sed -I '' 's/a/b/' f",
+    ] {
+        assert!(matches!(check(cmd), CommandCheck::Ask(_)), "{cmd}");
+    }
+    for cmd in ["sed -ne '/i/p' f", "sed -E 's/i/b/' f", "sed -f script.i f"] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
