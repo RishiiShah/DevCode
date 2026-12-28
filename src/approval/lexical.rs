@@ -277,7 +277,7 @@ fn names_credentials(script: &str, root: &Path) -> bool {
         || configured_path
 }
 
-/// Joins the words of a search without its pattern, or of a Git commit without its message. Both
+/// Joins the words of a search without its patterns, or of a Git commit without its message. Both
 /// are text and not paths. Returns `None` for other commands and when the pattern is unclear.
 fn without_text_args(words: &[String]) -> Option<String> {
     let mut text = Vec::new();
@@ -299,16 +299,27 @@ fn without_text_args(words: &[String]) -> Option<String> {
         let start = 1 + words.iter().position(|w| git && w == "grep").unwrap_or(0);
         let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
         let options = words.get(start..end)?;
-        if let Some(i) = options.iter().position(|w| w == "-e" || w == "--regexp") {
-            text.push(start + i + 1);
-        } else if options.iter().any(|w| {
+        for (i, word) in (start..end).zip(options) {
+            if text.last() == Some(&i) {
+                continue;
+            }
+            // The first `e` or `f` of a cluster takes the rest of it, or the next word.
+            let short = word.starts_with('-') && !word.starts_with("--");
+            let flag = word.find(['e', 'f']).filter(|_| short);
             // With these options, the first plain word is a path and not the pattern.
-            w.starts_with("--reg")
-                || w.starts_with("--fil")
-                || w.starts_with('-') && !w.starts_with("--") && w.contains(['e', 'f'])
-        }) {
-            return None;
-        } else {
+            if matches!(word.as_str(), "--file" | "--files")
+                || word.starts_with("--file=")
+                || flag.is_some_and(|at| word[at..].starts_with('f'))
+            {
+                return None;
+            }
+            if word.starts_with("--regexp=") || flag.is_some_and(|at| at + 1 < word.len()) {
+                text.push(i);
+            } else if word == "--regexp" || flag.is_some() {
+                text.push(i + 1);
+            }
+        }
+        if text.is_empty() {
             let takes_value = |w: &str| matches!(w, "-A" | "-B" | "-C" | "-m" | "-g" | "-t");
             let pattern = (start..end).find(|&i| {
                 (words[i] == "-" || !words[i].starts_with('-')) && !takes_value(&words[i - 1])
@@ -585,11 +596,18 @@ fn check_script(
     }
     let mut commands = Vec::new();
     let mut accessed = String::new();
-    for (subcmd, piped) in split_subcommands(&stripped) {
-        for part in split_groups(&subcmd) {
+    let subcommands = split_subcommands(&stripped);
+    let any_piped = subcommands.iter().any(|(_, piped)| *piped);
+    for (subcmd, piped) in subcommands {
+        let parts = split_groups(&subcmd);
+        // Printed text is no access, unless a pipe or a substitution hands it to a command.
+        let printed = !any_piped && parts.len() == 1;
+        for part in parts {
             match parse_subcommand(part.trim(), root, guard_set) {
                 Ok(words) => {
-                    accessed.push_str(&without_text_args(&words).unwrap_or(part));
+                    if !(printed && words.first().is_some_and(|w| w == "echo" || w == "printf")) {
+                        accessed.push_str(&without_text_args(&words).unwrap_or(part));
+                    }
                     accessed.push('\n');
                     commands.extend(
                         invoked_commands(&words)

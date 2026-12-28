@@ -1241,3 +1241,37 @@ fn git_checkout_of_paths_needs_approval() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn config_directory_in_clustered_patterns_and_echo_is_not_an_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "grep -rne '~/.config/devcode' src",
+        "grep -rn -e a -e .config/devcode src",
+        "grep -r --regexp=.config/devcode src",
+        "grep -r --files-with-matches .config/devcode src",
+        "echo \"see ~/.config/devcode\"",
+        "cargo build && printf '%s' '~/.config/devcode'",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+    for cmd in [
+        "grep -rne key ~/.config/devcode",
+        "grep -e -e ~/.config/devcode/x",
+        "grep -fe ~/.config/devcode/x",
+        "grep --files-with-matches key ~/.config/devcode/x",
+        "echo ~/.config/devcode/x | xargs cat",
+        "{ echo ~/.config/devcode/x; } | xargs cat",
+        "cat $(echo ~/.config/devcode/x)",
+        "cat \"$(echo ~/.config/devcode/x)\"",
+        "echo \"$(cat ~/.config/devcode/x)\"",
+        "echo x > ~/.config/devcode/x",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+}
