@@ -1329,3 +1329,40 @@ fn constructs_that_hide_a_script_are_checked_or_ask() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn indirect_writes_to_git_hooks_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "cp h .g*/hooks/",
+        "echo x > .gi?/hooks/pre-commit",
+        "install h .g*/hooks/pre-commit",
+        "cp h \"$(git rev-parse --git-dir)/hooks/pre-commit\"",
+        "cp h $(git -C . rev-parse --git-path hooks)/pre-commit",
+        "D=`git rev-parse --git-common-dir`; cp h $D/hooks/pre-commit",
+        "H=.git/hooks/pre-commit; echo x > $H",
+        "export D=.git && cp h \"${D}/hooks/pre-commit\"",
+        "sed 'w.git/hooks/x' f",
+        "sed 's/a/b/w./.git/hooks/x' f",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "GIT_DIR=.git git status",
+        "URL=https://example.com/a.git; git clone $URL",
+        "git rev-parse --git-path hooks",
+        "cat \"$(git rev-parse --git-dir)/HEAD\"",
+        "cp .git/config /tmp/x",
+        "cp a .github/*/config",
+        "cp .e* out/config",
+        "sed -n 1,5p .git/config",
+        "D=out; cp a $D/config",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}

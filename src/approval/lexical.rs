@@ -253,13 +253,29 @@ fn names_config_dir(script: &str, root: &Path, dir: &Path, parents: bool) -> boo
     })
 }
 
+/// True when a path component is `.git`, or a glob that the shell can expand to it.
+fn is_git_dir(part: &str) -> bool {
+    part.eq_ignore_ascii_case(".git")
+        || part.starts_with('.')
+            && part.contains(['*', '?', '['])
+            && globset::Glob::new(part).is_ok_and(|g| g.compile_matcher().is_match(".git"))
+}
+
+/// Splits a `NAME=value` word.
+fn assignment(word: &str) -> Option<(&str, &str)> {
+    word.split_once('=').filter(|(name, _)| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
 /// True when `word` holds a path to the hooks or the config of a Git directory.
 fn names_git_hooks_or_config(word: &str) -> bool {
     word.to_ascii_lowercase()
         .split(|c: char| c.is_whitespace() || "=:'\"(),".contains(c))
         .any(|path| {
+            // `repo.git` is a bare repository, and `w.git` writes a file in a `sed` script.
             path.split(['/', '\\'])
-                .skip_while(|part| *part != ".git")
+                .skip_while(|part| !part.ends_with(".git") && !is_git_dir(part))
                 .skip(1)
                 .any(|part| {
                     part.starts_with("config") || part == "hooks" || part.contains(['*', '?', '['])
@@ -617,6 +633,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
 }
 
 const MAX_SCRIPTS: usize = 64;
+const GIT_WRITE_REASON: &str = "may change Git hooks or config, which run code later";
 const ANSI_C_REASON: &str = "$'...' can hide text behind escapes";
 
 /// Checks `cmd` and the scripts nested in it. A denied part wins over a part that only asks.
@@ -645,6 +662,16 @@ fn check_script(
             _ => {}
         }
     }
+    // The path that Git prints is not known here, so a command could write to the hooks in it.
+    let lower = stripped.to_ascii_lowercase();
+    let has = |texts: &[&str]| texts.iter().any(|text| lower.contains(text));
+    if has(&["rev-parse"])
+        && has(&["git-dir", "git-common-dir", "git-path"])
+        && has(&["$(", "`", "|"])
+        && has(&["hooks", "config"])
+    {
+        verdict = CommandCheck::Ask(GIT_WRITE_REASON.into());
+    }
     let mut commands = Vec::new();
     let mut accessed = String::new();
     let mut trees = String::new();
@@ -657,6 +684,19 @@ fn check_script(
         for part in parts {
             match parse_subcommand(part.trim(), root, guard_set) {
                 Ok(words) => {
+                    let hides_git_dir =
+                        words
+                            .iter()
+                            .filter_map(|w| assignment(w))
+                            .any(|(name, value)| {
+                                value.split(['/', '\\']).any(is_git_dir)
+                                    && [format!("${name}"), format!("${{{name}")]
+                                        .iter()
+                                        .any(|usage| stripped.contains(usage))
+                            });
+                    if hides_git_dir {
+                        verdict = CommandCheck::Ask("a variable names the Git directory".into());
+                    }
                     for command in invoked_commands(&words) {
                         if let Some(text) = tree_reads(&command) {
                             trees.push_str(&text);
@@ -780,6 +820,9 @@ fn check_script(
                             "'{bin_name}' targeting protected path '{}' denied. Use file tools instead.",
                             dest
                         ));
+                    }
+                    if names_git_hooks_or_config(dest) {
+                        return CommandCheck::Ask(GIT_WRITE_REASON.into());
                     }
                 }
                 if bin_name == "mv" {
@@ -918,15 +961,14 @@ fn check_script(
                 has_output_option && args.iter().any(|arg| names_git_hooks_or_config(arg))
             }
             // A script can write to a file that it names. A plain file argument is only read.
-            "awk" | "sed" => args
-                .iter()
-                .any(|arg| arg.contains([' ', '"', '>']) && names_git_hooks_or_config(arg)),
+            "awk" | "sed" => args.iter().any(|arg| {
+                let path = arg.starts_with(['.', '/', '~']) && !arg.contains("w.git");
+                (!path || arg.contains([' ', '"', '>'])) && names_git_hooks_or_config(arg)
+            }),
             _ => args.iter().any(|arg| names_git_hooks_or_config(arg)),
         };
         if may_write_git {
-            return CommandCheck::Ask(
-                "may change Git hooks or config, which run code later".into(),
-            );
+            return CommandCheck::Ask(GIT_WRITE_REASON.into());
         }
         CommandCheck::Allowed
     };
@@ -961,9 +1003,6 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
     for (i, word) in words.iter().enumerate() {
         // The shell drops the backslash in `\rm`, which only bypasses aliases.
         let word = word.strip_prefix('\\').unwrap_or(word).to_string();
-        let assignment = word.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        });
         let keyword = matches!(
             word.as_str(),
             "if" | "then"
@@ -981,7 +1020,7 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
         );
         // After a wrapper, `function` is an argument (`env -u function rm`), not the keyword.
         let function_name = !wrapped && i > 0 && words[i - 1] == "function";
-        if assignment || keyword || function_name {
+        if assignment(&word).is_some() || keyword || function_name {
             after_option = false;
             continue;
         }
@@ -1274,6 +1313,9 @@ fn parse_subcommand(
                     "Redirection to protected path '{}' denied. Use file tools instead.",
                     target
                 )));
+            }
+            if names_git_hooks_or_config(&target) {
+                return Err(CommandCheck::Ask(GIT_WRITE_REASON.into()));
             }
             if target.contains("$'") {
                 return Err(CommandCheck::Ask(ANSI_C_REASON.into()));
