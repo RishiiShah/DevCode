@@ -793,6 +793,64 @@ fn lexical_guard_denies_the_config_directory() {
     }
 }
 
+#[test]
+fn lexical_guard_checks_nested_scripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard_set = [PathBuf::from("src/lib.rs")];
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &guard_set);
+    let nested = (0..40).fold("rm x".to_string(), |cmd, _| format!("echo \"$({cmd})\""));
+    for cmd in [
+        "bash -c 'rm -rf .devcode'",
+        "sh -ec \"echo x > src/lib.rs\"",
+        "sudo /bin/zsh -l -c 'cd a && rm -rf .devcode'",
+        "bash -o pipefail -c 'rm -rf .devcode'",
+        "bash -c \"sh -c 'rm -rf .devcode'\"",
+        "env -S 'rm -rf .devcode'",
+        "env -S rm -rf .devcode",
+        "env --split-string='bash -c \"rm -rf .devcode\"'",
+        "echo `rm -rf .devcode`",
+        "echo \"`rm -rf .devcode`\"",
+        "echo \"a $(rm -rf .devcode) b\"",
+        "X=\"$(echo \"$(rm -rf .devcode)\")\"",
+        "# it's a comment\necho \"$(rm -rf .devcode)\"",
+        // A denied command wins over an earlier one that only asks.
+        "rm x; bash -c 'rm -rf .devcode'",
+        "rm x; rm -rf .devcode",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "bash -c 'rm x'",
+        "bash -c 'git reset --hard'",
+        "echo \"$(git stash)\"",
+        "echo `mv a b`",
+        "git commit -m \"$(cat <<'EOF'\nit's done (1\nEOF\nrm x)\"",
+        nested.as_str(),
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "echo '`rm x` $(rm x)'",
+        "echo \"\\`rm x\\` \\$(rm x)\"",
+        "echo hi # `rm x` \"$(rm x)\"",
+        "echo \"$(date) $((1 << 2))\"",
+        "bash -c 'cargo test'",
+        "bash -c 'echo $1' _ rm",
+        "bash script.sh -c 'rm x'",
+        "git commit -m \"$(cat <<'EOF'\nit's `rm` (1\nEOF\n)\"",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
+
 #[cfg(unix)]
 fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
     devcode::state::dir(root)

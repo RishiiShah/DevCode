@@ -328,8 +328,150 @@ fn extract_shell_heredocs(script: &str) -> Vec<String> {
     bodies
 }
 
+/// Returns the script that a shell runs from `-c`.
+fn shell_script(words: &[String]) -> Option<&str> {
+    let mut runs_script = false;
+    let mut args = words.iter().skip(1);
+    while let Some(word) = args.next() {
+        if word == "--" {
+            return args.next().filter(|_| runs_script).map(String::as_str);
+        }
+        if !word.starts_with(['-', '+']) {
+            return runs_script.then_some(word);
+        }
+        let flags = !word.starts_with("--");
+        runs_script |= flags && word.starts_with('-') && word.contains('c');
+        // `-o` and these two options take a value.
+        if flags && word.contains('o') || matches!(word.as_str(), "--rcfile" | "--init-file") {
+            args.next();
+        }
+    }
+    None
+}
+
+/// True when an unquoted `#` at `i` starts a comment.
+fn starts_comment(bytes: &[u8], i: usize) -> bool {
+    bytes[i] == b'#' && (i == 0 || b" \t\n;|&(".contains(&bytes[i - 1]))
+}
+
+/// Index of the first `byte` from `from`, or the end of the text.
+fn find_byte(bytes: &[u8], from: usize, byte: u8) -> usize {
+    (from..bytes.len())
+        .find(|&i| bytes[i] == byte)
+        .unwrap_or(bytes.len())
+}
+
+/// Returns the commands in backticks and in double-quoted `$(...)`. `split_groups` covers the
+/// unquoted `$(...)`.
+fn command_substitutions(script: &str) -> Vec<String> {
+    let bytes = script.as_bytes();
+    let mut bodies = Vec::new();
+    let mut quoted = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'"' => quoted = !quoted,
+            b'\'' if !quoted => i = find_byte(bytes, i + 1, b'\''),
+            _ if !quoted && starts_comment(bytes, i) => i = find_byte(bytes, i, b'\n'),
+            b'`' => {
+                let mut body = Vec::new();
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'`' {
+                    let escaped = match bytes.get(i + 1) {
+                        Some(b'`' | b'\\' | b'$') => true,
+                        Some(b'"') => quoted,
+                        _ => false,
+                    };
+                    if bytes[i] == b'\\' && escaped {
+                        i += 1;
+                    }
+                    body.push(bytes[i]);
+                    i += 1;
+                }
+                bodies.push(into_text(body));
+            }
+            b'$' if quoted && bytes.get(i + 1) == Some(&b'(') => {
+                let end = substitution_end(bytes, i + 2);
+                bodies.push(script[i + 2..end].to_string());
+                i = end;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    bodies
+}
+
+/// Index of the `)` that closes the `$(` whose body starts at `start`, or the end of the text.
+fn substitution_end(bytes: &[u8], start: usize) -> usize {
+    let mut open = vec![b'('];
+    let mut heredocs = Vec::new();
+    let mut i = start;
+    while i < bytes.len() {
+        let quoted = open.last() == Some(&b'"');
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'"' if quoted => {
+                open.pop();
+            }
+            b'"' => open.push(b'"'),
+            b'$' if quoted && bytes.get(i + 1) == Some(&b'(') => {
+                open.push(b'(');
+                i += 1;
+            }
+            _ if quoted => {}
+            b'\'' => i = find_byte(bytes, i + 1, b'\''),
+            b'(' => open.push(b'('),
+            b')' => {
+                open.pop();
+                if open.is_empty() {
+                    return i;
+                }
+            }
+            b'<' if bytes[i..].starts_with(b"<<<") => i += 2,
+            b'<' if bytes[i..].starts_with(b"<<") => {
+                if heredocs.is_empty() {
+                    let line = &bytes[i..find_byte(bytes, i, b'\n')];
+                    heredocs = extract_heredocs_from_line(&String::from_utf8_lossy(line)).1;
+                }
+                i += 1;
+            }
+            b'\n' => {
+                for (delim, _) in std::mem::take(&mut heredocs) {
+                    let mut line_start = i + 1;
+                    while line_start < bytes.len() {
+                        let line_end = find_byte(bytes, line_start, b'\n');
+                        if bytes[line_start..line_end].trim_ascii() == delim.as_bytes() {
+                            i = line_end - 1;
+                            break;
+                        }
+                        line_start = line_end + 1;
+                    }
+                }
+            }
+            _ if starts_comment(bytes, i) => i = find_byte(bytes, i, b'\n') - 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
 /// Performs shell lexical guarding on a command before execution.
 pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> CommandCheck {
+    check_script(cmd, root, guard_set, 0)
+}
+
+const MAX_SCRIPT_DEPTH: usize = 8;
+
+/// Checks `cmd` and the scripts nested in it. A denied part wins over a part that only asks.
+fn check_script(cmd: &str, root: &Path, guard_set: &[PathBuf], depth: usize) -> CommandCheck {
+    if depth > MAX_SCRIPT_DEPTH {
+        return CommandCheck::Ask("scripts are nested too deeply to check".into());
+    }
+    let check_nested = |script: &str| check_script(script, root, guard_set, depth + 1);
+    let mut verdict = CommandCheck::Allowed;
     let stripped = strip_heredocs(cmd);
     let unquoted: String = stripped
         .chars()
@@ -351,10 +493,15 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
     {
         return CommandCheck::Denied("access to stored credentials is denied".into());
     }
-    for body in extract_shell_heredocs(cmd) {
-        match check_shell_command(&body, root, guard_set) {
-            CommandCheck::Allowed => {}
-            other => return other,
+    let mut nested = extract_shell_heredocs(cmd);
+    nested.extend(command_substitutions(&stripped));
+    for body in nested {
+        match check_nested(&body) {
+            denied @ CommandCheck::Denied(_) => return denied,
+            CommandCheck::Ask(reason) if verdict == CommandCheck::Allowed => {
+                verdict = CommandCheck::Ask(reason);
+            }
+            _ => {}
         }
     }
     let mut commands = Vec::new();
@@ -371,7 +518,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
         }
     }
 
-    for (words, piped) in commands {
+    let check_words = |words: Vec<String>, piped: bool| {
         let bin_name = binary_name(&words[0]);
 
         if matches!(
@@ -413,8 +560,16 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             {
                 return CommandCheck::Ask("rg --pre executes a preprocessor".into());
             }
+            "sh" | "bash" | "dash" | "zsh" | "ksh" => {
+                if let Some(script) = shell_script(&words) {
+                    return check_nested(script);
+                }
+            }
             "env" => {
-                return CommandCheck::Ask("env -S runs a command line held in one string".into());
+                return match check_nested(&words[1]) {
+                    denied @ CommandCheck::Denied(_) => denied,
+                    _ => CommandCheck::Ask("env -S runs a command line held in one string".into()),
+                };
             }
             "tee" => {
                 for arg in words.iter().skip(1) {
@@ -537,9 +692,19 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
             }
             _ => {}
         }
-    }
+        CommandCheck::Allowed
+    };
 
-    CommandCheck::Allowed
+    for (words, piped) in commands {
+        match check_words(words, piped) {
+            denied @ CommandCheck::Denied(_) => return denied,
+            CommandCheck::Ask(reason) if verdict == CommandCheck::Allowed => {
+                verdict = CommandCheck::Ask(reason);
+            }
+            _ => {}
+        }
+    }
+    verdict
 }
 
 fn binary_name(word: &str) -> &str {
@@ -589,9 +754,10 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
             if matches!(word.as_str(), "-v" | "-V") && words[i - 1] == "command" {
                 break;
             }
-            if env && is_env_split_option(&word) {
+            if let Some(value) = env_split_value(&word).filter(|_| env) {
                 // No other word list starts with `env`, so this one asks for approval.
-                commands.push(vec!["env".to_string()]);
+                let script = format!("{value} {}", words[i + 1..].join(" "));
+                commands.push(vec!["env".to_string(), script]);
             }
             after_option = true;
             continue;
@@ -632,13 +798,15 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
     commands
 }
 
-/// True for `-S`, alone or in a cluster such as `-iS`, and for `--split-string`, which GNU `env`
-/// accepts in shortened form.
-fn is_env_split_option(word: &str) -> bool {
-    word.starts_with("--s")
-        || word
-            .trim_start_matches(['-', 'i', '0', 'v'])
-            .starts_with('S')
+/// Returns the value attached to `-S`, alone or in a cluster such as `-iS`, or to
+/// `--split-string`, which GNU `env` accepts in shortened form. It is empty when the value is the
+/// next word.
+fn env_split_value(word: &str) -> Option<&str> {
+    if word.starts_with("--s") {
+        return Some(word.split_once('=').map_or("", |(_, value)| value));
+    }
+    word.trim_start_matches(['-', 'i', '0', 'v'])
+        .strip_prefix('S')
 }
 
 /// Splits a subcommand at unquoted parentheses, so subshell contents are checked as commands.

@@ -309,7 +309,7 @@ fn generated_artifacts_do_not_invalidate_tests_and_report_separately() {
     .unwrap();
 
     let cfg = cfg_with_cmd(
-        "sh -c 'mkdir -p pkg/__pycache__ && printf pyc > pkg/__pycache__/mod.cpython-312.pyc'",
+        "python3 -c 'import os; os.makedirs(\"pkg/__pycache__\", exist_ok=True); open(\"pkg/__pycache__/mod.cpython-312.pyc\", \"w\").write(\"pyc\")'",
     );
     let cmd = cfg.verification.test_command.clone().unwrap();
     let tools = build_tools(root);
@@ -535,7 +535,7 @@ fn command_edit_of_tracked_source_under_build_invalidates_tests() {
             call(
                 "e",
                 "run_command",
-                json!({"command": "sh -c 'printf broken > src/build/mod.rs'"}),
+                json!({"command": "python3 -c 'open(\"src/build/mod.rs\", \"w\").write(\"broken\")'"}),
             ),
         ]),
         reply(vec![]),
