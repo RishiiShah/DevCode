@@ -86,3 +86,48 @@ fn prepare_release_generates_checksums_and_pins_public_key_and_rejects_bad_input
     assert!(!installer.contains("@MINISIGN_PUBLIC_KEY@"));
     assert!(installer.contains("VERSION='v0.1.0-beta.3'"));
 }
+
+#[cfg(unix)]
+#[test]
+fn installer_rollback_checks_that_the_previous_binary_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dest = temp.path().join("bin");
+    fs::create_dir(&dest).unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
+    let script = fs::read_to_string(source)
+        .unwrap()
+        .replace("@MINISIGN_PUBLIC_KEY@", "RWtest")
+        .replace("@DEVCODE_RELEASE_VERSION@", "v0.1.0");
+    let installer = temp.path().join("install.sh");
+    fs::write(&installer, script).unwrap();
+    let binary = |name: &str, body: &str| {
+        let path = dest.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let rollback = || {
+        Command::new("sh")
+            .arg(&installer)
+            .arg("--rollback")
+            .env("DEVCODE_INSTALL_DIR", &dest)
+            .status()
+            .unwrap()
+            .success()
+    };
+    let read = |name: &str| fs::read_to_string(dest.join(name)).unwrap();
+    binary("devcode", "echo current");
+    fs::write(dest.join("devcode.NOTICES"), "current").unwrap();
+    fs::write(dest.join("devcode.previous.NOTICES"), "previous").unwrap();
+
+    binary("devcode.previous", "exit 1");
+    assert!(!rollback());
+    assert!(read("devcode").contains("echo current"));
+    assert_eq!(read("devcode.NOTICES"), "current");
+    assert!(!dest.join(".devcode-install-lock").exists());
+
+    binary("devcode.previous", "echo previous");
+    assert!(rollback());
+    assert!(read("devcode").contains("echo previous"));
+    assert_eq!(read("devcode.NOTICES"), "previous");
+}

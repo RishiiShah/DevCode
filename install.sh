@@ -57,6 +57,9 @@ main() {
     if [ "$action" = rollback ]; then
       test -f "$DEST/devcode.previous" || { echo "previous version missing" >&2; exit 1; }
       cp -p "$DEST/devcode.previous" "$stage/devcode"
+      "$stage/devcode" --version >/dev/null || {
+        echo "previous version cannot run; $DEST/devcode is unchanged" >&2; exit 1;
+      }
       if [ -f "$DEST/devcode.previous.NOTICES" ]; then
         cp -p "$DEST/devcode.previous.NOTICES" "$stage/NOTICES"
         mv -f "$stage/NOTICES" "$DEST/devcode.NOTICES"

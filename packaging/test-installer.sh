@@ -135,6 +135,12 @@ test "$(cat bin/devcode.previous.NOTICES)" = 'Fixture notices'
 printf '#!/bin/sh\nexit 1\n' > bin/devcode
 sh install.sh --version v0.1.0-beta.4
 test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.3'
+# Rollback refuses a previous binary that cannot run.
+cp -p bin/devcode.previous bin/saved
+printf '#!/bin/sh\nexit 1\n' > bin/devcode.previous
+if sh install.sh --rollback; then exit 1; fi
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.4'
+mv bin/saved bin/devcode.previous
 sh install.sh --rollback
 test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices'
