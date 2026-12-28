@@ -1367,6 +1367,7 @@ fn indirect_writes_to_git_hooks_ask() {
     }
 }
 
+#[test]
 fn new_file_over_the_size_cap_is_reported_as_unprotected() {
     let temp = tempfile::tempdir().unwrap();
     let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
