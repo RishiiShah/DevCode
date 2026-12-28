@@ -103,17 +103,27 @@ pub(crate) fn load_aux_secret(
     keyring_account: &str,
     filename: &str,
 ) -> io::Result<Option<String>> {
-    if matches!(store_mode()?, StoreMode::Auto) {
-        if let Get::Found(raw) = OsKeyring.get_account(keyring_account)? {
+    load_aux_secret_from(dir, keyring_account, filename, store_mode()?, &OsKeyring)
+}
+
+fn load_aux_secret_from(
+    dir: &Path,
+    keyring_account: &str,
+    filename: &str,
+    mode: StoreMode,
+    keyring: &impl AccountKeyring,
+) -> io::Result<Option<String>> {
+    let from_file = open_private(&dir.join(filename))
+        .and_then(|file| file.map(std::io::read_to_string).transpose());
+    // A keyring save removes the file, so a valid file is newer than the keyring entry.
+    let valid_file = matches!(&from_file, Ok(Some(raw))
+        if serde_json::from_str::<serde_json::Value>(raw).is_ok());
+    if matches!(mode, StoreMode::Auto) && !valid_file {
+        if let Get::Found(raw) = keyring.get_account(keyring_account)? {
             return Ok(Some(raw));
         }
     }
-    let Some(mut file) = open_private(&dir.join(filename))? else {
-        return Ok(None);
-    };
-    let mut buf = String::new();
-    std::io::Read::read_to_string(&mut file, &mut buf)?;
-    Ok(Some(buf))
+    from_file
 }
 
 /// Saves an auxiliary secret blob atomically with 0600 permissions (or OS keyring in `auto` mode).
@@ -1233,6 +1243,35 @@ mod tests {
         );
         assert!(blob.sets.lock().unwrap().is_empty());
         assert_eq!(load_file(dir.path()).unwrap(), nim("from-file"));
+    }
+
+    #[test]
+    fn oauth_file_beside_the_keyring_is_newer() {
+        struct Stale;
+        impl AccountKeyring for Stale {
+            fn get_account(&self, _account: &str) -> io::Result<Get> {
+                Ok(Get::Found(r#"{"access_token":"stale"}"#.into()))
+            }
+            fn set_account(&self, _account: &str, _value: &str) -> io::Result<()> {
+                unreachable!()
+            }
+            fn delete_account(&self, _account: &str) -> io::Result<()> {
+                unreachable!()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let name = "oauth-gemini.json";
+        let load = || {
+            load_aux_secret_from(dir.path(), "oauth-gemini", name, StoreMode::Auto, &Stale)
+                .unwrap()
+                .unwrap()
+        };
+        assert!(load().contains("stale"));
+        write_private(dir.path(), name, r#"{"access_token":"newer"}"#).unwrap();
+        assert!(load().contains("newer"));
+        // A damaged file must not hide the login in the keyring.
+        write_private(dir.path(), name, "{").unwrap();
+        assert!(load().contains("stale"));
     }
 
     #[test]
