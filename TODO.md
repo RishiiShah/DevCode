@@ -55,6 +55,8 @@ Handoff rules:
 
 2026-12-28 · Open low-severity fixes (config-dir shell access, `.git` writes, required tasks, nested shell scripts, keyring OAuth order, installer rollback copy, `/rollback` argument, modal overflow, `/export` redaction) and `cargo update` (ARCH §6.4; `tests/m2_guard.rs`, `m8_approval`, `m31_tasks`, `m42_sessions`). `fmt`, `clippy`, tests pass on macOS.
 
+2026-12-29 · Remaining guard gaps, remaining low defects and rollback data-loss cases fixed (ARCH §6.4, §6.4.5; `tests/m8_approval.rs`). Open: rollback of `mv <ignored> <protected>` loses the moved content. `fmt`, `clippy`, 847 tests pass on macOS; Linux and Windows unchecked.
+
 2026-12-25 · Second review fixes: shell `function` bypass, unreadable-manifest dependency gate, running-process dependency check, OAuth client secret, loop-message flag, Windows test lint. `fmt`, `clippy` and tests pass on macOS and Linux ARM64; Windows `clippy` passes by cross-compile.
 
 2026-12-23 · Leftover fixes: created and managed-process dependency checks, cut-reply handling, complete `/help`, plain-mode exit codes, Windows browser opener, three stale files removed. Offline `fmt`, `clippy` and tests pass.
