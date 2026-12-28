@@ -907,6 +907,16 @@ fn shell_writes_to_git_hooks_and_config_need_approval() {
     }
 }
 
+#[test]
+fn nested_script_checks_do_bounded_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let deep = (0..300).fold("ls".to_string(), |cmd, _| format!("echo \"$({cmd})\""));
+    for cmd in ["env -S ".repeat(60) + "x", deep] {
+        let verdict = check_shell_command(&cmd, dir.path(), &[]);
+        assert!(matches!(verdict, CommandCheck::Ask(_)), "{verdict:?}");
+    }
+}
+
 #[cfg(unix)]
 fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
     devcode::state::dir(root)

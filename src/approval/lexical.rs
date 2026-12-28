@@ -1,4 +1,5 @@
 use crate::guard::path::{canonicalize, enters_git_dir, is_devcode_path};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -306,7 +307,7 @@ fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     false
 }
 
-/// Extracts heredoc bodies that feed a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`)
+/// Extracts heredoc bodies that feed a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`
 /// so destructive commands hidden in `bash <<'EOF' ... EOF` are still scanned.
 fn extract_shell_heredocs(script: &str) -> Vec<String> {
     let lines: Vec<&str> = script.lines().collect();
@@ -320,7 +321,7 @@ fn extract_shell_heredocs(script: &str) -> Vec<String> {
             invoked_commands(&words).iter().any(|command| {
                 matches!(
                     binary_name(&command[0]),
-                    "sh" | "bash" | "dash" | "zsh" | "ksh"
+                    "sh" | "bash" | "dash" | "zsh" | "ksh" | "env"
                 )
             })
         });
@@ -482,17 +483,24 @@ fn substitution_end(bytes: &[u8], start: usize) -> usize {
 
 /// Performs shell lexical guarding on a command before execution.
 pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> CommandCheck {
-    check_script(cmd, root, guard_set, 0)
+    check_script(cmd, root, guard_set, &Cell::new(MAX_SCRIPTS))
 }
 
-const MAX_SCRIPT_DEPTH: usize = 8;
+const MAX_SCRIPTS: usize = 64;
 
 /// Checks `cmd` and the scripts nested in it. A denied part wins over a part that only asks.
-fn check_script(cmd: &str, root: &Path, guard_set: &[PathBuf], depth: usize) -> CommandCheck {
-    if depth > MAX_SCRIPT_DEPTH {
-        return CommandCheck::Ask("scripts are nested too deeply to check".into());
+/// `budget` limits the scripts in total, because several readings of one command can each nest.
+fn check_script(
+    cmd: &str,
+    root: &Path,
+    guard_set: &[PathBuf],
+    budget: &Cell<usize>,
+) -> CommandCheck {
+    if budget.get() == 0 {
+        return CommandCheck::Ask("too many nested scripts to check".into());
     }
-    let check_nested = |script: &str| check_script(script, root, guard_set, depth + 1);
+    budget.set(budget.get() - 1);
+    let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
     let stripped = strip_heredocs(cmd);
     let unquoted: String = stripped
@@ -827,6 +835,7 @@ fn invoked_commands(words: &[String]) -> Vec<Vec<String>> {
                 // No other word list starts with `env`, so this one asks for approval.
                 let script = format!("{value} {}", words[i + 1..].join(" "));
                 commands.push(vec!["env".to_string(), script]);
+                break;
             }
             after_option = true;
             continue;
