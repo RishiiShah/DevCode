@@ -606,16 +606,19 @@ pub(crate) fn save_reconciled_changes(
         .chain(&rec.modified)
         .chain(&rec.deleted)
         .collect();
-    if changed.is_empty() {
-        return Ok(());
-    }
+    // A file that shrank below the size cap has no earlier content to restore, but it is a change.
+    let shrunk = rec.unprotected.iter();
+    let shrunk = shrunk.filter(|p| snap_after.files.contains_key(*p));
     let artifacts = crate::gate::ArtifactFilter::new(root);
-    for p in &changed {
+    for p in changed.iter().copied().chain(shrunk) {
         if artifacts.is_artifact(p) {
             tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
         } else {
             tool_log.record_command_file_change(&p.to_string_lossy(), ts);
         }
+    }
+    if changed.is_empty() {
+        return Ok(());
     }
     let records = |snapshot: &GuardSetSnapshot| {
         changed

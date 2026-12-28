@@ -486,6 +486,8 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
 
     for (path, after_fp) in &after.files {
         match before.files.get(path) {
+            // It was there before, over the size cap: rollback must not delete it.
+            None if before.oversized.contains_key(path) => {}
             None => created.push(path.clone()),
             Some(before_fp) => {
                 if !content_equal(before_fp, after_fp) {

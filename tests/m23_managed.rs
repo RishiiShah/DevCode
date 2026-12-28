@@ -377,3 +377,20 @@ fn dependency_from_a_running_process_is_checked_before_completion() {
     // One approval is enough: the stop does not ask for the same dependency again.
     assert!(!stopped.contains("not approved"), "{stopped}");
 }
+
+#[test]
+fn rollback_keeps_a_file_that_a_process_shrank_below_the_size_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let big = fs::File::create(root.join("big.bin")).unwrap();
+    big.set_len(11_000_000).unwrap();
+    let tools = registry(root, "y\n");
+    let command =
+        "python3 -c 'open(\"big.bin\",\"w\").write(\"rest\"); open(\"new.txt\",\"w\").close()'";
+    let error = start(&tools, command, free_port(), 10).unwrap_err();
+    assert!(error.contains("not protected by rollback"), "{error}");
+    assert!(error.contains("big.bin"), "{error}");
+    devcode::manifest::rollback(root, "managed-test", None).unwrap();
+    assert_eq!(fs::read(root.join("big.bin")).unwrap(), b"rest");
+    assert!(!root.join("new.txt").exists());
+}

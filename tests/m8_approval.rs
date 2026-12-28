@@ -1435,3 +1435,30 @@ fn edit_is_undone_when_its_post_state_cannot_be_recorded() {
     );
     assert!(!root.join("new.txt").exists());
 }
+
+#[test]
+fn rollback_keeps_a_file_that_a_command_shrank_below_the_size_cap() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let big = fs::File::create(root.join("big.bin")).unwrap();
+    big.set_len(11_000_000).unwrap();
+    fs::write(root.join("small.bin"), "original").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    // The opposite change, small to big, stays protected.
+    let command = "python3 -c 'open(\"big.bin\",\"w\").write(\"rest\"); open(\"small.bin\",\"wb\").write(b\"x\" * 11000000); open(\"new.txt\",\"w\").close()'";
+    let output =
+        execute_guarded_command(root, command, "shrunk", 1, 30, &mut prompt, &mut log).unwrap();
+    let text = &output.stdout_stderr;
+    assert!(text.ends_with("(over 10 MB): big.bin"), "{text}");
+    let changes = output.reconciled.unwrap();
+    assert_eq!(changes.created, [PathBuf::from("new.txt")]);
+    assert_eq!(changes.modified, [PathBuf::from("small.bin")]);
+    // The change still makes earlier test results stale.
+    assert!(log.entries.iter().any(|e| e.detail == "big.bin"));
+
+    devcode::manifest::rollback(root, "shrunk", None).unwrap();
+    assert_eq!(fs::read(root.join("big.bin")).unwrap(), b"rest");
+    assert_eq!(fs::read(root.join("small.bin")).unwrap(), b"original");
+    assert!(!root.join("new.txt").exists());
+}
