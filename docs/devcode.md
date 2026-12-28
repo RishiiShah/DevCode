@@ -442,7 +442,7 @@ Reference evidence:
 3. **Canonicalization**:
    - Canonicalize redirection targets against the workspace root to defeat symlink traversal and `../` tricks.
 4. **Stored credentials**:
-   - Deny a command that names the DevCode config directory or a path in it, also through `~`, a variable, `..`, a glob, or an earlier `cd`. The message of a Git commit, the patterns of a search, and the arguments of `echo` or `printf` without a pipe are text, not paths.
+   - Deny a command that names the DevCode config directory or a path in it, also through `~`, a variable, `..`, a glob, or an earlier `cd`. Ask before a recursive search, copy, or archive of a directory that holds it. The message of a Git commit, the patterns of a search, and the arguments of `echo` or `printf` without a pipe are text, not paths.
 5. **Git metadata**:
    - File tools and shell redirection, `tee`, `cp`, and `mv` cannot write to `.git`, because its hooks and config run code later. The match ignores case.
    - Ask before a `git config` write, a `cd` into `.git`, a hooks path or template option of Git, and any other command that can write to the `.git` hooks or config that it names. Other Git commands do not ask.

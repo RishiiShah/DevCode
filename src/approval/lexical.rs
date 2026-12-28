@@ -170,8 +170,9 @@ fn path_parts(base: &[String], path: &str) -> Vec<String> {
 }
 
 /// True when `script` names DevCode's config directory `dir` or a path in it, also through `~`, a
-/// variable, `..`, a glob, or an earlier `cd`. `script` is lowercase and has no quotes.
-fn names_config_dir(script: &str, root: &Path, dir: &Path) -> bool {
+/// variable, `..`, a glob, or an earlier `cd`. `script` is lowercase and has no quotes. With
+/// `parents`, a directory that holds `dir` counts too, but not as the target of a `cd`.
+fn names_config_dir(script: &str, root: &Path, dir: &Path, parents: bool) -> bool {
     let lower = |path: &str| path.replace('\\', "/").to_ascii_lowercase();
     let flat = script.replace(['{', '}'], "");
     let named = |path: &str| {
@@ -226,14 +227,15 @@ fn names_config_dir(script: &str, root: &Path, dir: &Path) -> bool {
                         }
                         _ => path_parts(&cwd, word),
                     };
-                    let inside = parts.len() >= dir_parts.len()
+                    let changes_dir = after_cd && !word.starts_with('-');
+                    let inside = (parts.len() >= dir_parts.len() || parents && !changes_dir)
                         && parts.iter().zip(&dir_parts).all(|(part, name)| {
                             part == name
                                 || part.contains(['*', '?', '[', '{'])
                                     && globset::Glob::new(part)
                                         .is_ok_and(|g| g.compile_matcher().is_match(name))
                         });
-                    if after_cd && !word.starts_with('-') {
+                    if changes_dir {
                         cwd = parts;
                     }
                     after_cd = matches!(word, "cd" | "pushd") || after_cd && word.starts_with('-');
@@ -268,8 +270,8 @@ fn names_credentials(script: &str, root: &Path) -> bool {
         // A backslash is an escape in `sh` and a separator in a quoted Windows path.
         let slashed = script.replace(['"', '\''], "").replace('\\', "/");
         unquoted.contains(&*credential_path.to_string_lossy())
-            || names_config_dir(&lowered, root, &dir)
-            || names_config_dir(&slashed.to_ascii_lowercase(), root, &dir)
+            || names_config_dir(&lowered, root, &dir, false)
+            || names_config_dir(&slashed.to_ascii_lowercase(), root, &dir, false)
     });
     lowered.contains("devcode/credentials")
         || lowered.contains("devcode/oauth-")
@@ -331,6 +333,41 @@ fn without_text_args(words: &[String]) -> Option<String> {
     }
     let kept = words.iter().enumerate().filter(|(i, _)| !text.contains(i));
     Some(kept.map(|(_, w)| w.as_str()).collect::<Vec<_>>().join(" "))
+}
+
+/// Returns the paths of a command that reads whole directory trees, and the `cd` commands that
+/// apply to them. The destination of a copy is not read.
+fn tree_reads(words: &[String]) -> Option<String> {
+    let name = binary_name(words.first()?);
+    let option = |letters: &[char], long: &[&str]| {
+        words.iter().skip(1).any(|w| match w.strip_prefix("--") {
+            Some(option) => long.contains(&option),
+            None => w.starts_with('-') && w.contains(letters),
+        })
+    };
+    let end = match name {
+        "cd" | "pushd" => return Some(words.join(" ")),
+        "rg" => words.len(),
+        "grep" | "egrep" | "fgrep" | "zip" | "diff"
+            if option(&['r', 'R'], &["recursive", "dereference-recursive"]) =>
+        {
+            words.len()
+        }
+        "tar" | "bsdtar" | "gtar"
+            if option(&['c'], &["create"])
+                || words
+                    .get(1)
+                    .is_some_and(|w| !w.starts_with('-') && w.contains('c')) =>
+        {
+            words.len()
+        }
+        "cp" | "scp" | "rsync" if option(&['r', 'R', 'a'], &["recursive", "archive"]) => {
+            words.len() - 1
+        }
+        _ => return None,
+    };
+    let words = &words[..end];
+    Some(without_text_args(words).unwrap_or_else(|| words[1..].join(" ")))
 }
 
 /// Checks whether `target` resolves into `.devcode/`, `.git`, or a guard-set file.
@@ -596,6 +633,7 @@ fn check_script(
     }
     let mut commands = Vec::new();
     let mut accessed = String::new();
+    let mut trees = String::new();
     let subcommands = split_subcommands(&stripped);
     let any_piped = subcommands.iter().any(|(_, piped)| *piped);
     for (subcmd, piped) in subcommands {
@@ -605,6 +643,12 @@ fn check_script(
         for part in parts {
             match parse_subcommand(part.trim(), root, guard_set) {
                 Ok(words) => {
+                    for command in invoked_commands(&words) {
+                        if let Some(text) = tree_reads(&command) {
+                            trees.push_str(&text);
+                            trees.push('\n');
+                        }
+                    }
                     if !(printed && words.first().is_some_and(|w| w == "echo" || w == "printf")) {
                         accessed.push_str(&without_text_args(&words).unwrap_or(part));
                     }
@@ -621,6 +665,16 @@ fn check_script(
     }
     if names_credentials(&accessed, root) {
         return CommandCheck::Denied("access to stored credentials is denied".into());
+    }
+    let holds_credentials = crate::credentials::config_dir().is_ok_and(|dir| {
+        // A backslash is an escape in `sh` and a separator in a quoted Windows path.
+        ["", "/"].iter().any(|slash| {
+            let trees = trees.replace('\\', slash).to_ascii_lowercase();
+            names_config_dir(&trees, root, &dir, true)
+        })
+    });
+    if holds_credentials {
+        verdict = CommandCheck::Ask("reads a directory that holds stored credentials".into());
     }
 
     let check_words = |words: Vec<String>, piped: bool| {
@@ -1329,7 +1383,7 @@ mod tests {
             "tar --directory=BASE/conf/keys -c .",
         ] {
             let cmd = cmd.replace("BASE", &base);
-            assert!(names_config_dir(&cmd, &root, &dir), "{cmd}");
+            assert!(names_config_dir(&cmd, &root, &dir, false), "{cmd}");
         }
         for cmd in [
             "cat keys/x",
@@ -1338,8 +1392,57 @@ mod tests {
             "cat */*/*",
         ] {
             let cmd = cmd.replace("BASE", &base);
-            assert!(!names_config_dir(&cmd, &root, &dir), "{cmd}");
+            assert!(!names_config_dir(&cmd, &root, &dir, false), "{cmd}");
         }
-        assert!(!names_config_dir("cat src/x", &dir.join("repo"), &dir));
+        assert!(!names_config_dir(
+            "cat src/x",
+            &dir.join("repo"),
+            &dir,
+            false
+        ));
+    }
+
+    #[test]
+    fn recursive_reads_of_a_config_dir_parent_are_found() {
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
+        let home = PathBuf::from(home.unwrap());
+        let (root, dir) = (home.join("work/repo"), home.join(".config/devcode"));
+        let reads = |cmd: &str| {
+            let words = parse_subcommand(cmd, &root, &[]).unwrap();
+            tree_reads(&words)
+                .is_some_and(|text| names_config_dir(&text.to_ascii_lowercase(), &root, &dir, true))
+        };
+        for cmd in [
+            "grep -r t ~/.config",
+            "grep -rne t ~",
+            "rg t ~/.config",
+            "tar czf x.tgz ~/.config",
+            "tar -C ~ -czf x.tgz .",
+            "cp -r ~/.config /tmp/x",
+            "cp -a ~/.conf* /tmp/x",
+            "rsync -a $HOME/ host:x",
+            "zip -r x.zip ../..",
+            "grep -r t /",
+        ] {
+            assert!(reads(cmd), "{cmd}");
+        }
+        for cmd in [
+            "grep -r t .",
+            "grep -r / src",
+            "grep t ~/.config",
+            "rg t",
+            "ls -R ~",
+            "cp -r . ~",
+            "cp ~/.config/x .",
+            "rsync -a out/ ~",
+            "tar xzf x.tgz -C ~",
+            "tar czf ~/x.tgz .",
+            "grep -r t ~/.config/git",
+        ] {
+            assert!(!reads(cmd), "{cmd}");
+        }
+        let after_cd = "cd ~/.config\n-r t .\n";
+        assert!(names_config_dir(after_cd, &root, &dir, true));
+        assert!(!names_config_dir("cd ~\n", &root, &dir, true));
     }
 }
