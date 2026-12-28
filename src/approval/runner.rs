@@ -5,9 +5,10 @@ use crate::gate::tool_log::{ToolLog, UNREADABLE_MANIFEST};
 use crate::guard::path::check_write_path;
 use crate::guard::process::{run_command, RunResult, DEFAULT_OUT_CAP};
 use crate::guard::GuardError;
-use crate::manifest::record::{capture, save_manifest, PathRecord, StepManifest};
+use crate::manifest::record::{capture, save_manifest, FileType, PathRecord, StepManifest};
 use crate::manifest::snapshot::{
-    reconcile, snapshot_after_command, snapshot_guard_set, GuardSetSnapshot, ReconcileResult,
+    reconcile, snapshot_after_command, snapshot_guard_set, FileFingerprint, GuardSetSnapshot,
+    ReconcileResult,
 };
 use crate::manifest::ManifestError;
 use std::fmt;
@@ -250,6 +251,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
             let ts_pre = now_ms();
             let lock =
                 crate::manifest::StateLock::shared(root).map_err(ExecutionError::Manifest)?;
+            let before = snapshot_dependency_manifests(root, &unprotected_paths);
             save_manifest(
                 root,
                 &StepManifest {
@@ -268,7 +270,19 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
                 .map_err(ExecutionError::Process)?;
             let ts = now_ms();
             tool_log.record_command_file_change("<OVERRIDE_NO_SNAPSHOT>", ts);
-            return Ok(finish_command(cmd_str, &res, None, ts, tool_log));
+            let mut manifests = crate::manifest::snapshot::list_guard_set_paths(root)
+                .unwrap_or_else(|_| unprotected_paths.clone());
+            manifests.retain(|path| {
+                // A manifest that was already unreadable, and still is, is not an addition.
+                is_dependency_manifest(path)
+                    && (before.files.contains_key(path)
+                        || !unprotected_paths.contains(path)
+                        || fs::read(root.join(path)).is_ok())
+            });
+            let additions = dependency_additions(root, &before, manifests.iter(), tool_log);
+            let approval = approve_additions(&additions, Some(prompt), tool_log, ts);
+            let output = finish_command(cmd_str, &res, None, ts, tool_log);
+            return with_approval(output, approval);
         }
     };
     let recovery_dir = crate::state::dir(root).join("recovery").join(session_id);
@@ -328,14 +342,46 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     let approval =
         approve_dependency_additions(root, &snap_before, &rec, Some(prompt), tool_log, ts);
     let output = finish_command(cmd_str, &res, Some(rec), ts, tool_log);
-    // The command ran, so a refusal still reports what it printed and how it ended.
-    approval.map_err(|reason| {
-        ExecutionError::Rejected(format!(
+    with_approval(output, approval)
+}
+
+/// The command ran, so a refused dependency still reports what it printed and how it ended.
+fn with_approval(
+    output: CommandOutput,
+    approval: Result<(), String>,
+) -> Result<CommandOutput, ExecutionError> {
+    match approval {
+        Ok(()) => Ok(output),
+        Err(reason) => Err(ExecutionError::Rejected(format!(
             "{reason}\n{}\nexit code: {:?}; timed out: {}",
             output.stdout_stderr, output.exit_code, output.timed_out
-        ))
-    })?;
-    Ok(output)
+        ))),
+    }
+}
+
+/// Stores only the dependency manifests, so that a command without a snapshot still gets the
+/// dependency check. A manifest that cannot be stored is left out.
+fn snapshot_dependency_manifests(root: &Path, paths: &[PathBuf]) -> GuardSetSnapshot {
+    let mut snapshot = GuardSetSnapshot::default();
+    for path in paths.iter().filter(|path| is_dependency_manifest(path)) {
+        let stored = fs::read(root.join(path))
+            .ok()
+            .and_then(|bytes| Some((bytes.len(), crate::manifest::store_blob(root, &bytes).ok()?)));
+        if let Some((size, hash)) = stored {
+            let fingerprint = FileFingerprint {
+                file_type: FileType::File,
+                size: size as u64,
+                mtime_ns: 0,
+                ctime_ns: 0,
+                inode: 0,
+                mode: 0,
+                sha256: Some(hash),
+                symlink_target: None,
+            };
+            snapshot.files.insert(path.clone(), fingerprint);
+        }
+    }
+    snapshot
 }
 
 pub(crate) fn now_ms() -> u64 {

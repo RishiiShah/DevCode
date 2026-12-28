@@ -427,3 +427,27 @@ fn h9k_rollback_refuses_crossing_unprotected_step_without_partial_restore() {
     let m = load_manifest(root, session, 2).unwrap();
     assert_eq!(m.rollback.as_deref(), Some("unavailable"));
 }
+
+#[test]
+fn override_without_a_snapshot_still_checks_added_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_over_budget(dir.path());
+    fs::write(dir.path().join("Cargo.toml"), "[dependencies]\n").unwrap();
+    fs::write(dir.path().join("requirements.txt"), "requests\n").unwrap();
+    let mut log = ToolLog::new();
+    let mut run = |input: &'static [u8], command: &str, step| {
+        let mut prompt =
+            ApprovalPrompt::new(Cursor::new(input.to_vec()), Sink::default(), true, false);
+        execute_guarded_command(dir.path(), command, "dep", step, 30, &mut prompt, &mut log)
+    };
+    let add =
+        |name: &str| format!(r#"python3 -c 'open("Cargo.toml", "a").write("{name} = \"1\"\n")'"#);
+    run(b"y\n", "touch other.txt", 1).unwrap();
+    let error = run(b"y\n", &add("serde"), 2).unwrap_err();
+    let error = error.to_string();
+    assert!(error.contains("Cargo.toml"), "{error}");
+    assert!(!error.contains("requirements.txt"), "{error}");
+    run(b"y\nneeded for http\n", &add("ureq"), 3).unwrap();
+    assert_eq!(log.unapproved_dependencies.len(), 1);
+    assert_eq!(log.approved_dependencies.len(), 1);
+}
