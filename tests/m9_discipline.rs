@@ -1160,3 +1160,65 @@ fn a_prompt_that_reads_like_a_loop_message_stays_the_goal() {
     messages[2] = serde_json::from_value(old).unwrap();
     assert_eq!(goal(&messages), "hello");
 }
+
+#[test]
+fn each_compaction_extends_the_archive() {
+    use devcode::conversation::{load_archive_with_turns, save_archive_with_turns, SavedTurn};
+    let dir = tempfile::tempdir().unwrap();
+    let mut tools = ToolRegistry::new();
+    tools.register(BigOutputTool("read_file", 5_000));
+    let read = |id: &str| {
+        Ok(Response {
+            text: None,
+            tool_calls: vec![ToolCall {
+                id: id.into(),
+                name: "read_file".into(),
+                arguments: format!(r#"{{"path":"{id}"}}"#),
+                thought_signature: None,
+            }],
+            usage: Usage::default(),
+        })
+    };
+    let done = Ok(Response {
+        text: Some("done".into()),
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+    });
+    let model = RecordingModel::new(vec![read("c1"), read("c2"), read("c3"), done]);
+    // An earlier run compacted this conversation: the archive holds more than the history.
+    let archived = [Message::user("dropped"), Message::user("prior request")];
+    let turn = SavedTurn {
+        msg_index: 0,
+        checkpoint: None,
+        tasks: None,
+    };
+    save_archive_with_turns(dir.path(), "chat", &archived, &[], &[turn.clone()]).unwrap();
+    let limits = LoopLimits {
+        context_window: Some(2500),
+        conversation_id: Some("chat".into()),
+        history: vec![Message::user("prior request")],
+        ..LoopLimits::default()
+    };
+    let result = devcode::agent::run_agent_with_config(
+        Profile::Ask,
+        &model,
+        &tools,
+        "inspect",
+        &limits,
+        dir.path(),
+        &Config::default(),
+    )
+    .unwrap();
+    assert!(result.compactions >= 2, "{}", result.compactions);
+
+    let (messages, _, turns) = load_archive_with_turns(dir.path(), "chat").unwrap();
+    assert_eq!(messages[..2], archived);
+    assert_eq!(messages[2].content, "inspect");
+    let has = |id: &str| {
+        messages
+            .iter()
+            .any(|m| m.tool_call_id.as_deref() == Some(id))
+    };
+    assert!(has("c1") && has("c2"), "{} messages", messages.len());
+    assert_eq!(turns, [turn]);
+}

@@ -141,11 +141,21 @@ pub(crate) fn is_harness_nudge(message: &Message) -> bool {
                 || content.contains("' returned to an earlier state. ")))
 }
 
+/// What the archive held before the run. An earlier compaction makes it longer than the history
+/// that the run starts from, so the run's messages extend it.
+type ArchiveBase = (
+    Vec<Message>,
+    Vec<crate::conversation::SavedToolResult>,
+    Vec<crate::conversation::SavedTurn>,
+);
+
 /// Replaces old turns with the bounded summary. Shared by the pre-flight budget check and post-response safety check.
 #[allow(clippy::too_many_arguments)]
 fn compact_history(
     messages: &mut Vec<Message>,
     full_messages: &[Message],
+    run_start: usize,
+    archive_base: &mut Option<ArchiveBase>,
     tools: &ToolRegistry,
     context: Option<(&std::path::Path, &crate::config::Config)>,
     window: u64,
@@ -161,8 +171,20 @@ fn compact_history(
     let archive_ref = context.and_then(|(root, _)| {
         let id = conversation_id?;
         let path = crate::conversation::archive_path(root, id);
-        if !path.exists() {
-            let _ = crate::conversation::save_archive(root, id, full_messages);
+        if archive_base.is_none() {
+            *archive_base = match crate::conversation::load_archive_with_turns(root, id) {
+                Ok(base) => Some(base),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Some((full_messages[..run_start].to_vec(), Vec::new(), Vec::new()))
+                }
+                // Never replace an archive that cannot be read.
+                Err(_) => None,
+            };
+        }
+        if let Some((messages, tool_results, turns)) = archive_base {
+            let all = [messages, &full_messages[run_start..]].concat();
+            let _ =
+                crate::conversation::save_archive_with_turns(root, id, &all, tool_results, turns);
         }
         Some(path.display().to_string())
     });
@@ -739,6 +761,7 @@ fn run_loop(
     let mut full_messages = messages.clone();
     record_turn_boundary(&limits.turn_boundaries, tools, initial_idx);
     let mut compacted_in_run = false;
+    let mut archive_base = None;
     let mut tool_output_bounded = false;
     // The tool log spans the whole session; this run's summary counts only its own entries.
     let log_start = crate::agent::session::session_state(tools)
@@ -861,6 +884,8 @@ fn run_loop(
                 compact_history(
                     &mut messages,
                     &full_messages,
+                    initial_idx,
+                    &mut archive_base,
                     tools,
                     context,
                     window,
@@ -1665,6 +1690,8 @@ fn run_loop(
                 compact_history(
                     &mut messages,
                     &full_messages,
+                    initial_idx,
+                    &mut archive_base,
                     tools,
                     context,
                     window,
