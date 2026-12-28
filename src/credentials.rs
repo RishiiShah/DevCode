@@ -115,10 +115,11 @@ fn load_aux_secret_from(
 ) -> io::Result<Option<String>> {
     let from_file = open_private(&dir.join(filename))
         .and_then(|file| file.map(std::io::read_to_string).transpose());
-    // A keyring save removes the file, so a valid file is newer than the keyring entry.
-    let valid_file = matches!(&from_file, Ok(Some(raw))
-        if serde_json::from_str::<serde_json::Value>(raw).is_ok());
-    if matches!(mode, StoreMode::Auto) && !valid_file {
+    // A keyring save removes the file, so a file with a token is newer than the keyring entry.
+    let has_token = matches!(&from_file, Ok(Some(raw))
+        if serde_json::from_str::<serde_json::Value>(raw)
+            .is_ok_and(|v| v["access_token"].as_str().is_some_and(|token| !token.is_empty())));
+    if matches!(mode, StoreMode::Auto) && !has_token {
         if let Get::Found(raw) = keyring.get_account(keyring_account)? {
             return Ok(Some(raw));
         }
@@ -1302,8 +1303,10 @@ mod tests {
         write_private(dir.path(), name, r#"{"access_token":"newer"}"#).unwrap();
         assert!(load().contains("newer"));
         // A damaged file must not hide the login in the keyring.
-        write_private(dir.path(), name, "{").unwrap();
-        assert!(load().contains("stale"));
+        for damaged in ["{", "{}", "null", r#"{"access_token":""}"#] {
+            write_private(dir.path(), name, damaged).unwrap();
+            assert!(load().contains("stale"), "{damaged}");
+        }
     }
 
     #[test]
