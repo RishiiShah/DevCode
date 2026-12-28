@@ -804,6 +804,8 @@ fn lexical_guard_checks_nested_scripts() {
         "sh -ec \"echo x > src/lib.rs\"",
         "sudo /bin/zsh -l -c 'cd a && rm -rf .devcode'",
         "bash -o pipefail -c 'rm -rf .devcode'",
+        "bash -O extglob -c 'rm -rf .devcode'",
+        "bash +O extglob -c 'rm -rf .devcode'",
         "bash -c \"sh -c 'rm -rf .devcode'\"",
         "env -S 'rm -rf .devcode'",
         "env -S rm -rf .devcode",

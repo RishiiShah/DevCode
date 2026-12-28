@@ -362,8 +362,9 @@ fn shell_script(words: &[String]) -> Option<&str> {
         }
         let flags = !word.starts_with("--");
         runs_script |= flags && word.starts_with('-') && word.contains('c');
-        // `-o` and these two options take a value.
-        if flags && word.contains('o') || matches!(word.as_str(), "--rcfile" | "--init-file") {
+        // `-o`, `-O` and these two options take a value.
+        if flags && word.contains(['o', 'O']) || matches!(word.as_str(), "--rcfile" | "--init-file")
+        {
             args.next();
         }
     }
