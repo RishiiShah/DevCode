@@ -354,8 +354,12 @@ fn finish_command(
 ) -> CommandOutput {
     let exit_code = if res.timed_out { None } else { res.exit_code };
     tool_log.record_command(cmd_str, exit_code, ts);
+    let mut stdout_stderr = res.output_text();
+    if let Some(note) = reconciled.as_ref().and_then(|rec| rec.unprotected_note()) {
+        stdout_stderr.push_str(&format!("\n{note}"));
+    }
     CommandOutput {
-        stdout_stderr: res.output_text(),
+        stdout_stderr,
         exit_code: res.exit_code,
         timed_out: res.timed_out,
         reconciled,

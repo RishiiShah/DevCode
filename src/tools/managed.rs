@@ -54,8 +54,9 @@ struct Managed {
     closed: Option<Option<i32>>,
     /// Set once changes are reconciled and the recovery file is removed.
     changed: Option<Vec<String>>,
-    /// Names the dependencies that were added without approval, for the stop and status reports.
-    dependency_note: String,
+    /// Names unprotected changes and dependencies added without approval, for the stop and
+    /// status reports.
+    change_note: String,
 }
 
 #[derive(Default)]
@@ -215,10 +216,13 @@ impl Managed {
         let changed = changed.map(|p| p.to_string_lossy().into_owned()).collect();
         fs::remove_file(&self.before_path).map_err(|e| format!("{e}; {keep}"))?;
         self.changed = Some(changed);
+        if let Some(note) = rec.unprotected_note() {
+            self.change_note = format!("; {note}");
+        }
         if let Err(note) =
             approve_dependency_additions(&self.root, &self.before, &rec, prompt, log, ts)
         {
-            self.dependency_note = format!("; {note}");
+            self.change_note.push_str(&format!("; {note}"));
         }
         Ok(())
     }
@@ -535,7 +539,7 @@ fn start(
         step: started.step,
         closed: None,
         changed: None,
-        dependency_note: String::new(),
+        change_note: String::new(),
     };
 
     let deadline = Instant::now() + Duration::from_secs(ready_secs);
@@ -585,7 +589,7 @@ fn start(
         "{}; {id} stopped ({}){}. {note}\nlog:\n{}",
         outcome.unwrap_err(),
         m.exit_label(),
-        m.dependency_note,
+        m.change_note,
         log_tail(&log_path)
     );
     processes.items.push(m);
@@ -625,7 +629,7 @@ fn status(
         "not responding"
     };
     let changes = match &m.changed {
-        Some(c) => changed_label(c) + &m.dependency_note,
+        Some(c) => changed_label(c) + &m.change_note,
         None => "changes pending reconcile".to_string(),
     };
     Ok(format!(
@@ -677,7 +681,7 @@ pub(crate) fn stop(
         m.id,
         m.exit_label(),
         changed_label(m.changed.as_deref().unwrap_or(&[])),
-        m.dependency_note
+        m.change_note
     ))
 }
 

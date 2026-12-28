@@ -46,6 +46,9 @@ pub struct FileFingerprint {
 pub struct GuardSetSnapshot {
     pub files: HashMap<PathBuf, FileFingerprint>,
     pub total_blob_bytes: u64,
+    /// Size and mtime of each file over `MAX_PER_FILE_BYTES`. These files are not protected.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub oversized: HashMap<PathBuf, (u64, u128)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -53,6 +56,25 @@ pub struct ReconcileResult {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
+    /// Changed files over the size cap, which rollback does not cover.
+    pub unprotected: Vec<PathBuf>,
+}
+
+impl ReconcileResult {
+    pub(crate) fn unprotected_note(&self) -> Option<String> {
+        let paths: Vec<String> = self
+            .unprotected
+            .iter()
+            .map(|p| crate::platform::slashed(p))
+            .collect();
+        (!paths.is_empty()).then(|| {
+            format!(
+                "not protected by rollback (over {} MB): {}",
+                MAX_PER_FILE_BYTES / (1024 * 1024),
+                paths.join(", ")
+            )
+        })
+    }
 }
 
 struct PendingFile {
@@ -180,6 +202,7 @@ fn take_snapshot(
         .map(|p| HashMap::with_capacity(p.files.len()))
         .unwrap_or_default();
     let mut pending: Vec<PendingFile> = Vec::new();
+    let mut oversized = HashMap::new();
 
     for result in builder.build() {
         let entry = result.map_err(|e| ManifestError::Io(std::io::Error::other(e)))?;
@@ -248,6 +271,8 @@ fn take_snapshot(
                     mode,
                     oversized_hash_only: true,
                 });
+            } else {
+                oversized.insert(rel_path.to_path_buf(), (size, mtime_ns));
             }
             continue;
         }
@@ -370,6 +395,7 @@ fn take_snapshot(
     Ok(GuardSetSnapshot {
         files: current_files,
         total_blob_bytes,
+        oversized,
     })
 }
 
@@ -475,6 +501,14 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
         }
     }
 
+    let changed = after.oversized.iter();
+    let changed = changed.filter(|(path, state)| before.oversized.get(*path) != Some(state));
+    let gone = before.oversized.keys();
+    let gone = gone.filter(|path| !after.oversized.contains_key(*path));
+    let mut unprotected: Vec<PathBuf> =
+        changed.map(|(path, _)| path).chain(gone).cloned().collect();
+
+    unprotected.sort();
     created.sort();
     modified.sort();
     deleted.sort();
@@ -483,5 +517,6 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
         created,
         modified,
         deleted,
+        unprotected,
     }
 }

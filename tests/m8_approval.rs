@@ -1366,3 +1366,29 @@ fn indirect_writes_to_git_hooks_ask() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+fn new_file_over_the_size_cap_is_reported_as_unprotected() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let mut run = |command: &str, step| {
+        execute_guarded_command(
+            temp.path(),
+            command,
+            "oversized-new",
+            step,
+            30,
+            &mut prompt,
+            &mut log,
+        )
+        .unwrap()
+        .stdout_stderr
+    };
+    let create = "python3 -c 'open(\"big.bin\",\"wb\").write(b\"x\" * 11000000)'";
+    let output = run(create, 1);
+    assert!(output.contains("not protected"), "{output}");
+    assert!(output.contains("big.bin"), "{output}");
+    // Only a change is news.
+    assert!(!run("touch small.txt", 2).contains("big.bin"));
+    assert!(run("python3 -c 'import os; os.remove(\"big.bin\")'", 3).contains("big.bin"));
+}
