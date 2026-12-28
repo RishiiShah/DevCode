@@ -957,6 +957,48 @@ fn readers_that_can_write_git_hooks_ask() {
     }
 }
 
+#[test]
+fn config_directory_in_a_message_or_pattern_is_not_an_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "git commit -m \"docs: explain ~/.config/devcode\"",
+        "git add -A && git commit -am 'read ~/.config/devcode/credentials.json' -m '<x>'",
+        "git commit --message='~/.config/devcode'",
+        "git commit -m \"$(cat <<'EOF'\nuse ~/.config/devcode\nEOF\n)\"",
+        "grep -rn \".config/devcode\" src docs",
+        "rg -A 3 -- '~/.config/devcode' src",
+        "grep -r -e .config/devcode src",
+        "git grep -n DEVCODE_CONFIG_DIR",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+    for cmd in [
+        "grep key ~/.config/devcode/x",
+        "grep -r key ~/.config/devcode",
+        "grep -e key ~/.config/devcode/x",
+        "grep -ie key ~/.config/devcode/x",
+        "grep - ~/.config/devcode/x",
+        "grep -- -e ~/.config/devcode/x",
+        "grep key<~/.config/devcode/x",
+        "grep x src > ~/.config/devcode/x",
+        "grep x>~/.config/devcode/x",
+        "grep x \"C:\\Users\\me\\AppData\\Roaming\\devcode\\x\"",
+        "rg --files ~/.config/devcode",
+        "grep .config/devcode src; cat ~/.config/devcode/x",
+        "grep \"$(cat ~/.config/devcode/x)\" src",
+        "git commit -F ~/.config/devcode/x -m x",
+        "git commit -m \"$(cat ~/.config/devcode/x)\"",
+        "git commit -m `cat ~/.config/devcode/x`",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+}
+
 #[cfg(unix)]
 fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
     devcode::state::dir(root)

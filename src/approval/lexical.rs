@@ -256,6 +256,72 @@ fn names_git_hooks_or_config(word: &str) -> bool {
         })
 }
 
+/// True when `script` names the stored credentials or the config directory that holds them.
+fn names_credentials(script: &str, root: &Path) -> bool {
+    let unquoted: String = script
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\'' | '\\'))
+        .collect();
+    let lowered = unquoted.to_ascii_lowercase();
+    let configured_path = crate::credentials::config_dir().is_ok_and(|dir| {
+        let credential_path = dir.join("credentials.json");
+        // A backslash is an escape in `sh` and a separator in a quoted Windows path.
+        let slashed = script.replace(['"', '\''], "").replace('\\', "/");
+        unquoted.contains(&*credential_path.to_string_lossy())
+            || names_config_dir(&lowered, root, &dir)
+            || names_config_dir(&slashed.to_ascii_lowercase(), root, &dir)
+    });
+    lowered.contains("devcode/credentials")
+        || lowered.contains("devcode/oauth-")
+        || unquoted.contains("DEVCODE_CONFIG_DIR")
+        || configured_path
+}
+
+/// Joins the words of a search without its pattern, or of a Git commit without its message. Both
+/// are text and not paths. Returns `None` for other commands and when the pattern is unclear.
+fn without_text_args(words: &[String]) -> Option<String> {
+    let mut text = Vec::new();
+    let git = binary_name(words.first()?) == "git";
+    let subcommand = git.then(|| git_subcommand(words)).flatten();
+    if matches!(subcommand, Some("commit" | "tag" | "merge")) {
+        for (i, word) in words.iter().enumerate().skip(1) {
+            let short = word.starts_with('-') && !word.starts_with("--");
+            if word.starts_with("-m") || word.starts_with("--message=") {
+                text.push(i);
+            }
+            if short && word.ends_with('m') || word == "--message" {
+                text.push(i + 1);
+            }
+        }
+    } else if subcommand == Some("grep")
+        || matches!(binary_name(&words[0]), "grep" | "egrep" | "fgrep" | "rg")
+    {
+        let start = 1 + words.iter().position(|w| git && w == "grep").unwrap_or(0);
+        let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
+        let options = words.get(start..end)?;
+        if let Some(i) = options.iter().position(|w| w == "-e" || w == "--regexp") {
+            text.push(start + i + 1);
+        } else if options.iter().any(|w| {
+            // With these options, the first plain word is a path and not the pattern.
+            w.starts_with("--reg")
+                || w.starts_with("--fil")
+                || w.starts_with('-') && !w.starts_with("--") && w.contains(['e', 'f'])
+        }) {
+            return None;
+        } else {
+            let takes_value = |w: &str| matches!(w, "-A" | "-B" | "-C" | "-m" | "-g" | "-t");
+            let pattern = (start..end).find(|&i| {
+                (words[i] == "-" || !words[i].starts_with('-')) && !takes_value(&words[i - 1])
+            });
+            text.push(pattern.unwrap_or(end + 1));
+        }
+    } else {
+        return None;
+    }
+    let kept = words.iter().enumerate().filter(|(i, _)| !text.contains(i));
+    Some(kept.map(|(_, w)| w.as_str()).collect::<Vec<_>>().join(" "))
+}
+
 /// Checks whether `target` resolves into `.devcode/`, `.git`, or a guard-set file.
 fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     let clean_target = target.trim().trim_matches('\'').trim_matches('"');
@@ -264,7 +330,10 @@ fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     }
 
     let target_path = Path::new(clean_target);
-    if names_devcode_dir(clean_target) || enters_git_dir(target_path) {
+    if names_devcode_dir(clean_target)
+        || enters_git_dir(target_path)
+        || names_credentials(clean_target, root)
+    {
         return true;
     }
 
@@ -503,26 +572,6 @@ fn check_script(
     let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
     let stripped = strip_heredocs(cmd);
-    let unquoted: String = stripped
-        .chars()
-        .filter(|c| !matches!(c, '"' | '\'' | '\\'))
-        .collect();
-    let lowered = unquoted.to_ascii_lowercase();
-    let configured_path = crate::credentials::config_dir().is_ok_and(|dir| {
-        let credential_path = dir.join("credentials.json");
-        // A backslash is an escape in `sh` and a separator in a quoted Windows path.
-        let slashed = stripped.replace(['"', '\''], "").replace('\\', "/");
-        unquoted.contains(&*credential_path.to_string_lossy())
-            || names_config_dir(&lowered, root, &dir)
-            || names_config_dir(&slashed.to_ascii_lowercase(), root, &dir)
-    });
-    if lowered.contains("devcode/credentials")
-        || lowered.contains("devcode/oauth-")
-        || unquoted.contains("DEVCODE_CONFIG_DIR")
-        || configured_path
-    {
-        return CommandCheck::Denied("access to stored credentials is denied".into());
-    }
     let mut nested = extract_shell_heredocs(cmd);
     nested.extend(command_substitutions(&stripped));
     for body in nested {
@@ -535,17 +584,25 @@ fn check_script(
         }
     }
     let mut commands = Vec::new();
+    let mut accessed = String::new();
     for (subcmd, piped) in split_subcommands(&stripped) {
         for part in split_groups(&subcmd) {
             match parse_subcommand(part.trim(), root, guard_set) {
-                Ok(words) => commands.extend(
-                    invoked_commands(&words)
-                        .into_iter()
-                        .map(|words| (words, piped)),
-                ),
+                Ok(words) => {
+                    accessed.push_str(&without_text_args(&words).unwrap_or(part));
+                    accessed.push('\n');
+                    commands.extend(
+                        invoked_commands(&words)
+                            .into_iter()
+                            .map(|words| (words, piped)),
+                    );
+                }
                 Err(denied) => return CommandCheck::Denied(denied),
             }
         }
+    }
+    if names_credentials(&accessed, root) {
+        return CommandCheck::Denied("access to stored credentials is denied".into());
     }
 
     let check_words = |words: Vec<String>, piped: bool| {
@@ -1008,7 +1065,9 @@ fn parse_subcommand(
             idx += 1;
             while idx < bytes.len() {
                 let qb = bytes[idx];
-                if qb == b'\\' && quote == b'"' && idx + 1 < bytes.len() {
+                // Other backslashes stay in the word, as in a quoted Windows path.
+                let escapes = |b: &u8| b"$`\"\\\n".contains(b);
+                if qb == b'\\' && quote == b'"' && bytes.get(idx + 1).is_some_and(escapes) {
                     idx += 1;
                     current_word.push(bytes[idx]);
                 } else if qb == quote {
@@ -1088,6 +1147,16 @@ fn parse_subcommand(
                 ));
             }
 
+            continue;
+        }
+
+        // Another redirection is a word of its own, so its file stays apart from an argument.
+        if b == b'<' || b == b'>' {
+            if !current_word.is_empty() {
+                words.push(into_text(std::mem::take(&mut current_word)));
+            }
+            words.push(char::from(b).to_string());
+            idx += 1;
             continue;
         }
 
