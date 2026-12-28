@@ -542,4 +542,3 @@ Plan: macOS and Linux first; profiles `ask`/`plan`/`build`; provider NVIDIA NIM 
 - DC-010 batched blob writes improved NFR-9: 93.24 ms first, 9.78 ms incremental (`tests/m37_snapshot_perf.rs`). This is inside the target and supersedes the 5.07 s MVP figure.
 - Cold-OS-cache (`purge`) timing was not re-run.
 - PRD §4.0 still marks NFR-9 targets as starting values.
-
