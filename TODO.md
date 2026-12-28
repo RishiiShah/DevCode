@@ -489,7 +489,7 @@ Definition: ATSE-1006-FUTURE §1.0–§4.0. This checklist stays here; the futur
 - [x] T5 Class B empty in v1.
 - [x] T6 RES-009 Windows runtime -> ARCH §6.2.
 - [x] T7 Spec number fixes (Tier 2 300; NFR-6/8 rows).
-- [x] T8 Audit-log truncation anchor (state dir + `refs/devcode/audit-tail`).
+- [x] T8 Audit-log truncation anchor specified (state dir + `refs/devcode/audit-tail`); not implemented, open as A3.
 - [x] T9 Reference catalog upkeep (continue/openhands/stakpak dropped from active study).
 - [x] T10 Implementation language: Rust (PRD FR-6.3).
 - [x] T11 Minisign signing spec (PRD FR-6.4); invented host replaced by placeholders.

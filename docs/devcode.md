@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.18-draft
+REVISION       : 0.4.19-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -246,11 +246,13 @@ Harness state protection:
 - The runtime guard (§6) denies every agent file-tool write, edit, delete, and rename under `.devcode/` in all profiles. This includes symlinks resolved by `realpath`.
 - Each entry carries `prev_entry_sha`, the SHA-256 of the preceding entry.
 
-Truncation anchors (outside the agent-writable tree):
+Status: only the `prev_entry_sha` chain is implemented. It is checked at session start and before finalization. The anchors are deferred (FUTURE F3), so truncation at the end, a changed last entry and a deleted log are not detected yet.
+
+Truncation anchors, planned (outside the agent-writable tree):
 1. **User local state**: `~/.local/state/devcode/anchors/<repo_uuid>.json` on Linux/macOS; `%LOCALAPPDATA%\devcode\anchors\<repo_uuid>.json` on Windows. Fields: `{"repo_uuid", "entry_count", "last_entry_sha", "updated_at"}`.
 2. **Private Git ref**: in a Git workspace, write the latest tail SHA and count to `refs/devcode/audit-tail`. Outside the working tree and index; never touched by agent file tools.
 
-Tamper detection runs at session startup and before finalizing any gate:
+Tamper detection, planned with the anchors, runs at session startup and before finalizing any gate:
 - Log absent or empty while the anchor records `entry_count > 0`: block (`AUDIT_LOG_DELETED`).
 - Entries fewer than `entry_count`: block (`AUDIT_LOG_TRUNCATED`).
 - Any `prev_entry_sha` mismatch, or a final record mismatch with `last_entry_sha`: block (`AUDIT_CHAIN_BROKEN`).
@@ -259,7 +261,7 @@ Limits:
 - macOS and Windows have no OS-level filesystem isolation (§6.1).
 - A shell subprocess can still modify `.devcode/`.
 - The guarantee is tamper-evident, not tamper-proof.
-- Tampering or deletion prevents further automated completions.
+- A broken chain prevents further automated completions. Truncation and deletion do so only once the anchors ship.
 - Shell write policy: §6.4.
 
 ---
