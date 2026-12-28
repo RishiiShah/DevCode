@@ -1041,7 +1041,8 @@ pub(crate) fn provider_secrets(config: &crate::config::Config) -> io::Result<Vec
             }
         }
     }
-    secrets.retain(|secret| !secret.is_empty());
+    // A placeholder such as `x` is no secret, and its redaction would corrupt ordinary text.
+    secrets.retain(|secret| secret.len() >= 8);
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     Ok(secrets)
 }

@@ -237,15 +237,17 @@ fn export_redacts_every_configured_and_stored_secret() {
     )
     .unwrap();
     std::env::set_var("OPENROUTER_API_KEY", "env-key-1");
+    // A placeholder this short would match ordinary text.
+    std::env::set_var("OPENAI_API_KEY", "x");
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(dir.path());
-    s.prompt("a stored-key-1 b stored-key-1-long c oauth-access-1 d oauth-refresh-1 e oauth-client-1 f env-key-1 g")
+    s.prompt("a stored-key-1 b stored-key-1-long c oauth-access-1 d oauth-refresh-1 e oauth-client-1 f env-key-1 g next")
         .unwrap();
     s.export(std::path::Path::new("out.md")).unwrap();
     let text = std::fs::read_to_string(dir.path().join("out.md")).unwrap();
     let r = "[REDACTED]";
     assert!(
-        text.contains(&format!("a {r} b {r} c {r} d {r} e {r} f {r} g")),
+        text.contains(&format!("a {r} b {r} c {r} d {r} e {r} f {r} g next")),
         "{text}"
     );
 }
