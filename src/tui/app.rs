@@ -1162,6 +1162,9 @@ impl App {
             ProgressEvent::Steered { text } => {
                 if let Some(at) = self.queued.iter().position(|q| *q == text) {
                     self.queued.remove(at);
+                } else if self.input == text {
+                    // Esc took the message back after the run had read it.
+                    self.set_input(String::new());
                 }
                 self.items.push(Item::User(text));
             }
@@ -4909,6 +4912,28 @@ mod tests {
             "Esc takes an unread message back"
         );
         assert_eq!(a.input, "oops");
+    }
+
+    #[test]
+    fn steer_taken_back_after_the_run_read_it_is_not_sent_twice() {
+        let mut a = app();
+        a.status = Status::Working { step: 1 };
+        let mut take_back_too_late = |edit: &str| {
+            type_str(&mut a, "use port 3000");
+            a.on_key(key(KeyCode::Enter));
+            // The loop reads the message; its event arrives only after the Esc.
+            a.on_key(key(KeyCode::Esc));
+            type_str(&mut a, edit);
+            a.on_event(Ev::Progress(ProgressEvent::Steered {
+                text: "use port 3000".into(),
+            }));
+            assert_eq!(a.items.last(), Some(&Item::User("use port 3000".into())));
+            let draft = a.input.clone();
+            (draft, a.on_key(key(KeyCode::Enter)).len())
+        };
+        assert_eq!(take_back_too_late(""), (String::new(), 0));
+        // An edited draft is a new message.
+        assert_eq!(take_back_too_late("1"), ("use port 30001".into(), 1));
     }
 
     #[test]
