@@ -19,10 +19,11 @@ fn dim_backdrop(buf: &mut Buffer, area: Rect) {
 }
 
 fn centered(area: Rect, pct_w: u16, pct_h: u16) -> Rect {
-    let w = (area.width * pct_w / 100)
+    let percent = |size: u16, pct: u16| (u32::from(size) * u32::from(pct) / 100) as u16;
+    let w = percent(area.width, pct_w)
         .clamp(32.min(area.width), area.width)
         .min(86);
-    let h = (area.height * pct_h / 100).clamp(10.min(area.height), area.height);
+    let h = percent(area.height, pct_h).clamp(10.min(area.height), area.height);
     Rect::new(
         area.x + (area.width - w) / 2,
         area.y + (area.height - h) / 2,
@@ -1016,6 +1017,14 @@ pub(super) fn draw_modal(frame: &mut Frame, screen: Rect, app: &mut App) {
     );
     draw_detail(frame, body_area, app, body);
     render_footer(frame, footer_area, left_foot, right_foot);
+}
+
+#[cfg(test)]
+#[test]
+fn centered_handles_very_large_terminals() {
+    let area = Rect::new(0, 0, u16::MAX, u16::MAX);
+    let sheet = centered(area, 80, 80);
+    assert_eq!((sheet.width, sheet.height), (86, 52428));
 }
 
 #[cfg(test)]
