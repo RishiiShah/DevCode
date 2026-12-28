@@ -474,10 +474,17 @@ fn main() {
             error.exit();
         }
     };
+    let jsonl = cli.output == Some(OutputFormat::Jsonl);
+    let usage_error = |error: String| -> ! {
+        eprintln!("{error}");
+        if jsonl {
+            emit_jsonl_final_error(&error);
+        }
+        std::process::exit(2);
+    };
     if let Some(dir) = &cli.directory {
         if let Err(error) = std::env::set_current_dir(dir) {
-            eprintln!("cannot enter {}: {error}", dir.display());
-            std::process::exit(2);
+            usage_error(format!("cannot enter {}: {error}", dir.display()));
         }
     }
     if cli.command.is_none() && cli.prompt.as_deref() == Some("-") {
@@ -491,12 +498,10 @@ fn main() {
             Ok(_) => None,
         };
         if let Some(error) = error {
-            eprintln!("{error}");
-            std::process::exit(2);
+            usage_error(error);
         }
         cli.prompt = Some(prompt);
     }
-    let jsonl = cli.output == Some(OutputFormat::Jsonl);
     if cli.prompt.is_none() && cli.command.is_none() && !cli.plain && devcode::tui::available() {
         if let Err(e) = devcode::tui::run(cli) {
             eprintln!("{}", e);

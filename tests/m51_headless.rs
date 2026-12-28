@@ -877,3 +877,23 @@ fn plain_direct_prompt_uses_the_jsonl_exit_codes() {
     let (code, stderr) = run(vec![answer("hello")], "ask", None);
     assert_eq!(code, Some(0), "{stderr}");
 }
+
+#[test]
+fn jsonl_reports_a_bad_directory_and_an_empty_stdin_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    for args in [["-C", "missing", "hello"], ["--profile", "ask", "-"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+            .current_dir(root.path())
+            .args(["--output", "jsonl"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let records = records(&output.stdout);
+        assert_eq!(records.len(), 1, "{args:?}");
+        assert_eq!(records[0]["type"], "final");
+        assert_eq!(records[0]["status"], "failed");
+        assert!(!records[0]["error"].as_str().unwrap().is_empty());
+    }
+}
