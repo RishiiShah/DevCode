@@ -260,6 +260,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
                 pre_state: Vec::new(),
                 post_state: Some(Vec::new()),
                 rollback: Some("unavailable".to_string()),
+                unprotected: Vec::new(),
             };
             save_manifest(root, &step).map_err(ExecutionError::Manifest)?;
             drop(lock);
@@ -580,6 +581,7 @@ fn save_unreconciled(
             pre_state: Vec::new(),
             post_state: Some(Vec::new()),
             rollback: Some("unavailable".to_string()),
+            unprotected: Vec::new(),
         },
     );
     ExecutionError::Recovery {
@@ -592,6 +594,7 @@ fn save_unreconciled(
 }
 
 /// Shared by guarded commands and managed processes. Writes nothing when no path changed.
+/// An unprotected change is saved too, so that rollback can name it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_reconciled_changes(
     root: &Path,
@@ -616,7 +619,7 @@ pub(crate) fn save_reconciled_changes(
         .chain(&rec.deleted)
         .chain(unknown_before.iter().copied())
         .collect();
-    if changed.is_empty() {
+    if changed.is_empty() && rec.unprotected.is_empty() {
         return Ok(());
     }
     let artifacts = crate::gate::ArtifactFilter::new(root);
@@ -649,6 +652,7 @@ pub(crate) fn save_reconciled_changes(
             pre_state,
             post_state: Some(records(snap_after)),
             rollback: None,
+            unprotected: rec.unprotected.clone(),
         },
     )
 }

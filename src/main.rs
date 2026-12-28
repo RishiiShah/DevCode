@@ -565,6 +565,9 @@ fn main() {
             for path in &report.removed_paths {
                 println!("Removed {}", path.display());
             }
+            for path in &report.unprotected_paths {
+                println!("Not protected, left as is: {}", path.display());
+            }
         }
         Ok(RunOutput::Auth(lines)) => {
             for line in lines {

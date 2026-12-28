@@ -246,6 +246,7 @@ fn test_compaction_triggers_at_threshold_and_preserves_pinned_and_test_result() 
         step_id: 4,
         timestamp: 200,
         rollback: None,
+        unprotected: Vec::new(),
         pre_state: vec![PathRecord {
             path: PathBuf::from("src/lib.rs"),
             exists: true,

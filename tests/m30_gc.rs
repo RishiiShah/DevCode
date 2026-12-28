@@ -40,6 +40,7 @@ fn write_manifest(
         pre_state: vec![record(blob)],
         post_state: completed.then(Vec::new),
         rollback: None,
+        unprotected: Vec::new(),
     };
     let path = dir.join(format!("{step}.json"));
     fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();

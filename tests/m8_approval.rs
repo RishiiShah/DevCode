@@ -1693,3 +1693,30 @@ fn new_files_are_rolled_back_although_the_command_changed_an_ignore_file() {
     }
     assert_eq!(fs::read(root.join(".gitignore")).unwrap(), b"/target\n");
 }
+
+#[test]
+fn rollback_reports_the_files_it_leaves_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), "mine.txt\n").unwrap();
+    fs::write(root.join("mine.txt"), "mine").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let mut run = |code: &str, step| {
+        let command = format!("python3 -c '{code}'");
+        execute_guarded_command(root, &command, "left", step, 30, &mut prompt, &mut log).unwrap();
+    };
+    run(r#"open("big.bin","wb").write(b"x" * 11000000)"#, 1);
+    run(r#"open(".gitignore","w").close()"#, 2);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_devcode"))
+        .arg("rollback")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    let expected = "Restored .gitignore\nNot protected, left as is: big.bin\nNot protected, left as is: mine.txt\n";
+    assert_eq!(text, expected);
+}

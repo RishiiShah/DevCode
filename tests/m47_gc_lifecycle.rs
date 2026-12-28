@@ -43,6 +43,7 @@ fn manifest(state: &Path, session: &str, step: usize, blob: &str, complete: bool
             pre_state: vec![record(blob)],
             post_state: complete.then(Vec::new),
             rollback: None,
+            unprotected: Vec::new(),
         })
         .unwrap(),
     )

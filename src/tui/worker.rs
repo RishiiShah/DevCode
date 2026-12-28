@@ -513,6 +513,12 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
                             .iter()
                             .map(|p| format!("removed {}", p.display())),
                     );
+                    lines.extend(
+                        report
+                            .unprotected_paths
+                            .iter()
+                            .map(|p| format!("not protected, left as is: {}", p.display())),
+                    );
                     if lines.is_empty() {
                         lines.push("nothing to restore".into());
                     }

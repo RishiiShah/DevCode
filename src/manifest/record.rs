@@ -35,6 +35,9 @@ pub struct StepManifest {
     pub post_state: Option<Vec<PathRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback: Option<String>,
+    /// Changed paths that rollback does not restore or remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unprotected: Vec<PathBuf>,
 }
 
 impl PathRecord {
@@ -172,6 +175,7 @@ pub fn capture(
         pre_state,
         post_state: None,
         rollback: None,
+        unprotected: Vec::new(),
     };
 
     save_manifest(root, &manifest)?;

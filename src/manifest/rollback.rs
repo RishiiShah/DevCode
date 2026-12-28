@@ -2,7 +2,7 @@ use crate::manifest::blob::{hash_bytes, read_blob};
 use crate::manifest::record::{load_manifest, FileType, StepManifest};
 use crate::manifest::ManifestError;
 use crate::platform::{set_mode, symlink};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -129,6 +129,8 @@ pub fn recover_snapshot(root: &Path, session: &str, step: usize) -> Result<PathB
 pub struct RollbackReport {
     pub restored_paths: Vec<PathBuf>,
     pub removed_paths: Vec<PathBuf>,
+    /// Paths that a step changed without rollback protection. Rollback leaves them as they are.
+    pub unprotected_paths: Vec<PathBuf>,
 }
 
 /// Rolls back session mutations down to target_step (or the entire session if None) in reverse step order.
@@ -215,6 +217,7 @@ fn rollback_locked(
     }
 
     let mut manifests: Vec<StepManifest> = Vec::new();
+    let mut unprotected = BTreeSet::new();
     for &id in &steps_to_rollback {
         let mut m = load_manifest(root, session_id, id)?;
         if m.rollback.as_deref() == Some("unavailable") {
@@ -239,6 +242,7 @@ fn rollback_locked(
         if let Some(post) = &mut m.post_state {
             post.retain(|r| !unknown.contains(&r.path));
         }
+        unprotected.append(&mut m.unprotected.drain(..).collect());
         manifests.push(m);
     }
 
@@ -507,9 +511,14 @@ fn rollback_locked(
         }
     }
 
+    // The record of an earlier step can still cover a path that a later step left unprotected.
+    let covered = |path: &PathBuf| restored_paths.contains(path) || removed_paths.contains(path);
+    unprotected.retain(|path| !covered(path));
+
     Ok(RollbackReport {
         restored_paths,
         removed_paths,
+        unprotected_paths: unprotected.into_iter().collect(),
     })
 }
 
