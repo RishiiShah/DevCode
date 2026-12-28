@@ -851,6 +851,60 @@ fn lexical_guard_checks_nested_scripts() {
     }
 }
 
+#[test]
+fn shell_writes_to_git_hooks_and_config_need_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "echo x > .git/hooks/pre-commit",
+        "echo x >> .GIT/config",
+        "echo x | tee sub/.git/hooks/pre-push",
+        "cp hook.sh .git/hooks/",
+        "bash -c 'echo x > .git/config'",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "ln -s ../../hook.sh .git/hooks/pre-commit",
+        "install -m 755 hook.sh .Git/Hooks/pre-commit",
+        "chmod +x .git/hooks/pre-commit",
+        "dd if=x of=.git/./config",
+        "touch .git/h*/pre-commit",
+        "python3 -c \"open('.git/hooks/pre-commit', 'w').write('x')\"",
+        "cd .git/hooks && cat x",
+        "git config core.hooksPath hooks",
+        "git -C sub config --unset user.name",
+        "git config edit",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "git commit -m 'explain .git/hooks/pre-commit'",
+        "git fetch origin",
+        "git pull --rebase",
+        "git push",
+        "git config user.name",
+        "git config --get-regexp remote url",
+        "git config get user.name",
+        "git config --list",
+        "cat .git/config",
+        "ls -la .git/hooks",
+        "tar czf backup.tgz .git",
+        "touch .github/config",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
+
 #[cfg(unix)]
 fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
     devcode::state::dir(root)

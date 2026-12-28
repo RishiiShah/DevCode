@@ -96,6 +96,33 @@ fn test_devcode_write_denied_case_insensitively() {
 }
 
 #[test]
+fn git_metadata_writes_are_denied() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join(".git/hooks")).unwrap();
+    for path in [
+        ".git",
+        ".git/hooks/pre-commit",
+        ".GIT/config",
+        "src/../.git/config",
+        "vendor/dep/.git/hooks/post-checkout",
+    ] {
+        assert!(
+            matches!(
+                check_write_path(root.path(), Path::new(path)),
+                Err(GuardError::DevcodeAccessDenied { .. })
+            ),
+            "{path}"
+        );
+    }
+    for path in [".gitignore", ".github/workflows/ci.yml", "git/hooks/x"] {
+        assert!(
+            check_write_path(root.path(), Path::new(path)).is_ok(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn test_new_file_in_existing_subdirectory_allowed() {
     let temp_root = tempfile::tempdir().unwrap();
     let sub = temp_root.path().join("src").join("module");

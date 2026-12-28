@@ -1,4 +1,4 @@
-use crate::guard::path::{canonicalize, is_devcode_path};
+use crate::guard::path::{canonicalize, enters_git_dir, is_devcode_path};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -241,18 +241,32 @@ fn names_config_dir(script: &str, root: &Path, dir: &Path) -> bool {
     })
 }
 
-/// Checks whether `target` resolves into `.devcode/` or a guard-set file.
+/// True when `word` holds a path to the hooks or the config of a Git directory.
+fn names_git_hooks_or_config(word: &str) -> bool {
+    word.to_ascii_lowercase()
+        .split(|c: char| c.is_whitespace() || "=:'\"(),".contains(c))
+        .any(|path| {
+            path.split(['/', '\\'])
+                .skip_while(|part| *part != ".git")
+                .skip(1)
+                .any(|part| {
+                    part.starts_with("config") || part == "hooks" || part.contains(['*', '?', '['])
+                })
+        })
+}
+
+/// Checks whether `target` resolves into `.devcode/`, `.git`, or a guard-set file.
 fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     let clean_target = target.trim().trim_matches('\'').trim_matches('"');
     if clean_target.is_empty() {
         return false;
     }
 
-    if names_devcode_dir(clean_target) {
+    let target_path = Path::new(clean_target);
+    if names_devcode_dir(clean_target) || enters_git_dir(target_path) {
         return true;
     }
 
-    let target_path = Path::new(clean_target);
     if is_devcode_path(root, target_path) {
         return true;
     }
@@ -273,6 +287,13 @@ fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     }
 
     if let Ok(canonical_target) = canonicalize(root, target_path) {
+        let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        if canonical_target
+            .strip_prefix(canonical_root)
+            .is_ok_and(enters_git_dir)
+        {
+            return true;
+        }
         for g in guard_set {
             if let Ok(cg) = canonicalize(root, g) {
                 if canonical_target == cg {
@@ -687,10 +708,57 @@ fn check_script(cmd: &str, root: &Path, guard_set: &[PathBuf], depth: usize) -> 
                             "git checkout --: destructive command pattern".to_string(),
                         );
                     }
+                    Some("config") if git_config_writes(&words) => {
+                        return CommandCheck::Ask(
+                            "git config: can set commands that run later".to_string(),
+                        );
+                    }
                     _ => {}
                 }
             }
             _ => {}
+        }
+
+        let args = &words[1..];
+        let enters_git = matches!(bin_name, "cd" | "pushd")
+            && args.iter().any(|arg| enters_git_dir(Path::new(arg)));
+        // The checks above cover the writes of `cp`, `find`, `git` and `sed`.
+        let only_reads = matches!(
+            bin_name,
+            "cat"
+                | "ls"
+                | "head"
+                | "tail"
+                | "less"
+                | "more"
+                | "grep"
+                | "egrep"
+                | "fgrep"
+                | "rg"
+                | "find"
+                | "fd"
+                | "stat"
+                | "file"
+                | "wc"
+                | "diff"
+                | "cmp"
+                | "test"
+                | "["
+                | "[["
+                | "echo"
+                | "printf"
+                | "sed"
+                | "readlink"
+                | "realpath"
+                | "tree"
+                | "du"
+                | "cp"
+                | "git"
+        );
+        if enters_git || !only_reads && args.iter().any(|arg| names_git_hooks_or_config(arg)) {
+            return CommandCheck::Ask(
+                "may change Git hooks or config, which run code later".into(),
+            );
         }
         CommandCheck::Allowed
     };
@@ -882,6 +950,23 @@ fn git_subcommand(words: &[String]) -> Option<&str> {
         return Some(w);
     }
     None
+}
+
+/// True unless `git config` only reads: a `get` or `list` form, or a name without a value.
+fn git_config_writes(words: &[String]) -> bool {
+    let args = || words.iter().skip_while(|w| *w != "config").skip(1);
+    if args().any(|w| w.starts_with("--get") || w == "--list" || w == "-l") {
+        return false;
+    }
+    let mut names = args().filter(|w| !w.starts_with('-'));
+    match names.next().map(String::as_str) {
+        Some("get" | "list") => false,
+        Some("edit") => true,
+        _ => {
+            names.next().is_some()
+                || args().any(|w| w.starts_with("--unset") || w == "--edit" || w == "-e")
+        }
+    }
 }
 
 fn parse_subcommand(

@@ -423,7 +423,7 @@ Reference evidence:
 
 1. **Agent file tools (sanctioned mutation path)**:
    - Agent changes to source, tests, configs (`.devcode.json`, CI scripts, lockfiles), and documentation must use harness file tools.
-   - The guard canonicalizes paths (`realpath`), checks workspace boundaries, excludes `.devcode/`, and persists pre-step bytes in `.devcode/manifests/<session_id>/<step_id>.json` before the edit.
+   - The guard canonicalizes paths (`realpath`), checks workspace boundaries, excludes `.devcode/` and `.git`, and persists pre-step bytes in `.devcode/manifests/<session_id>/<step_id>.json` before the edit.
 2. **Shell subprocesses (`run_command`)**:
    - Authorized for reading, compiling, building, and running test suites.
    - May write derived build directories (`target/`, `build/`, `dist/`, `.cache/`, `node_modules/`, `__pycache__/`) and system temp locations (`/tmp`, `%TEMP%`).
@@ -443,6 +443,9 @@ Reference evidence:
    - Canonicalize redirection targets against the workspace root to defeat symlink traversal and `../` tricks.
 4. **Stored credentials**:
    - Deny a command that names the DevCode config directory or a path in it, also through `~`, a variable, `..`, a glob, or an earlier `cd`.
+5. **Git metadata**:
+   - File tools and shell redirection, `tee`, `cp`, and `mv` cannot write to `.git`, because its hooks and config run code later. The match ignores case.
+   - Ask before a `git config` write, a `cd` into `.git`, and any other command that names `.git` hooks or config and is not a known reader. Other Git commands do not ask.
 
 #### 4. Windows-Specific Shell Write Policy
 

@@ -112,10 +112,22 @@ pub fn deny_devcode(canonical_root: &Path, canonical_path: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Checks that `path` is within `root` and not inside `.devcode/`.
+/// Checks whether a relative path enters Git metadata, whose hooks and config run code later.
+pub(crate) fn enters_git_dir(rel: &Path) -> bool {
+    rel.components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+}
+
+/// Checks that `path` is within `root` and not inside `.devcode/` or `.git`.
 pub fn check_write_path(root: &Path, path: &Path) -> Result<PathBuf, GuardError> {
     let canonical = canonicalize(root, path)?;
     let canonical_root = root.canonicalize().map_err(GuardError::Io)?;
     deny_devcode(&canonical_root, &canonical)?;
+    if canonical
+        .strip_prefix(&canonical_root)
+        .is_ok_and(enters_git_dir)
+    {
+        return Err(GuardError::DevcodeAccessDenied { path: canonical });
+    }
     Ok(canonical)
 }
