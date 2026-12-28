@@ -7,6 +7,7 @@ use super::sse::{
     drive_ureq_response, spawn_http_json, HttpEvent, HttpRetries, RedactTail, SseParser,
 };
 use crate::config::ProviderConfig;
+use crate::credentials::redactable;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -58,6 +59,7 @@ fn cut_short(stop_reason: Option<&str>) -> bool {
 
 impl StreamState {
     fn new(key: &str) -> Self {
+        let key = redactable(key);
         Self {
             tail: RedactTail::new(key),
             reasoning_tail: RedactTail::new(key),

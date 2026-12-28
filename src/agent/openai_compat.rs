@@ -7,6 +7,7 @@ use super::sse::{
     drive_ureq_response, spawn_http_json, HttpEvent, HttpRetries, RedactTail, SseParser,
 };
 use crate::config::ProviderConfig;
+use crate::credentials::redactable;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -331,8 +332,8 @@ impl OpenAiCompat {
                         usage: Usage::default(),
                         finished: false,
                         truncated: false,
-                        redact: RedactTail::new(&active_key),
-                        reasoning_redact: RedactTail::new(&active_key),
+                        redact: RedactTail::new(redactable(&active_key)),
+                        reasoning_redact: RedactTail::new(redactable(&active_key)),
                     };
                     let mut done = false;
                     let mut current = Some(first);

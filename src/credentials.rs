@@ -881,17 +881,23 @@ impl ProviderAuth {
         let Ok(guard) = self.state.lock() else {
             return text.to_owned();
         };
-        let mut out = if guard.secret.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(&guard.secret, "[REDACTED]")
-        };
-        for old in &guard.previous_secrets {
-            if !old.is_empty() {
-                out = out.replace(old, "[REDACTED]");
+        let mut out = text.to_owned();
+        for secret in std::iter::once(&guard.secret).chain(&guard.previous_secrets) {
+            if !redactable(secret).is_empty() {
+                out = out.replace(secret, "[REDACTED]");
             }
         }
         out
+    }
+}
+
+/// Returns `secret`, or an empty text when it is too short to redact. A placeholder such as `x`
+/// is no secret, and its redaction would corrupt ordinary text.
+pub(crate) fn redactable(secret: &str) -> &str {
+    if secret.len() < 8 {
+        ""
+    } else {
+        secret
     }
 }
 
@@ -1041,8 +1047,7 @@ pub(crate) fn provider_secrets(config: &crate::config::Config) -> io::Result<Vec
             }
         }
     }
-    // A placeholder such as `x` is no secret, and its redaction would corrupt ordinary text.
-    secrets.retain(|secret| secret.len() >= 8);
+    secrets.retain(|secret| !redactable(secret).is_empty());
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     Ok(secrets)
 }
@@ -1127,6 +1132,14 @@ pub fn ensure_outside_workspace(root: &Path, dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placeholder_key_is_not_redacted() {
+        let text = "next index";
+        assert_eq!(ProviderAuth::for_test("x", false).redact(text), text);
+        let auth = ProviderAuth::for_test("long-key", false);
+        assert_eq!(auth.redact("a long-key b"), "a [REDACTED] b");
+    }
     use std::sync::Mutex;
 
     enum ScriptedGet {
