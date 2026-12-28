@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.20-draft
+REVISION       : 0.4.21-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -501,6 +501,7 @@ Windows 11 native (x86_64) rules:
 
 **Post-command reconciliation**:
 1. Re-fingerprint the guard set; hash only changed paths. Record created, modified, and deleted paths as the step's post-state.
+   - A file that a new ignore rule hides still exists: compare it as before, never record it as deleted.
    - The blob budget does not stop this step, because the command already ran. Hash new content over the budget without storing it; rollback needs only the post-state hash.
    - If reconciliation still fails (file cap, unreadable file), save the step as `rollback: unavailable` and keep its recovery snapshot. Rollback refuses the step and names `devcode recover`.
 2. If any tracked or guard-set source or configuration file changed, invalidate all prior verification results (PRD Gates 1–5). Assign the batch to Class A and re-run gates.

@@ -5,7 +5,7 @@ use crate::manifest::record::FileType;
 use crate::manifest::ManifestError;
 use ignore::WalkBuilder;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -228,6 +228,38 @@ pub(crate) fn snapshot_after_command(
     take_snapshot(root, Some(before), false)
 }
 
+/// Lists the files from `before` that still exist but that the walk no longer returns, because the
+/// command added an ignore rule. Without them, reconciliation would call them deleted.
+fn hidden_files(
+    root: &Path,
+    before: &GuardSetSnapshot,
+    found: &[(PathBuf, Option<fs::Metadata>)],
+) -> Vec<PathBuf> {
+    let found: HashSet<&Path> = found.iter().map(|(path, _)| path.as_path()).collect();
+    // Compare listed names: a lookup by path follows linked folders and can ignore case.
+    let list = |folder: &Path| -> std::io::Result<HashSet<PathBuf>> {
+        let relative = folder.strip_prefix(root).unwrap_or(folder);
+        if folder.canonicalize()? != root.canonicalize()?.join(relative) {
+            return Ok(HashSet::new());
+        }
+        let entries = fs::read_dir(folder)?;
+        entries.map(|entry| Ok(entry?.path())).collect()
+    };
+    let mut folders: HashMap<PathBuf, HashSet<PathBuf>> = HashMap::new();
+    let known = before.files.keys().chain(before.oversized.keys());
+    let missing = known.map(|path| root.join(path));
+    missing
+        .filter(|path| !found.contains(path.as_path()))
+        .filter(|path| {
+            let folder = path.parent().unwrap_or(root);
+            let names = folders
+                .entry(folder.to_path_buf())
+                .or_insert_with(|| list(folder).unwrap_or_default());
+            names.contains(path)
+        })
+        .collect()
+}
+
 fn take_snapshot(
     root: &Path,
     previous: Option<&GuardSetSnapshot>,
@@ -243,10 +275,18 @@ fn take_snapshot(
     let mut oversized = HashMap::new();
     let mut ignore_rules = HashMap::from([(PathBuf::new(), root_ignore_rules(root))]);
 
+    let mut found = Vec::new();
     for result in builder.build() {
         let entry = result.map_err(|e| ManifestError::Io(std::io::Error::other(e)))?;
+        let meta = entry.metadata().ok();
+        found.push((entry.into_path(), meta));
+    }
+    if let Some(before) = previous.filter(|_| !enforce_blob_budget) {
+        let hidden = hidden_files(root, before, &found);
+        found.extend(hidden.into_iter().map(|path| (path, None)));
+    }
 
-        let path = entry.path();
+    for (path, meta) in &found {
         let rel_path = match path.strip_prefix(root) {
             Ok(r) => r,
             Err(_) => continue,
@@ -260,14 +300,12 @@ fn take_snapshot(
             continue;
         }
 
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => {
-                fs::symlink_metadata(path).map_err(|source| ManifestError::UnreadableFile {
-                    path: rel_path.to_path_buf(),
-                    source,
-                })?
-            }
+        let meta = match meta {
+            Some(m) => m.clone(),
+            None => fs::symlink_metadata(path).map_err(|source| ManifestError::UnreadableFile {
+                path: rel_path.to_path_buf(),
+                source,
+            })?,
         };
 
         if meta.file_type().is_dir() {

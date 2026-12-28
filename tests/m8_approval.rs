@@ -1568,3 +1568,50 @@ fn a_new_file_beside_an_ignore_rule_change_stays_visible_to_the_gate() {
     let new = Path::new("requirements.txt");
     assert!(state.changes.iter().any(|(path, ..)| path == new));
 }
+
+#[test]
+fn a_file_that_a_new_ignore_rule_hides_is_not_deleted() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    let names = [
+        ".gitignore",
+        "sub/same.txt",
+        "sub/edited.txt",
+        "sub/gone.txt",
+        "Case.txt",
+    ];
+    fs::create_dir(root.join("sub")).unwrap();
+    for name in names {
+        fs::write(root.join(name), "").unwrap();
+    }
+    let big = fs::File::create(root.join("sub/big.bin")).unwrap();
+    big.set_len(11_000_000).unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let mut run = |code: &str, step| {
+        let command = format!("python3 -c 'import os; {code}'");
+        execute_guarded_command(root, &command, "hidden", step, 30, &mut prompt, &mut log).unwrap()
+    };
+    let output = run(
+        r#"open(".gitignore","w").write("sub\n"); open("sub/edited.txt","w").write("new"); os.remove("sub/gone.txt")"#,
+        1,
+    );
+    let text = &output.stdout_stderr;
+    assert!(!text.contains("not protected"), "{text}");
+    let changes = output.reconciled.unwrap();
+    let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert_eq!(changes.modified, paths(&[".gitignore", "sub/edited.txt"]));
+    assert_eq!(changes.deleted, paths(&["sub/gone.txt"]));
+    // Where names ignore case, the old name still opens the renamed file.
+    let renamed = run(r#"os.rename("Case.txt","case.txt")"#, 2);
+    assert_eq!(renamed.reconciled.unwrap().deleted, paths(&["Case.txt"]));
+    fs::rename(root.join("case.txt"), root.join("Case.txt")).unwrap();
+    fs::remove_file(devcode::state::dir(root).join("manifests/hidden/2.json")).unwrap();
+
+    devcode::manifest::rollback(root, "hidden", None).unwrap();
+    for name in names {
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"", "{name}");
+    }
+    assert!(root.join("sub/big.bin").exists());
+}
