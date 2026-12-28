@@ -1213,3 +1213,31 @@ fn sed_in_place_option_is_found_in_a_cluster() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn git_checkout_of_paths_needs_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/a.rs"), "").unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "git checkout .",
+        "git restore .",
+        "git checkout src/a.rs",
+        "git checkout HEAD~1 src",
+        "git checkout '*.rs'",
+        "git checkout :/",
+        "git checkout -f main",
+    ] {
+        assert!(matches!(check(cmd), CommandCheck::Ask(_)), "{cmd}");
+    }
+    for cmd in [
+        "git checkout main",
+        "git checkout -b src",
+        "git checkout v1.2.3",
+        "git checkout -",
+        "git switch main",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}

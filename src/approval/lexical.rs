@@ -783,9 +783,9 @@ fn check_script(
                             "git reset --hard: destructive command pattern".to_string(),
                         );
                     }
-                    Some("checkout") if words.iter().any(|w| w == "--") => {
+                    Some("checkout") if git_checkout_discards(&words, root) => {
                         return CommandCheck::Ask(
-                            "git checkout --: destructive command pattern".to_string(),
+                            "git checkout: can discard uncommitted work".to_string(),
                         );
                     }
                     Some("config") if git_config_writes(&words) => {
@@ -1020,6 +1020,20 @@ fn git_subcommand(words: &[String]) -> Option<&str> {
         return Some(w);
     }
     None
+}
+
+/// True when `git checkout` can overwrite work: with a path, a pathspec, or `--force`.
+fn git_checkout_discards(words: &[String], root: &Path) -> bool {
+    let args = words.iter().skip_while(|w| *w != "checkout").skip(1);
+    let new_branch = args
+        .clone()
+        .any(|w| matches!(w.as_str(), "-b" | "-B" | "--orphan"));
+    args.into_iter().any(|w| {
+        matches!(w.as_str(), "--" | "-f" | "--force")
+            || !new_branch
+                && !w.starts_with('-')
+                && (w.starts_with(':') || w.contains('*') || root.join(w).exists())
+    })
 }
 
 /// True unless `git config` only reads: a `get` or `list` form, or a name without a value. Git
