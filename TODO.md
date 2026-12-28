@@ -53,6 +53,8 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - ATSE-1006-FUTURE defines deferred work. This section covers current scope only.
 
+2026-12-28 · Open low-severity fixes (config-dir shell access, `.git` writes, required tasks, nested shell scripts, keyring OAuth order, installer rollback copy, `/rollback` argument, modal overflow, `/export` redaction) and `cargo update` (ARCH §6.4; `tests/m2_guard.rs`, `m8_approval`, `m31_tasks`, `m42_sessions`). `fmt`, `clippy`, tests pass on macOS.
+
 2026-12-25 · Second review fixes: shell `function` bypass, unreadable-manifest dependency gate, running-process dependency check, OAuth client secret, loop-message flag, Windows test lint. `fmt`, `clippy` and tests pass on macOS and Linux ARM64; Windows `clippy` passes by cross-compile.
 
 2026-12-23 · Leftover fixes: created and managed-process dependency checks, cut-reply handling, complete `/help`, plain-mode exit codes, Windows browser opener, three stale files removed. Offline `fmt`, `clippy` and tests pass.
@@ -540,3 +542,4 @@ Plan: macOS and Linux first; profiles `ask`/`plan`/`build`; provider NVIDIA NIM 
 - DC-010 batched blob writes improved NFR-9: 93.24 ms first, 9.78 ms incremental (`tests/m37_snapshot_perf.rs`). This is inside the target and supersedes the 5.07 s MVP figure.
 - Cold-OS-cache (`purge`) timing was not re-run.
 - PRD §4.0 still marks NFR-9 targets as starting values.
+
