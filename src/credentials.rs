@@ -1013,6 +1013,38 @@ pub fn stored_key(dir: &Path, connector: &str) -> io::Result<Option<String>> {
     get_key_in(dir, name, store_mode()?, &OsKeyring)
 }
 
+/// Every provider secret in the environment and in the stores, longest first so that a secret
+/// that contains a shorter one is replaced whole.
+pub(crate) fn provider_secrets(config: &crate::config::Config) -> io::Result<Vec<String>> {
+    let provider = config.provider.as_ref();
+    let mut secrets: Vec<String> = crate::config::PRESETS
+        .iter()
+        .map(|preset| preset.api_key_env)
+        .chain(provider.map(|p| p.api_key_env.as_str()))
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| std::env::var(name).ok())
+        .collect();
+    if let Ok(dir) = config_dir() {
+        secrets.extend(load(&dir)?.into_values());
+        let mut slots = crate::auth::stored_oauth_slots(&dir);
+        slots.extend(provider.and_then(|p| p.connector.as_deref().map(crate::auth::oauth_slot)));
+        for slot in slots {
+            let connector = connector_of(&slot);
+            if !crate::auth::has_oauth_for(&dir, connector) {
+                continue;
+            }
+            if let Some(oauth) = crate::auth::load_oauth_for(&dir, connector)? {
+                secrets.push(oauth.access_token);
+                secrets.extend(oauth.refresh_token);
+                secrets.extend(oauth.client_secret);
+            }
+        }
+    }
+    secrets.retain(|secret| !secret.is_empty());
+    secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    Ok(secrets)
+}
+
 /// Account rows for `/connections` and `auth list` (OpenCode-style source column).
 /// Never includes key material. The selected credential is marked with ` *`.
 /// Named slots (`nim:work`) are `stored`, not custom.

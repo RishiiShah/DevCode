@@ -1272,41 +1272,38 @@ impl Session {
                 "refusing to export into a sensitive path".into(),
             ));
         }
+        let secrets = credentials::provider_secrets(&self.config).map_err(|e| {
+            DevCodeError::Config(format!("cannot read the stored keys to redact: {e}"))
+        })?;
+        let redact = |text: &str| {
+            let text = secrets.iter().fold(text.to_owned(), |text, secret| {
+                text.replace(secret, "[REDACTED]")
+            });
+            self.model().redact_sensitive(&text)
+        };
         let mut body = String::new();
         let mut result_index = 0;
         for message in self.full_history() {
             match message.role {
                 agent::Role::User => {
-                    body.push_str(&format!(
-                        "## User\n\n{}",
-                        self.model().redact_sensitive(&message.content)
-                    ));
+                    body.push_str(&format!("## User\n\n{}", redact(&message.content)));
                     if !message.images.is_empty() {
                         body.push_str(&format!("\n\n[attached {} image(s)]", message.images.len()));
                     }
                     body.push_str("\n\n");
                 }
                 agent::Role::Assistant => {
-                    body.push_str(&format!(
-                        "## Assistant\n\n{}\n",
-                        self.model().redact_sensitive(&message.content)
-                    ));
+                    body.push_str(&format!("## Assistant\n\n{}\n", redact(&message.content)));
                     for call in &message.tool_calls {
                         body.push_str(&format!("\n- Tool call: `{}`\n", call.name));
                     }
                     body.push('\n');
                 }
                 agent::Role::Tool => {
-                    body.push_str(&format!(
-                        "## Tool result\n\n{}\n",
-                        self.model().redact_sensitive(&message.content)
-                    ));
+                    body.push_str(&format!("## Tool result\n\n{}\n", redact(&message.content)));
                     if let Some(result) = self.tool_results.get(result_index) {
                         if let Some(diff) = &result.diff {
-                            body.push_str(&format!(
-                                "\n```diff\n{}```\n",
-                                self.model().redact_sensitive(diff)
-                            ));
+                            body.push_str(&format!("\n```diff\n{}```\n", redact(diff)));
                         }
                     }
                     body.push('\n');

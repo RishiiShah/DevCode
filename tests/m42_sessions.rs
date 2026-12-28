@@ -204,8 +204,55 @@ fn fork_copies_session_and_archived_history_without_replacing_source() {
     );
 }
 
+/// Keeps `export` away from the credentials of the user who runs the tests.
+fn use_temp_config_dir() -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("DEVCODE_CREDENTIALS_STORE", "file");
+        std::env::set_var("DEVCODE_CONFIG_DIR", dir.path());
+        dir
+    })
+    .path()
+}
+
+#[test]
+fn export_redacts_every_configured_and_stored_secret() {
+    let config_dir = use_temp_config_dir();
+    let entries = [
+        ("nim", "stored-key-1"),
+        ("gemini:work", "stored-key-1-long"),
+    ]
+    .map(|(name, key)| (name.to_string(), key.to_string()));
+    devcode::credentials::save(config_dir, &entries.into()).unwrap();
+    devcode::auth::save_oauth_for(
+        config_dir,
+        "custom",
+        &devcode::auth::StoredOAuth {
+            access_token: "oauth-access-1".into(),
+            refresh_token: Some("oauth-refresh-1".into()),
+            client_secret: Some("oauth-client-1".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    std::env::set_var("OPENROUTER_API_KEY", "env-key-1");
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    s.prompt("a stored-key-1 b stored-key-1-long c oauth-access-1 d oauth-refresh-1 e oauth-client-1 f env-key-1 g")
+        .unwrap();
+    s.export(std::path::Path::new("out.md")).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("out.md")).unwrap();
+    let r = "[REDACTED]";
+    assert!(
+        text.contains(&format!("a {r} b {r} c {r} d {r} e {r} f {r} g")),
+        "{text}"
+    );
+}
+
 #[test]
 fn export_never_overwrites_existing_state_or_git_files() {
+    use_temp_config_dir();
     let base = tempfile::tempdir().unwrap();
     let root = base.path().join("worktree");
     let git_common = base.path().join("repo.git");
