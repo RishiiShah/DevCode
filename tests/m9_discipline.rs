@@ -1192,7 +1192,14 @@ fn each_compaction_extends_the_archive() {
         checkpoint: None,
         tasks: None,
     };
-    save_archive_with_turns(dir.path(), "chat", &archived, &[], &[turn.clone()]).unwrap();
+    save_archive_with_turns(
+        dir.path(),
+        "chat",
+        &archived,
+        &[],
+        std::slice::from_ref(&turn),
+    )
+    .unwrap();
     let limits = LoopLimits {
         context_window: Some(2500),
         conversation_id: Some("chat".into()),
