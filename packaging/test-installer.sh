@@ -131,6 +131,10 @@ test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.3'
 sh install.sh --version v0.1.0-beta.4
 test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.3'
 test "$(cat bin/devcode.previous.NOTICES)" = 'Fixture notices'
+# A broken installed binary does not replace the rollback copy either.
+printf '#!/bin/sh\nexit 1\n' > bin/devcode
+sh install.sh --version v0.1.0-beta.4
+test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.3'
 sh install.sh --rollback
 test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.3'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices'

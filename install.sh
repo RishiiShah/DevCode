@@ -145,8 +145,9 @@ main() {
     echo "expected $signed_version, received $reported" >&2
     exit 1
   fi
-  # Reinstalling the same version must not replace the only copy of the version before it.
-  if [ -f "$DEST/devcode" ] && [ "$("$DEST/devcode" --version 2>/dev/null || true)" != "$reported" ]; then
+  # The same version or a broken binary must not replace the only copy of the version before it.
+  if [ -f "$DEST/devcode" ] && installed=$("$DEST/devcode" --version 2>/dev/null) &&
+    [ "$installed" != "$reported" ]; then
     cp -p "$DEST/devcode" "$stage/previous"
     if [ -f "$DEST/devcode.NOTICES" ]; then
       cp -p "$DEST/devcode.NOTICES" "$stage/previous-notices"
