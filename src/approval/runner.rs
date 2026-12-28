@@ -11,6 +11,7 @@ use crate::manifest::snapshot::{
     ReconcileResult,
 };
 use crate::manifest::ManifestError;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, Write};
@@ -451,7 +452,9 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
     tool_log: &mut ToolLog,
     ts: u64,
 ) -> Result<(), String> {
-    let changed = rec.created.iter().chain(&rec.modified);
+    let present = |p: &&PathBuf| root.join(p).symlink_metadata().is_ok();
+    let unprotected = rec.unprotected.iter().filter(present);
+    let changed = rec.created.iter().chain(&rec.modified).chain(unprotected);
     let additions = dependency_additions(root, snap_before, changed, tool_log);
     approve_additions(&additions, prompt, tool_log, ts)
         .map_err(|reason| format!("{reason}; `devcode rollback` undoes the run"))
@@ -600,39 +603,50 @@ pub(crate) fn save_reconciled_changes(
     ts: u64,
     tool_log: &mut ToolLog,
 ) -> Result<(), ManifestError> {
+    // The gate must see these changes, but their earlier content, if any, is unknown.
+    let unknown_before: HashSet<&PathBuf> = rec
+        .unprotected
+        .iter()
+        .filter(|p| snap_after.files.contains_key(*p))
+        .collect();
     let changed: Vec<&PathBuf> = rec
         .created
         .iter()
         .chain(&rec.modified)
         .chain(&rec.deleted)
+        .chain(unknown_before.iter().copied())
         .collect();
-    // A file that shrank below the size cap has no earlier content to restore, but it is a change.
-    let shrunk = rec.unprotected.iter();
-    let shrunk = shrunk.filter(|p| snap_after.files.contains_key(*p));
+    if changed.is_empty() {
+        return Ok(());
+    }
     let artifacts = crate::gate::ArtifactFilter::new(root);
-    for p in changed.iter().copied().chain(shrunk) {
+    for p in &changed {
         if artifacts.is_artifact(p) {
             tool_log.record_generated_artifact(&p.to_string_lossy(), ts);
         } else {
             tool_log.record_command_file_change(&p.to_string_lossy(), ts);
         }
     }
-    if changed.is_empty() {
-        return Ok(());
-    }
-    let records = |snapshot: &GuardSetSnapshot| {
+    let records = |snapshot: &GuardSetSnapshot| -> Vec<PathRecord> {
         changed
             .iter()
             .map(|p| snapshot_record(snapshot, p))
             .collect()
     };
+    let mut pre_state = records(snap_before);
+    for record in &mut pre_state {
+        if unknown_before.contains(&record.path) {
+            record.exists = true;
+            record.file_type = Some(FileType::File);
+        }
+    }
     save_manifest(
         root,
         &StepManifest {
             session_id: session_id.to_string(),
             step_id,
             timestamp: ts,
-            pre_state: records(snap_before),
+            pre_state,
             post_state: Some(records(snap_after)),
             rollback: None,
         },

@@ -49,6 +49,9 @@ pub struct GuardSetSnapshot {
     /// Size and mtime of each file over `MAX_PER_FILE_BYTES`. These files are not protected.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub oversized: HashMap<PathBuf, (u64, u128)>,
+    /// The ignore rules that each walked folder sets, to see which folders got other rules.
+    #[serde(skip)]
+    pub ignore_rules: HashMap<PathBuf, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -56,20 +59,23 @@ pub struct ReconcileResult {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
-    /// Changed files over the size cap, which rollback does not cover.
+    /// Changes that rollback does not cover: files over the size cap, and files that appeared
+    /// where an ignore rule changed, because they can be older than the command.
     pub unprotected: Vec<PathBuf>,
 }
 
 impl ReconcileResult {
     pub(crate) fn unprotected_note(&self) -> Option<String> {
-        let paths: Vec<String> = self
-            .unprotected
-            .iter()
-            .map(|p| crate::platform::slashed(p))
-            .collect();
+        const LISTED: usize = 20;
+        let paths = self.unprotected.iter().take(LISTED);
+        let paths: Vec<String> = paths.map(|p| crate::platform::slashed(p)).collect();
+        let more = match self.unprotected.len().saturating_sub(LISTED) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
         (!paths.is_empty()).then(|| {
             format!(
-                "not protected by rollback (over {} MB): {}",
+                "not protected by rollback (over {} MB, or an ignore rule changed): {}{more}",
                 MAX_PER_FILE_BYTES / (1024 * 1024),
                 paths.join(", ")
             )
@@ -130,6 +136,38 @@ fn guard_set_walker(root: &Path) -> WalkBuilder {
         }
     }
     builder
+}
+
+/// Fingerprints what `guard_set_walker` reads in one folder to decide what it ignores there.
+fn folder_ignore_rules(dir: &Path) -> String {
+    let git = dir.join(".git");
+    let mut rules = format!("{} {}", git.exists(), dir.join(".jj").exists());
+    let mut files = vec![dir.join(".gitignore"), dir.join(".ignore")];
+    if git.is_file() {
+        // A linked worktree keeps its exclude file in the main repository.
+        let line = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+        let pointer = line(&git);
+        let linked = dir.join(pointer.trim().trim_start_matches("gitdir: "));
+        let common = line(&linked.join("commondir"));
+        files.push(linked.join(common.trim()).join("info/exclude"));
+        files.push(git);
+    } else {
+        files.push(git.join("info/exclude"));
+    }
+    for bytes in files.iter().map(fs::read) {
+        rules.push(' ');
+        rules.push_str(&bytes.map(|b| hash_bytes(&b)).unwrap_or_default());
+    }
+    rules
+}
+
+/// The rules of the root also hold those from outside it: parent folders and the global file.
+fn root_ignore_rules(root: &Path) -> String {
+    let absolute = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut rules: Vec<String> = absolute.ancestors().map(folder_ignore_rules).collect();
+    let global = ignore::gitignore::gitconfig_excludes_path().and_then(|path| fs::read(path).ok());
+    rules.extend(global.map(|bytes| hash_bytes(&bytes)));
+    rules.join("\n")
 }
 
 pub(crate) fn excluded_guard_path(rel_path: &Path) -> bool {
@@ -203,6 +241,7 @@ fn take_snapshot(
         .unwrap_or_default();
     let mut pending: Vec<PendingFile> = Vec::new();
     let mut oversized = HashMap::new();
+    let mut ignore_rules = HashMap::from([(PathBuf::new(), root_ignore_rules(root))]);
 
     for result in builder.build() {
         let entry = result.map_err(|e| ManifestError::Io(std::io::Error::other(e)))?;
@@ -232,6 +271,7 @@ fn take_snapshot(
         };
 
         if meta.file_type().is_dir() {
+            ignore_rules.insert(rel_path.to_path_buf(), folder_ignore_rules(path));
             continue;
         }
 
@@ -396,6 +436,7 @@ fn take_snapshot(
         files: current_files,
         total_blob_bytes,
         oversized,
+        ignore_rules,
     })
 }
 
@@ -483,11 +524,25 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
     let mut created = Vec::new();
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
+    let mut revealed = Vec::new();
+    // A folder that the walk did not see before is new, unless a rule above it changed.
+    let changed_rules: std::collections::HashSet<&Path> = after
+        .ignore_rules
+        .iter()
+        .filter(|(dir, rules)| {
+            before
+                .ignore_rules
+                .get(*dir)
+                .is_some_and(|old| old != *rules)
+        })
+        .map(|(dir, _)| dir.as_path())
+        .collect();
 
     for (path, after_fp) in &after.files {
         match before.files.get(path) {
             // It was there before, over the size cap: rollback must not delete it.
             None if before.oversized.contains_key(path) => {}
+            None if path.ancestors().any(|dir| changed_rules.contains(dir)) => revealed.push(path),
             None => created.push(path.clone()),
             Some(before_fp) => {
                 if !content_equal(before_fp, after_fp) {
@@ -507,8 +562,12 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
     let changed = changed.filter(|(path, state)| before.oversized.get(*path) != Some(state));
     let gone = before.oversized.keys();
     let gone = gone.filter(|path| !after.oversized.contains_key(*path));
-    let mut unprotected: Vec<PathBuf> =
-        changed.map(|(path, _)| path).chain(gone).cloned().collect();
+    let mut unprotected: Vec<PathBuf> = changed
+        .map(|(path, _)| path)
+        .chain(gone)
+        .chain(revealed)
+        .cloned()
+        .collect();
 
     unprotected.sort();
     created.sort();

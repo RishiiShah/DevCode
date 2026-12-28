@@ -37,6 +37,14 @@ pub struct StepManifest {
     pub rollback: Option<String>,
 }
 
+impl PathRecord {
+    /// True for a file that could have existed before the step with content that was not saved.
+    /// Rollback leaves it alone.
+    pub(crate) fn content_unknown(&self) -> bool {
+        self.exists && self.file_type == Some(FileType::File) && self.sha256.is_none()
+    }
+}
+
 impl StepManifest {
     /// Values below 1e11 are seconds: as milliseconds they would date from before 1974.
     pub(crate) fn timestamp_ms(&self) -> u64 {

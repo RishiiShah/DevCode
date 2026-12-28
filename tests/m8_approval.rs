@@ -1450,7 +1450,7 @@ fn rollback_keeps_a_file_that_a_command_shrank_below_the_size_cap() {
     let output =
         execute_guarded_command(root, command, "shrunk", 1, 30, &mut prompt, &mut log).unwrap();
     let text = &output.stdout_stderr;
-    assert!(text.ends_with("(over 10 MB): big.bin"), "{text}");
+    assert!(text.ends_with("rule changed): big.bin"), "{text}");
     let changes = output.reconciled.unwrap();
     assert_eq!(changes.created, [PathBuf::from("new.txt")]);
     assert_eq!(changes.modified, [PathBuf::from("small.bin")]);
@@ -1461,4 +1461,109 @@ fn rollback_keeps_a_file_that_a_command_shrank_below_the_size_cap() {
     assert_eq!(fs::read(root.join("big.bin")).unwrap(), b"rest");
     assert_eq!(fs::read(root.join("small.bin")).unwrap(), b"original");
     assert!(!root.join("new.txt").exists());
+}
+
+#[test]
+fn rollback_keeps_files_that_an_ignore_rule_change_revealed() {
+    let write = |path: &str, text: &str| format!("open({path:?},\"w\").write({text:?})");
+    for (name, git, change) in [
+        ("edited rule", true, write(".gitignore", "")),
+        (
+            "removed rule",
+            true,
+            "import os; os.remove(\".gitignore\")".into(),
+        ),
+        ("added rule", true, write("sub/.gitignore", "!mine.txt")),
+        ("ignore file", true, write(".ignore", "!mine.txt")),
+        ("exclude file", true, write(".git/info/exclude", "")),
+        (
+            "removed repository",
+            true,
+            "import shutil; shutil.rmtree(\".git\")".into(),
+        ),
+        (
+            "new repository",
+            false,
+            "import os; os.mkdir(\".git\")".into(),
+        ),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        // Without Git, only the derived directories are ignored.
+        let folder = if git { "sub" } else { "target" };
+        fs::create_dir(root.join(folder)).unwrap();
+        let mine = format!("{folder}/mine.txt");
+        fs::write(root.join(&mine), "user data").unwrap();
+        fs::write(root.join(folder).join("kept.txt"), "").unwrap();
+        if git {
+            init_git_repo(root);
+            let rules = if name == "exclude file" {
+                fs::create_dir_all(root.join(".git/info")).unwrap();
+                ".git/info/exclude"
+            } else {
+                ".gitignore"
+            };
+            fs::write(root.join(rules), "mine.txt\n").unwrap();
+        }
+        let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+        let mut log = ToolLog::new();
+        let command = format!("python3 -c '{change}; {}'", write(&mine, "changed"));
+        let output =
+            execute_guarded_command(root, &command, "revealed", 1, 30, &mut prompt, &mut log)
+                .unwrap_or_else(|e| panic!("case {name}: {e}"));
+        let text = &output.stdout_stderr;
+        assert!(text.contains("not protected"), "case {name}: {text}");
+        assert!(text.contains(&mine), "case {name}: {text}");
+        assert!(log
+            .entries
+            .iter()
+            .any(|e| Path::new(&e.detail) == Path::new(&mine)));
+        // A file outside rollback protection does not block a rollback either.
+        fs::write(root.join(&mine), "edited later").unwrap();
+        devcode::manifest::rollback(root, "revealed", None)
+            .unwrap_or_else(|e| panic!("case {name}: {e}"));
+        let left = fs::read_to_string(root.join(&mine)).unwrap_or_default();
+        assert_eq!(left, "edited later", "case {name}");
+    }
+}
+
+#[test]
+fn a_new_folder_with_its_own_ignore_file_is_still_rolled_back() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let command = "python3 -c 'import os; os.mkdir(\"app\"); open(\"app/.gitignore\",\"w\").write(\"out\"); open(\"app/main.rs\",\"w\").close()'";
+    let output =
+        execute_guarded_command(root, command, "scaffold", 1, 30, &mut prompt, &mut log).unwrap();
+    assert_eq!(output.reconciled.unwrap().created.len(), 2);
+    devcode::manifest::rollback(root, "scaffold", None).unwrap();
+    assert!(!root.join("app/main.rs").exists());
+}
+
+#[test]
+fn a_new_file_beside_an_ignore_rule_change_stays_visible_to_the_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), "out\n").unwrap();
+    let prompt = ApprovalPrompt::new(Cursor::new(b"".to_vec()), Vec::new(), true, true);
+    let tools = devcode::tools::registry_with_context(devcode::tools::MutationContext::new(
+        root.to_path_buf(),
+        devcode::tools::new_session_id(),
+        prompt,
+    ));
+    let command = r#"python3 -c 'open(".gitignore","w").close(); open("requirements.txt","w").write("requests\n")'"#;
+    let refused = tools.execute(&devcode::agent::ToolCall {
+        id: "c1".into(),
+        name: "run_command".into(),
+        arguments: serde_json::json!({ "command": command }).to_string(),
+        thought_signature: None,
+    });
+    let refused = refused.unwrap_err();
+    assert!(refused.contains("dependency addition"), "{refused}");
+    let state = devcode::agent::session::session_state(&tools).unwrap();
+    let new = Path::new("requirements.txt");
+    assert!(state.changes.iter().any(|(path, ..)| path == new));
 }

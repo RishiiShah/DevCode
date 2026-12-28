@@ -394,3 +394,20 @@ fn rollback_keeps_a_file_that_a_process_shrank_below_the_size_cap() {
     assert_eq!(fs::read(root.join("big.bin")).unwrap(), b"rest");
     assert!(!root.join("new.txt").exists());
 }
+
+#[test]
+fn rollback_keeps_a_file_that_a_process_revealed_with_an_ignore_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join(".ignore"), "mine.txt\n").unwrap();
+    fs::write(root.join("mine.txt"), "user data").unwrap();
+    let tools = registry(root, "y\n");
+    let command = "python3 -c 'open(\".ignore\",\"w\").close()'";
+    let error = start(&tools, command, free_port(), 10).unwrap_err();
+    assert!(error.contains("not protected by rollback"), "{error}");
+    assert!(error.contains("mine.txt"), "{error}");
+    devcode::manifest::rollback(root, "managed-test", None).unwrap();
+    let text = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+    assert_eq!(text("mine.txt"), "user data");
+    assert_eq!(text(".ignore"), "mine.txt\n");
+}

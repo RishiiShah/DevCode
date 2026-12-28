@@ -2,6 +2,7 @@ use crate::manifest::blob::{hash_bytes, read_blob};
 use crate::manifest::record::{load_manifest, FileType, StepManifest};
 use crate::manifest::ManifestError;
 use crate::platform::{set_mode, symlink};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -215,7 +216,7 @@ fn rollback_locked(
 
     let mut manifests: Vec<StepManifest> = Vec::new();
     for &id in &steps_to_rollback {
-        let m = load_manifest(root, session_id, id)?;
+        let mut m = load_manifest(root, session_id, id)?;
         if m.rollback.as_deref() == Some("unavailable") {
             let recovery = crate::state::dir(root)
                 .join("recovery")
@@ -231,6 +232,12 @@ fn rollback_locked(
                     format!("step {id} ran under OVERRIDE_NO_SNAPSHOT (rollback: unavailable)")
                 },
             });
+        }
+        let unknown = m.pre_state.iter().filter(|r| r.content_unknown());
+        let unknown: HashSet<PathBuf> = unknown.map(|r| r.path.clone()).collect();
+        m.pre_state.retain(|r| !unknown.contains(&r.path));
+        if let Some(post) = &mut m.post_state {
+            post.retain(|r| !unknown.contains(&r.path));
         }
         manifests.push(m);
     }
