@@ -1720,3 +1720,20 @@ fn rollback_reports_the_files_it_leaves_alone() {
     let expected = "Restored .gitignore\nNot protected, left as is: big.bin\nNot protected, left as is: mine.txt\n";
     assert_eq!(text, expected);
 }
+
+#[test]
+fn a_refused_dependency_in_an_unprotected_file_does_not_promise_a_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), "requirements.txt\n").unwrap();
+    fs::write(root.join("requirements.txt"), "requests\n").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let command = r#"python3 -c 'open(".gitignore","w").close()'"#;
+    let refused = execute_guarded_command(root, command, "refused", 1, 30, &mut prompt, &mut log)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("remove the entry"), "{refused}");
+    assert!(!refused.contains("undoes the run"), "{refused}");
+}

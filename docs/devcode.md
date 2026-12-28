@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.24-draft
+REVISION       : 0.4.25-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -509,7 +509,7 @@ Windows 11 native (x86_64) rules:
    - A file that first appears in the guard set can be older than the command: an ignore rule hid it, it was over the per-file cap, or the command moved it from an ignored or outside path. Report it as unprotected, show it to the gate, and never delete or restore it. `devcode rollback` and `/rollback` list it as left as is.
    - It counts as older if it, or a folder above it, was on disk but outside the guard set before the command, or if its creation or modification time is before the snapshot. The second test also keeps unpacked files that carry an old time. It does not apply to a moved guard-set file, because the snapshot holds its content.
 4. If a created or changed dependency manifest gained a dependency, ask once for the MVP M9 approval and justification after the command. Skip manifests under `node_modules/`, `vendor/`, and `target/`; they belong to other packages.
-   - Without approval or a TTY, report the command as rejected and name the dependency and `devcode rollback`. Keep the changes and the step manifest: an undo would also revert the command's other changes, such as a branch switch.
+   - Without approval or a TTY, report the command as rejected and name the dependency and `devcode rollback`, or tell the user to remove the entry when rollback does not cover the file. Keep the changes and the step manifest: an undo would also revert the command's other changes, such as a branch switch.
    - The gate refuses completion while the unapproved dependency remains in its manifest. `--skip-tests` does not bypass this check.
    - Managed processes follow the same rule when they stop and reconcile. A stop without a prompt (TUI `/stop`) records the dependency as unapproved.
    - Before the gate runs, check the manifests against the pre-start snapshot of each process that still runs. Do not stop the process.

@@ -457,8 +457,16 @@ pub(crate) fn approve_dependency_additions<R: BufRead, W: Write>(
     let unprotected = rec.unprotected.iter().filter(present);
     let changed = rec.created.iter().chain(&rec.modified).chain(unprotected);
     let additions = dependency_additions(root, snap_before, changed, tool_log);
+    let undo = if additions.iter().any(|addition| {
+        let mut unprotected = rec.unprotected.iter();
+        unprotected.any(|path| crate::platform::slashed(path) == addition.name)
+    }) {
+        "remove the entry, because rollback does not cover every listed file"
+    } else {
+        "`devcode rollback` undoes the run"
+    };
     approve_additions(&additions, prompt, tool_log, ts)
-        .map_err(|reason| format!("{reason}; `devcode rollback` undoes the run"))
+        .map_err(|reason| format!("{reason}; {undo}"))
 }
 
 /// The entries that the `changed` manifests gained since `snap_before` and that nobody approved yet.
