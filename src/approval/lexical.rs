@@ -52,12 +52,13 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
     let bytes = line.as_bytes();
     let mut idx = 0;
     let mut quote_state: Option<u8> = None;
+    let mut ansi_c = false;
 
     while idx < bytes.len() {
         let b = bytes[idx];
         if let Some(q) = quote_state {
             cleaned.push(b);
-            if b == b'\\' && q == b'"' && idx + 1 < bytes.len() {
+            if b == b'\\' && (q == b'"' || ansi_c) && idx + 1 < bytes.len() {
                 idx += 1;
                 cleaned.push(bytes[idx]);
             } else if b == q {
@@ -69,6 +70,7 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
 
         if b == b'\'' || b == b'"' {
             quote_state = Some(b);
+            ansi_c = b == b'\'' && cleaned.ends_with(b"$") && !cleaned.ends_with(b"\\$");
             cleaned.push(b);
             idx += 1;
             continue;
@@ -579,6 +581,89 @@ fn find_byte(bytes: &[u8], from: usize, byte: u8) -> usize {
         .unwrap_or(bytes.len())
 }
 
+/// Writes each `$'...'` string as plain quoted text, so that the other lexers read it. Returns
+/// `None` for a string without an end and for an escape that `ansi_c_text` does not decode.
+fn decode_ansi_c(script: &str) -> Option<String> {
+    let bytes = script.as_bytes();
+    let mut out = Vec::new();
+    let mut quoted = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'\'' => i = find_byte(bytes, i + 1, b'\''),
+            b'$' if bytes.get(i + 1) == Some(&b'\'') => {
+                let (text, end) = ansi_c_text(bytes, i + 2)?;
+                out.push(b'\'');
+                for b in text {
+                    match b {
+                        b'\'' => out.extend_from_slice(b"'\"'\"'"),
+                        b => out.push(b),
+                    }
+                }
+                out.push(b'\'');
+                i = end;
+                continue;
+            }
+            _ if starts_comment(bytes, i) => i = find_byte(bytes, i, b'\n') - 1,
+            _ => {}
+        }
+        i = (i + 1).min(bytes.len());
+        out.extend_from_slice(&bytes[start..i]);
+    }
+    Some(into_text(out))
+}
+
+/// Decodes the `$'...'` text that starts at `i`. Returns it with the index after the closing quote,
+/// or `None` for a missing quote, a control character (`\c`), or a Unicode escape.
+fn ansi_c_text(bytes: &[u8], mut i: usize) -> Option<(Vec<u8>, usize)> {
+    let mut text = Vec::new();
+    loop {
+        let b = *bytes.get(i)?;
+        i += 1;
+        if b == b'\'' {
+            // The shell ends the text at a NUL.
+            text.truncate(find_byte(&text, 0, 0));
+            return Some((text, i));
+        }
+        if b != b'\\' {
+            text.push(b);
+            continue;
+        }
+        let escape = *bytes.get(i)?;
+        let (radix, max) = match escape {
+            b'0'..=b'7' => (8, 3),
+            b'x' => (16, 2),
+            _ => (0, 0),
+        };
+        i += usize::from(radix != 8);
+        match escape {
+            _ if radix > 0 => {
+                let digits: Vec<u32> = bytes[i..]
+                    .iter()
+                    .take(max)
+                    .map_while(|b| char::from(*b).to_digit(radix))
+                    .collect();
+                if digits.is_empty() {
+                    return None;
+                }
+                i += digits.len();
+                text.push(digits.iter().fold(0, |n, digit| n * radix + digit) as u8);
+            }
+            b'n' => text.push(b'\n'),
+            b't' => text.push(b'\t'),
+            b'r' => text.push(b'\r'),
+            b'e' | b'E' => text.push(0x1b),
+            b'\\' | b'\'' | b'"' | b'?' => text.push(escape),
+            b'c' | b'u' | b'U' => return None,
+            _ => text.extend([b'\\', escape]),
+        }
+    }
+}
+
 /// Returns the commands in backticks and in double-quoted `$(...)`. `split_groups` covers the
 /// unquoted `$(...)`. The body of a heredoc is quoted as a whole, and its quotes are plain text.
 fn command_substitutions(script: &str, heredoc: bool) -> Vec<String> {
@@ -683,7 +768,6 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
 
 const MAX_SCRIPTS: usize = 64;
 const GIT_WRITE_REASON: &str = "may change Git hooks or config, which run code later";
-const ANSI_C_REASON: &str = "$'...' can hide text behind escapes";
 
 /// Checks `cmd` and the scripts nested in it. A denied part wins over a part that only asks.
 /// `budget` limits the scripts in total, because several readings of one command can each nest.
@@ -699,8 +783,18 @@ fn check_script(
     budget.set(budget.get() - 1);
     let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
-    let stripped = strip_heredocs(cmd);
+    let mut stripped = strip_heredocs(cmd);
     let mut nested = extract_heredoc_scripts(cmd);
+    if stripped.contains("$'") {
+        // A shell without `$'...'`, such as `dash`, ends the string at `\'`. Check that reading too.
+        if stripped.contains("\\'") {
+            nested.push(stripped.replace("$'", "'"));
+        }
+        match decode_ansi_c(&stripped) {
+            Some(decoded) => stripped = decoded,
+            None => verdict = CommandCheck::Ask("$'...' holds text that is not checked".into()),
+        }
+    }
     nested.extend(command_substitutions(&stripped, false));
     for body in nested {
         match check_nested(&body) {
@@ -1266,10 +1360,6 @@ fn parse_subcommand(
 
         if b == b'\'' || b == b'"' {
             let quote = b;
-            let ansi_c = b == b'\'' && current_word.ends_with(b"$");
-            if ansi_c {
-                current_word.pop();
-            }
             idx += 1;
             while idx < bytes.len() {
                 let qb = bytes[idx];
@@ -1278,15 +1368,6 @@ fn parse_subcommand(
                 if qb == b'\\' && quote == b'"' && bytes.get(idx + 1).is_some_and(escapes) {
                     idx += 1;
                     current_word.push(bytes[idx]);
-                } else if qb == b'\\' && ansi_c {
-                    idx += 1;
-                    current_word.push(match bytes.get(idx) {
-                        Some(b'n') => b'\n',
-                        Some(b't') => b'\t',
-                        Some(b'r') => b'\r',
-                        Some(b'\\') => b'\\',
-                        _ => return Err(CommandCheck::Ask(ANSI_C_REASON.into())),
-                    });
                 } else if qb == quote {
                     idx += 1;
                     break;
@@ -1365,9 +1446,6 @@ fn parse_subcommand(
             }
             if names_git_hooks_or_config(&target) {
                 return Err(CommandCheck::Ask(GIT_WRITE_REASON.into()));
-            }
-            if target.contains("$'") {
-                return Err(CommandCheck::Ask(ANSI_C_REASON.into()));
             }
 
             continue;

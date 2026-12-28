@@ -440,7 +440,7 @@ Reference evidence:
    - Block POSIX operators (`>`, `>>`, `&>`, `>|`) targeting `.devcode/` or tracked source files before spawn.
    - Deny direct writers (`cat <<EOF >`, `tee`, `cp`, `mv`) targeting protected paths or source files. Tell the agent to use file tools.
    - Match the command after shell keywords, subshell parentheses, braces, `VAR=` assignments, a leading backslash, and wrappers (`sudo`, `doas`, `env`, `time`, `nohup`, `command`, `builtin`, `exec`, `xargs`, `nice`, `timeout`). This applies to every command pattern in §6.4.
-   - Check nested scripts by the same rules: the `-c` argument of a shell, the `env -S` value, the arguments of `eval`, backticks, and `$(...)`, also in double quotes and in the body of an unquoted heredoc. Ask for each `eval` and `env -S`, for a here-string that feeds a shell, for a `$'...'` string with other escapes than `\n`, `\r`, `\t`, and `\\`, for `case` in a quoted `$(...)`, and when a command holds too many nested scripts to check.
+   - Check nested scripts by the same rules: the `-c` argument of a shell, the `env -S` value, the arguments of `eval`, backticks, and `$(...)`, also in double quotes and in the body of an unquoted heredoc. Ask for each `eval` and `env -S`, for a here-string that feeds a shell, for a `$'...'` string with a `\c` or Unicode escape, for `case` in a quoted `$(...)`, and when a command holds too many nested scripts to check.
 3. **Canonicalization**:
    - Canonicalize redirection targets against the workspace root to defeat symlink traversal and `../` tricks.
 4. **Stored credentials**:
