@@ -1667,3 +1667,29 @@ fn rollback_keeps_a_file_that_a_command_only_moved() {
     assert!(!root.join("renamed.txt").exists());
     assert!(!root.join("new.txt").exists());
 }
+
+#[test]
+fn new_files_are_rolled_back_although_the_command_changed_an_ignore_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), "/target\n").unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    // The last file matches an old rule, but it did not exist either.
+    let command = r##"python3 -c 'import os; open(".gitignore","w").write("# none\n"); open("src/.gitignore","w").close(); open("src/new.rs","w").close(); os.mkdir("target"); open("target/new.o","w").close()'"##;
+    let output =
+        execute_guarded_command(root, command, "rules", 1, 30, &mut prompt, &mut log).unwrap();
+    let new = ["src/.gitignore", "src/new.rs", "target/new.o"];
+    let changes = output.reconciled.unwrap();
+    assert_eq!(changes.created, new.map(PathBuf::from));
+    assert!(changes.unprotected.is_empty());
+
+    devcode::manifest::rollback(root, "rules", None).unwrap();
+    for name in new {
+        assert!(!root.join(name).exists(), "{name}");
+    }
+    assert_eq!(fs::read(root.join(".gitignore")).unwrap(), b"/target\n");
+}

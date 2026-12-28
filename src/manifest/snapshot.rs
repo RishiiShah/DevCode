@@ -49,9 +49,9 @@ pub struct GuardSetSnapshot {
     /// Size and mtime of each file over `MAX_PER_FILE_BYTES`. These files are not protected.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub oversized: HashMap<PathBuf, (u64, u128)>,
-    /// The ignore rules that each walked folder sets, to see which folders got other rules.
+    /// Files and folders on disk that the ignore rules hid. Only the topmost hidden folder is listed.
     #[serde(skip)]
-    pub ignore_rules: HashMap<PathBuf, String>,
+    pub ignored: HashSet<PathBuf>,
     /// When this snapshot was complete, by the clock that stamps files.
     #[serde(skip)]
     pub taken: Option<SystemTime>,
@@ -65,8 +65,8 @@ pub struct ReconcileResult {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
-    /// Changes that rollback does not cover: files over the size cap, files that appeared where
-    /// an ignore rule changed, and files older than the command that it moved here.
+    /// Changes that rollback does not cover: files over the size cap, files that an ignore
+    /// rule hid before, and files older than the command that it moved here.
     pub unprotected: Vec<PathBuf>,
 }
 
@@ -142,38 +142,6 @@ fn guard_set_walker(root: &Path) -> WalkBuilder {
         }
     }
     builder
-}
-
-/// Fingerprints what `guard_set_walker` reads in one folder to decide what it ignores there.
-fn folder_ignore_rules(dir: &Path) -> String {
-    let git = dir.join(".git");
-    let mut rules = format!("{} {}", git.exists(), dir.join(".jj").exists());
-    let mut files = vec![dir.join(".gitignore"), dir.join(".ignore")];
-    if git.is_file() {
-        // A linked worktree keeps its exclude file in the main repository.
-        let line = |path: &Path| fs::read_to_string(path).unwrap_or_default();
-        let pointer = line(&git);
-        let linked = dir.join(pointer.trim().trim_start_matches("gitdir: "));
-        let common = line(&linked.join("commondir"));
-        files.push(linked.join(common.trim()).join("info/exclude"));
-        files.push(git);
-    } else {
-        files.push(git.join("info/exclude"));
-    }
-    for bytes in files.iter().map(fs::read) {
-        rules.push(' ');
-        rules.push_str(&bytes.map(|b| hash_bytes(&b)).unwrap_or_default());
-    }
-    rules
-}
-
-/// The rules of the root also hold those from outside it: parent folders and the global file.
-fn root_ignore_rules(root: &Path) -> String {
-    let absolute = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let mut rules: Vec<String> = absolute.ancestors().map(folder_ignore_rules).collect();
-    let global = ignore::gitignore::gitconfig_excludes_path().and_then(|path| fs::read(path).ok());
-    rules.extend(global.map(|bytes| hash_bytes(&bytes)));
-    rules.join("\n")
 }
 
 pub(crate) fn excluded_guard_path(rel_path: &Path) -> bool {
@@ -266,6 +234,30 @@ fn hidden_files(
         .collect()
 }
 
+/// Lists what each walked folder holds that the walk did not return.
+fn ignored_entries(
+    root: &Path,
+    found: &[(PathBuf, Option<fs::Metadata>)],
+) -> std::io::Result<HashSet<PathBuf>> {
+    let walked: HashSet<&Path> = found.iter().map(|(path, _)| path.as_path()).collect();
+    let is_dir = |meta: &Option<fs::Metadata>| meta.as_ref().is_some_and(|m| m.is_dir());
+    // The root itself can be a link to a folder.
+    let folders = found
+        .iter()
+        .filter(|(path, meta)| path == root || is_dir(meta));
+    let mut ignored = HashSet::new();
+    for (folder, _) in folders {
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            if !walked.contains(path.as_path()) && !excluded_guard_path(relative) {
+                ignored.insert(relative.to_path_buf());
+            }
+        }
+    }
+    Ok(ignored)
+}
+
 /// The current time as the file system stamps it. The system clock can run a few milliseconds ahead
 /// of file times, which would make a file that the command creates look older than the command.
 fn file_clock(root: &Path) -> std::io::Result<SystemTime> {
@@ -297,7 +289,6 @@ fn take_snapshot(
     let mut pending: Vec<PendingFile> = Vec::new();
     let mut oversized = HashMap::new();
     let mut older = HashSet::new();
-    let mut ignore_rules = HashMap::from([(PathBuf::new(), root_ignore_rules(root))]);
 
     let mut found = Vec::new();
     for result in builder.build() {
@@ -309,6 +300,12 @@ fn take_snapshot(
         let hidden = hidden_files(root, before, &found);
         found.extend(hidden.into_iter().map(|path| (path, None)));
     }
+
+    let ignored = if enforce_blob_budget {
+        ignored_entries(root, &found).map_err(ManifestError::Io)?
+    } else {
+        HashSet::new()
+    };
 
     for (path, meta) in &found {
         let rel_path = match path.strip_prefix(root) {
@@ -333,7 +330,6 @@ fn take_snapshot(
         };
 
         if meta.file_type().is_dir() {
-            ignore_rules.insert(rel_path.to_path_buf(), folder_ignore_rules(path));
             continue;
         }
 
@@ -505,7 +501,7 @@ fn take_snapshot(
         files: current_files,
         total_blob_bytes,
         oversized,
-        ignore_rules,
+        ignored,
         taken: Some(file_clock(root).map_err(ManifestError::Storage)?),
         older,
     })
@@ -596,19 +592,6 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
     let mut maybe_older = Vec::new();
-    // A folder that the walk did not see before is new, unless a rule above it changed.
-    let changed_rules: std::collections::HashSet<&Path> = after
-        .ignore_rules
-        .iter()
-        .filter(|(dir, rules)| {
-            before
-                .ignore_rules
-                .get(*dir)
-                .is_some_and(|old| old != *rules)
-        })
-        .map(|(dir, _)| dir.as_path())
-        .collect();
-
     // Rollback restores a deleted file from its saved content, so a moved copy of it can go.
     let content = |fp: &FileFingerprint| (fp.sha256.clone(), fp.symlink_target.clone());
     let gone = before.files.iter();
@@ -619,7 +602,7 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
         match before.files.get(path) {
             // It was there before, over the size cap: rollback must not delete it.
             None if before.oversized.contains_key(path) => {}
-            None if path.ancestors().any(|dir| changed_rules.contains(dir)) => {
+            None if path.ancestors().any(|dir| before.ignored.contains(dir)) => {
                 maybe_older.push(path)
             }
             None if after.older.contains(path) && !saved.contains(&content(after_fp)) => {
