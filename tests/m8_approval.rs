@@ -1275,3 +1275,57 @@ fn config_directory_in_clustered_patterns_and_echo_is_not_an_access() {
         );
     }
 }
+
+#[test]
+fn constructs_that_hide_a_script_are_checked_or_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "eval 'rm -rf .devcode'",
+        "eval rm -rf .devcode",
+        "$'rm' -rf .devcode",
+        "bash -c $'cd a\\nrm -rf .devcode'",
+        "cat <<EOF\nit's $(rm -rf .devcode)\nEOF",
+        "cat <<EOF\n`rm -rf .devcode`\nEOF",
+        "cat <<\\EOF\ntext\nEOF\nrm -rf .devcode",
+        "cat <<E'OF'\ntext\nEOF\nrm -rf .devcode",
+        "cat ~/.config/devcode/x $'\\x41'",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "eval \"$CMD\"",
+        "bash <<< 'rm -rf .devcode'",
+        "sudo sh -s <<<\"rm x\"",
+        "$'\\x72m' -rf x",
+        "echo $'it\\'s'; rm x",
+        "echo x > $'.devcode/x'",
+        "echo \"$(case x in x) rm -rf .devcode;; esac)\"",
+        "cat <<EOF\n$(rm x)\nEOF",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "IFS=$'\\n\\t' read -r a b < f",
+        "sort -t$'\\t' -k2 f",
+        "grep 'end$' f",
+        "git commit -m $'feat: x\\n\\nrm the old path'",
+        "case $x in a) echo b;; esac",
+        "echo \"$(grep case f)\"",
+        "wc -l <<< 'rm x'",
+        "bash -c 'cat' <<< 'rm x'",
+        "cat <<EOF\n$(date) $HOME it's\nEOF",
+        "cat <<'EOF'\n$(rm x)\nEOF",
+        "cat <<\\EOF\n$(rm x)\nEOF",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}

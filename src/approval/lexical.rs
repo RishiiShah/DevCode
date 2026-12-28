@@ -25,7 +25,7 @@ fn strip_heredocs(script: &str) -> String {
         kept_lines.push(cleaned_cmd_line);
         i += 1;
 
-        for (delim, strip_tabs) in heredocs {
+        for (delim, strip_tabs, _) in heredocs {
             while i < lines.len() {
                 let cur = lines[i];
                 i += 1;
@@ -44,7 +44,9 @@ fn strip_heredocs(script: &str) -> String {
     kept_lines.join("\n")
 }
 
-fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
+/// Returns the line without its heredocs, and the delimiter of each heredoc with two flags: tabs are
+/// stripped, and the body is literal.
+fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>) {
     let mut cleaned = Vec::new();
     let mut heredocs = Vec::new();
     let bytes = line.as_bytes();
@@ -97,7 +99,10 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
             }
 
             let mut delim = Vec::new();
+            // A quote or a backslash in the delimiter makes the body literal text.
+            let mut literal = false;
             if idx < bytes.len() && (bytes[idx] == b'\'' || bytes[idx] == b'"') {
+                literal = true;
                 let delim_quote = bytes[idx];
                 idx += 1;
                 while idx < bytes.len() && bytes[idx] != delim_quote {
@@ -122,13 +127,17 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool)>) {
                     {
                         break;
                     }
-                    delim.push(c);
+                    if matches!(c, b'\\' | b'\'' | b'"') {
+                        literal = true;
+                    } else {
+                        delim.push(c);
+                    }
                     idx += 1;
                 }
             }
 
             if !delim.is_empty() {
-                heredocs.push((into_text(delim), strip_tabs));
+                heredocs.push((into_text(delim), strip_tabs, literal));
                 cleaned.push(b' ');
             }
             continue;
@@ -425,8 +434,9 @@ fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
 }
 
 /// Extracts heredoc bodies that feed a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`
-/// so destructive commands hidden in `bash <<'EOF' ... EOF` are still scanned.
-fn extract_shell_heredocs(script: &str) -> Vec<String> {
+/// so destructive commands hidden in `bash <<'EOF' ... EOF` are still scanned. Every other body adds
+/// the substitutions that the shell runs in it.
+fn extract_heredoc_scripts(script: &str) -> Vec<String> {
     let lines: Vec<&str> = script.lines().collect();
     let mut bodies = Vec::new();
     let mut i = 0;
@@ -443,7 +453,7 @@ fn extract_shell_heredocs(script: &str) -> Vec<String> {
             })
         });
         i += 1;
-        for (delim, strip_tabs) in heredocs {
+        for (delim, strip_tabs, literal) in heredocs {
             let mut body = String::new();
             while i < lines.len() {
                 let cur = lines[i];
@@ -458,6 +468,9 @@ fn extract_shell_heredocs(script: &str) -> Vec<String> {
                 }
                 body.push_str(test);
                 body.push('\n');
+            }
+            if !literal {
+                bodies.extend(command_substitutions(&body, true));
             }
             if invokes_shell && !body.trim().is_empty() {
                 bodies.push(body);
@@ -502,16 +515,16 @@ fn find_byte(bytes: &[u8], from: usize, byte: u8) -> usize {
 }
 
 /// Returns the commands in backticks and in double-quoted `$(...)`. `split_groups` covers the
-/// unquoted `$(...)`.
-fn command_substitutions(script: &str) -> Vec<String> {
+/// unquoted `$(...)`. The body of a heredoc is quoted as a whole, and its quotes are plain text.
+fn command_substitutions(script: &str, heredoc: bool) -> Vec<String> {
     let bytes = script.as_bytes();
     let mut bodies = Vec::new();
-    let mut quoted = false;
+    let mut quoted = heredoc;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'\\' => i += 1,
-            b'"' => quoted = !quoted,
+            b'"' if !heredoc => quoted = !quoted,
             b'\'' if !quoted => i = find_byte(bytes, i + 1, b'\''),
             _ if !quoted && starts_comment(bytes, i) => i = find_byte(bytes, i, b'\n'),
             b'`' => {
@@ -578,7 +591,7 @@ fn substitution_end(bytes: &[u8], start: usize) -> usize {
                 i += 1;
             }
             b'\n' => {
-                for (delim, _) in std::mem::take(&mut heredocs) {
+                for (delim, ..) in std::mem::take(&mut heredocs) {
                     let mut line_start = i + 1;
                     while line_start < bytes.len() {
                         let line_end = find_byte(bytes, line_start, b'\n');
@@ -604,6 +617,7 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
 }
 
 const MAX_SCRIPTS: usize = 64;
+const ANSI_C_REASON: &str = "$'...' can hide text behind escapes";
 
 /// Checks `cmd` and the scripts nested in it. A denied part wins over a part that only asks.
 /// `budget` limits the scripts in total, because several readings of one command can each nest.
@@ -620,8 +634,8 @@ fn check_script(
     let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
     let stripped = strip_heredocs(cmd);
-    let mut nested = extract_shell_heredocs(cmd);
-    nested.extend(command_substitutions(&stripped));
+    let mut nested = extract_heredoc_scripts(cmd);
+    nested.extend(command_substitutions(&stripped, false));
     for body in nested {
         match check_nested(&body) {
             denied @ CommandCheck::Denied(_) => return denied,
@@ -659,7 +673,12 @@ fn check_script(
                             .map(|words| (words, piped)),
                     );
                 }
-                Err(denied) => return CommandCheck::Denied(denied),
+                Err(CommandCheck::Ask(reason)) => {
+                    accessed.push_str(&part);
+                    accessed.push('\n');
+                    verdict = CommandCheck::Ask(reason);
+                }
+                Err(denied) => return denied,
             }
         }
     }
@@ -677,6 +696,8 @@ fn check_script(
         verdict = CommandCheck::Ask("reads a directory that holds stored credentials".into());
     }
 
+    // A `)` after a `case` pattern looks like the end of a quoted `$(...)` and cuts the script.
+    let case_is_cut = !commands.iter().any(|(words, _)| words[0] == "esac");
     let check_words = |words: Vec<String>, piped: bool| {
         let bin_name = binary_name(&words[0]);
 
@@ -723,12 +744,18 @@ fn check_script(
                 if let Some(script) = shell_script(&words) {
                     return check_nested(script);
                 }
+                if words.windows(3).any(|w| w.iter().all(|w| w == "<")) {
+                    return CommandCheck::Ask("a shell runs a script from a here-string".into());
+                }
             }
-            "env" => {
-                return match check_nested(&words[1]) {
+            "env" | "eval" => {
+                return match check_nested(&words[1..].join(" ")) {
                     denied @ CommandCheck::Denied(_) => denied,
-                    _ => CommandCheck::Ask("env -S runs a command line held in one string".into()),
+                    _ => CommandCheck::Ask(format!("{bin_name} runs a command line held in text")),
                 };
+            }
+            "case" if case_is_cut => {
+                return CommandCheck::Ask("case in a quoted substitution is not checked".into());
             }
             "tee" => {
                 for arg in words.iter().skip(1) {
@@ -1132,7 +1159,7 @@ fn parse_subcommand(
     subcmd: &str,
     root: &Path,
     guard_set: &[PathBuf],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, CommandCheck> {
     let bytes = subcmd.as_bytes();
     let mut idx = 0;
     let mut words = Vec::new();
@@ -1151,6 +1178,10 @@ fn parse_subcommand(
 
         if b == b'\'' || b == b'"' {
             let quote = b;
+            let ansi_c = b == b'\'' && current_word.ends_with(b"$");
+            if ansi_c {
+                current_word.pop();
+            }
             idx += 1;
             while idx < bytes.len() {
                 let qb = bytes[idx];
@@ -1159,6 +1190,15 @@ fn parse_subcommand(
                 if qb == b'\\' && quote == b'"' && bytes.get(idx + 1).is_some_and(escapes) {
                     idx += 1;
                     current_word.push(bytes[idx]);
+                } else if qb == b'\\' && ansi_c {
+                    idx += 1;
+                    current_word.push(match bytes.get(idx) {
+                        Some(b'n') => b'\n',
+                        Some(b't') => b'\t',
+                        Some(b'r') => b'\r',
+                        Some(b'\\') => b'\\',
+                        _ => return Err(CommandCheck::Ask(ANSI_C_REASON.into())),
+                    });
                 } else if qb == quote {
                     idx += 1;
                     break;
@@ -1230,10 +1270,13 @@ fn parse_subcommand(
                 && target.chars().all(|c| c.is_ascii_digit() || c == '-');
 
             if !is_fd_dup && is_protected_path(&target, root, guard_set) {
-                return Err(format!(
+                return Err(CommandCheck::Denied(format!(
                     "Redirection to protected path '{}' denied. Use file tools instead.",
                     target
-                ));
+                )));
+            }
+            if target.contains("$'") {
+                return Err(CommandCheck::Ask(ANSI_C_REASON.into()));
             }
 
             continue;
