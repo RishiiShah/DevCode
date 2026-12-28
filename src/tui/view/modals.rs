@@ -859,7 +859,12 @@ fn help_sheet_lines() -> Vec<Line<'static>> {
         ),
         row("Esc", key_style, "Clear the draft or cancel the run"),
         row("Esc Esc", key_style, "Rewind when idle with no draft"),
-        row("Ctrl-C  Ctrl-D", key_style, "Cancel the run or quit"),
+        row(
+            "Ctrl-C",
+            key_style,
+            "Clear the draft, cancel the run, or press twice to quit",
+        ),
+        row("Ctrl-D", key_style, "Quit when idle with no draft"),
         row(
             "PgUp/PgDn  Ctrl-End",
             key_style,
@@ -1040,7 +1045,8 @@ fn help_sheet_documents_the_main_shortcuts() {
         "Ctrl-V",
         "Ctrl-G",
         "Ctrl-C",
-        "Ctrl-D",
+        "Clear the draft, cancel the run, or press twice to quit",
+        "Quit when idle with no draft",
         "Esc Esc",
     ] {
         assert!(
