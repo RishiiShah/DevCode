@@ -347,7 +347,56 @@ fn without_text_args(words: &[String]) -> Option<String> {
             }
         }
         if text.is_empty() {
-            let takes_value = |w: &str| matches!(w, "-A" | "-B" | "-C" | "-m" | "-g" | "-t");
+            // A flag that takes no value must not be here, or its path would pass as the pattern.
+            let both = [
+                "-A",
+                "-B",
+                "-C",
+                "-m",
+                "-g",
+                "-t",
+                "-d",
+                "--after-context",
+                "--before-context",
+                "--binary-files",
+                "--devices",
+                "--directories",
+                "--exclude",
+                "--exclude-dir",
+                "--exclude-from",
+                "--include",
+                "--label",
+                "--max-count",
+                "--max-depth",
+                "--threads",
+            ];
+            let only_rg = [
+                "-E",
+                "-M",
+                "-T",
+                "-j",
+                "-r",
+                "--color",
+                "--colors",
+                "--context",
+                "--context-separator",
+                "--encoding",
+                "--engine",
+                "--glob",
+                "--iglob",
+                "--ignore-file",
+                "--max-columns",
+                "--max-filesize",
+                "--path-separator",
+                "--replace",
+                "--sort",
+                "--sortr",
+                "--type",
+                "--type-add",
+                "--type-not",
+            ];
+            let rg = binary_name(&words[0]) == "rg";
+            let takes_value = |w: &str| both.contains(&w) || rg && only_rg.contains(&w);
             let pattern = (start..end).find(|&i| {
                 (words[i] == "-" || !words[i].starts_with('-')) && !takes_value(&words[i - 1])
             });
@@ -1508,6 +1557,9 @@ mod tests {
             "rsync -a $HOME/ host:x",
             "zip -r x.zip ../..",
             "grep -r t /",
+            "rg --type rust t /",
+            "grep -r --color t /",
+            "grep -rE t /",
         ] {
             assert!(reads(cmd), "{cmd}");
         }
@@ -1523,6 +1575,11 @@ mod tests {
             "tar xzf x.tgz -C ~",
             "tar czf ~/x.tgz .",
             "grep -r t ~/.config/git",
+            "rg --type rust '/' src",
+            "rg --sort path '/' src",
+            "rg --max-count 1 / src",
+            "rg --color never -T js / src",
+            "grep -rn --exclude-dir target --include '*.rs' / src",
         ] {
             assert!(!reads(cmd), "{cmd}");
         }
