@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.17-draft
+REVISION       : 0.4.18-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -440,6 +440,8 @@ Reference evidence:
    - Match the command after shell keywords, subshell parentheses, braces, `VAR=` assignments, a leading backslash, and wrappers (`sudo`, `doas`, `env`, `time`, `nohup`, `command`, `builtin`, `exec`, `xargs`, `nice`, `timeout`). This applies to every command pattern in §6.4.
 3. **Canonicalization**:
    - Canonicalize redirection targets against the workspace root to defeat symlink traversal and `../` tricks.
+4. **Stored credentials**:
+   - Deny a command that names the DevCode config directory or a path in it, also through `~`, a variable, `..`, a glob, or an earlier `cd`.
 
 #### 4. Windows-Specific Shell Write Policy
 

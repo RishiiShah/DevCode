@@ -151,6 +151,96 @@ fn names_devcode_dir(path: &str) -> bool {
         .any(|c| c.eq_ignore_ascii_case(".devcode"))
 }
 
+/// Splits a path into its components and resolves `..` by name. A drive is `c`, as in `/c/`.
+fn path_parts(base: &[String], path: &str) -> Vec<String> {
+    let path = path.strip_prefix("//?/").unwrap_or(path);
+    let absolute = path.starts_with('/') || path.get(1..3) == Some(":/");
+    let mut parts = if absolute { Vec::new() } else { base.to_vec() };
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part.trim_end_matches(':').to_string()),
+        }
+    }
+    parts
+}
+
+/// True when `script` names DevCode's config directory `dir` or a path in it, also through `~`, a
+/// variable, `..`, a glob, or an earlier `cd`. `script` is lowercase and has no quotes.
+fn names_config_dir(script: &str, root: &Path, dir: &Path) -> bool {
+    let lower = |path: &str| path.replace('\\', "/").to_ascii_lowercase();
+    let flat = script.replace(['{', '}'], "");
+    let named = |path: &str| {
+        flat.match_indices(path).any(|(i, _)| {
+            !flat[i + path.len()..]
+                .starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    };
+    if [
+        ".config/devcode",
+        "$xdg_config_home/devcode",
+        "$appdata/devcode",
+        "appdata/roaming/devcode",
+    ]
+    .into_iter()
+    .any(named)
+    {
+        return true;
+    }
+
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
+    let home = lower(&home.unwrap_or_default());
+    let mut expanded = script.replace("${home}", &home).replace("$home", &home);
+    for name in ["XDG_CONFIG_HOME", "APPDATA"] {
+        if let Ok(value) = std::env::var(name) {
+            let name = name.to_ascii_lowercase();
+            expanded = expanded
+                .replace(&format!("${{{name}}}"), &lower(&value))
+                .replace(&format!("${name}"), &lower(&value));
+        }
+    }
+    let root_parts = path_parts(&[], &lower(&root.to_string_lossy()));
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    [dir.to_path_buf(), canonical].into_iter().any(|dir| {
+        let dir = lower(&dir.to_string_lossy());
+        let dir_parts = path_parts(&root_parts, &dir);
+        // Every workspace path would match a config directory that holds the workspace.
+        if root_parts.starts_with(&dir_parts) {
+            return false;
+        }
+        let mut cwd = root_parts.clone();
+        let mut after_cd = false;
+        named(&dir)
+            || expanded
+                .split(|c: char| c.is_whitespace() || ";|&<>()=`".contains(c))
+                .filter(|word| !word.is_empty())
+                .any(|word| {
+                    let word = word.trim_start_matches('@');
+                    let parts = match word.strip_prefix('~') {
+                        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                            path_parts(&cwd, &format!("{home}{rest}"))
+                        }
+                        _ => path_parts(&cwd, word),
+                    };
+                    let inside = parts.len() >= dir_parts.len()
+                        && parts.iter().zip(&dir_parts).all(|(part, name)| {
+                            part == name
+                                || part.contains(['*', '?', '[', '{'])
+                                    && globset::Glob::new(part)
+                                        .is_ok_and(|g| g.compile_matcher().is_match(name))
+                        });
+                    if after_cd && !word.starts_with('-') {
+                        cwd = parts;
+                    }
+                    after_cd = matches!(word, "cd" | "pushd") || after_cd && word.starts_with('-');
+                    inside
+                })
+    })
+}
+
 /// Checks whether `target` resolves into `.devcode/` or a guard-set file.
 fn is_protected_path(target: &str, root: &Path, guard_set: &[PathBuf]) -> bool {
     let clean_target = target.trim().trim_matches('\'').trim_matches('"');
@@ -246,12 +336,14 @@ pub fn check_shell_command(cmd: &str, root: &Path, guard_set: &[PathBuf]) -> Com
         .filter(|c| !matches!(c, '"' | '\'' | '\\'))
         .collect();
     let lowered = unquoted.to_ascii_lowercase();
-    let credential_path = crate::credentials::config_dir()
-        .ok()
-        .map(|dir| dir.join("credentials.json"));
-    let configured_path = credential_path
-        .as_ref()
-        .is_some_and(|path| unquoted.contains(&*path.to_string_lossy()));
+    let configured_path = crate::credentials::config_dir().is_ok_and(|dir| {
+        let credential_path = dir.join("credentials.json");
+        // A backslash is an escape in `sh` and a separator in a quoted Windows path.
+        let slashed = stripped.replace(['"', '\''], "").replace('\\', "/");
+        unquoted.contains(&*credential_path.to_string_lossy())
+            || names_config_dir(&lowered, root, &dir)
+            || names_config_dir(&slashed.to_ascii_lowercase(), root, &dir)
+    });
     if lowered.contains("devcode/credentials")
         || lowered.contains("devcode/oauth-")
         || unquoted.contains("DEVCODE_CONFIG_DIR")
@@ -840,4 +932,44 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
     }
 
     subcmds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_dir_is_found_through_other_spellings() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let (root, dir) = (base.join("work/repo"), base.join("conf/keys"));
+        let base = base
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        for cmd in [
+            "cat BASE/conf/keys/*",
+            "ls BASE/conf/keys",
+            "cat BASE/conf/k*/x",
+            "cat BASE/c?nf/{keys,other}/x",
+            "cat BASE//conf/./other/../keys/x",
+            "cat ../../conf/keys/x",
+            "cd BASE/conf && cat keys/x",
+            "cd ..; cd ../conf; cat [k]eys/x",
+            "tar --directory=BASE/conf/keys -c .",
+        ] {
+            let cmd = cmd.replace("BASE", &base);
+            assert!(names_config_dir(&cmd, &root, &dir), "{cmd}");
+        }
+        for cmd in [
+            "cat keys/x",
+            "cat BASE/conf/keyset",
+            "ls BASE/conf",
+            "cat */*/*",
+        ] {
+            let cmd = cmd.replace("BASE", &base);
+            assert!(!names_config_dir(&cmd, &root, &dir), "{cmd}");
+        }
+        assert!(!names_config_dir("cat src/x", &dir.join("repo"), &dir));
+    }
 }

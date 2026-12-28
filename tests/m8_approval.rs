@@ -762,6 +762,37 @@ fn lexical_guard_blocks_low_severity_bypasses_s1_to_s7() {
     assert_eq!(check("ls 2>&1"), CommandCheck::Allowed);
 }
 
+#[test]
+fn lexical_guard_denies_the_config_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "cat ~/.config/devcode/*",
+        "ls ~/.config/devcode",
+        "cat $HOME/.config/devcode/cred*",
+        "cat \"${HOME}\"/.config/DevCode/x",
+        "cp -r ~/.config/dev\\code /tmp/x",
+        "cat $XDG_CONFIG_HOME/devcode/*",
+        "tar cf - ${XDG_CONFIG_HOME:-~/.config}/devcode",
+        "cat \"$APPDATA\\devcode\\credentials.json\"",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "cat ~/.config/git/config",
+        "ls ~/.config/devcode-other",
+        "cat src/devcode/*",
+        "ls *",
+        "cat .devcode/audit.log",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
+
 #[cfg(unix)]
 fn manifest_path(root: &Path, session: &str, step: usize) -> PathBuf {
     devcode::state::dir(root)
