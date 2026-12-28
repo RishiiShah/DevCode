@@ -137,3 +137,42 @@ fn cli_continue_and_resume_flags() {
     let r = Cli::try_parse_from(["devcode", "--resume", "abc"]).unwrap();
     assert_eq!(r.resume.as_deref(), Some("abc"));
 }
+
+#[test]
+fn continue_warns_about_a_newer_unreadable_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let folder = devcode::state::dir(dir.path()).join("conversations");
+    let broken = folder.join("broken.json");
+    let run = || {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_devcode"))
+            .current_dir(dir.path())
+            .env("DEVCODE_CONFIG_DIR", settings.path())
+            .env("DEVCODE_CREDENTIALS_STORE", "file")
+            .args(["--plain", "--continue"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let age = |secs| {
+        let when = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+        let file = std::fs::File::options().write(true).open(&broken).unwrap();
+        file.set_modified(when).unwrap();
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&broken, "{").unwrap();
+    let stderr = run();
+    assert!(stderr.contains("no saved conversation"), "{stderr}");
+    assert!(stderr.contains("broken.json"), "{stderr}");
+
+    let messages = [Message::user("hello")];
+    devcode::conversation::save(dir.path(), "good", "hello", &messages).unwrap();
+    age(3600);
+    assert!(
+        !run().contains("broken.json"),
+        "an older file changes nothing"
+    );
+    std::fs::write(&broken, "{").unwrap();
+    assert!(run().contains("broken.json"));
+}

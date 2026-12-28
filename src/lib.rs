@@ -823,13 +823,20 @@ impl Session {
                 .first()
                 .map(|s| s.id.clone())
                 .ok_or_else(|| {
-                    DevCodeError::Config("no saved conversation in this folder".into())
+                    let skipped = conversation::skipped_newer(&self.root, None);
+                    let skipped = skipped.map(|s| format!("; {s}")).unwrap_or_default();
+                    DevCodeError::Config(format!("no saved conversation in this folder{skipped}"))
                 })?
         } else {
             id.to_string()
         };
         self.restore_conversation(&id, false)?;
         Ok(self.history.clone())
+    }
+
+    /// Unreadable conversations that are newer than the current one.
+    pub fn skipped_conversations(&self) -> Option<String> {
+        conversation::skipped_newer(&self.root, Some(&self.conversation))
     }
 
     fn restore_conversation(&mut self, id: &str, fork: bool) -> Result<(), DevCodeError> {
@@ -1845,7 +1852,11 @@ pub fn run_with_runtime(
     session.progress = progress;
     if cli.continue_last || cli.resume.is_some() {
         // Plain mode has no picker, so a bare `--resume` takes the latest, like `--continue`.
-        session.resume(cli.resume.as_deref().unwrap_or(""))?;
+        let id = cli.resume.as_deref().unwrap_or("");
+        session.resume(id)?;
+        if let Some(skipped) = session.skipped_conversations().filter(|_| id.is_empty()) {
+            eprintln!("{skipped}");
+        }
     }
     match cli.prompt {
         Some(prompt) => session.prompt(&prompt).map(Box::new).map(RunOutput::Prompt),

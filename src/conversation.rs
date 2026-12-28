@@ -383,6 +383,25 @@ pub fn diagnostics(root: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// Names the unreadable conversations saved after `picked`. Without this, choosing the latest
+/// conversation would skip them without notice.
+pub fn skipped_newer(root: &Path, picked: Option<&str>) -> Option<String> {
+    let folder = dir(root);
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let picked = picked.and_then(|id| modified(&folder.join(format!("{id}.json"))));
+    let skipped: Vec<String> = diagnostics(root)
+        .into_iter()
+        .filter(|(path, _)| path.parent() == Some(&folder) && modified(path) >= picked)
+        .map(|(path, error)| format!("{}: {error}", path.display()))
+        .collect();
+    (!skipped.is_empty()).then(|| {
+        format!(
+            "skipped newer unreadable conversation: {}",
+            skipped.join("; ")
+        )
+    })
+}
+
 /// Formats saved conversations as a parent-child tree for `/tree`.
 /// Orphaned forks (whose parent was deleted or pruned) promote to root level.
 pub fn tree_rows(summaries: &[Summary], active_id: &str) -> Vec<(String, String)> {

@@ -367,6 +367,9 @@ fn handle(session: &mut Session, cli: &Cli, cmd: Cmd, events: &Sender<Ev>) {
         Cmd::Resume(id) => match session.resume(&id) {
             Ok(messages) => {
                 show_conversation(session, messages, events);
+                if let Some(skipped) = session.skipped_conversations().filter(|_| id.is_empty()) {
+                    let _ = events.send(Ev::Info(vec![skipped]));
+                }
             }
             Err(e) => {
                 let _ = events.send(Ev::Failed(e.to_string()));
