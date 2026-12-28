@@ -2770,7 +2770,15 @@ impl App {
                 if busy {
                     return busy_block(&mut self.items);
                 }
-                let step = arg.and_then(|s| s.parse().ok());
+                let step = match arg.map(|s| s.parse().map_err(|_| s)).transpose() {
+                    Ok(step) => step,
+                    Err(bad) => {
+                        self.items.push(Item::Error(format!(
+                            "invalid step '{bad}'. usage: /rollback [STEP]"
+                        )));
+                        return Vec::new();
+                    }
+                };
                 self.modal = Some(Modal::ConfirmRollback { step });
                 Vec::new()
             }
@@ -3587,6 +3595,21 @@ mod tests {
         assert!(matches!(
             &a.on_key(key(KeyCode::Char('y')))[..],
             [Action::Send(Cmd::Rollback(None))]
+        ));
+    }
+
+    #[test]
+    fn rollback_rejects_an_invalid_step() {
+        let mut a = app();
+        type_str(&mut a, "/rollback 2a");
+        assert!(a.on_key(key(KeyCode::Enter)).is_empty());
+        assert!(a.modal.is_none());
+        assert!(matches!(a.items.last(), Some(Item::Error(e)) if e.contains("2a")));
+        type_str(&mut a, "/rollback 2");
+        a.on_key(key(KeyCode::Enter));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::ConfirmRollback { step: Some(2) })
         ));
     }
 
