@@ -261,6 +261,14 @@ fn gc_dir_with_mode(
         }
         for session in seen_sessions {
             let dir = manifests_dir.join(session);
+            // A crash between write and rename leaves the temporary file behind.
+            for path in read_entries(&dir)?.iter().map(fs::DirEntry::path) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let temporary = name.starts_with('.') && name.contains(".tmp");
+                if temporary && is_aged(&path, now, retention_secs) {
+                    let _ = fs::remove_file(&path);
+                }
+            }
             if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
                 let _ = fs::remove_dir(&dir);
             }

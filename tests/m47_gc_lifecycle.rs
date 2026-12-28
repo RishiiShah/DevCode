@@ -218,3 +218,28 @@ fn corrupt_metadata_blocks_gc_before_any_manifest_or_blob_removal() {
         assert!(bad_file.exists());
     }
 }
+
+#[test]
+fn gc_removes_only_aged_temporary_manifest_files() {
+    let state = tempfile::tempdir().unwrap();
+    let kept = manifest(state.path(), "session", 1, "blob", true);
+    let dir = kept.parent().unwrap();
+    let file = |name: &str, age_secs| {
+        let path = dir.join(name);
+        fs::write(&path, "0").unwrap();
+        age(&path, age_secs);
+        path
+    };
+    let old = [
+        file(".2.json.tmp.99.123", 30 * DAY),
+        file(".pruned_through.99.tmp", 30 * DAY),
+    ];
+    let marker = file(".pruned_through", 30 * DAY);
+    let fresh = file(".3.json.tmp.99.456", DAY);
+
+    gc_dir_dry_run(state.path(), NOW, RETENTION_SECS).unwrap();
+    assert!(old.iter().all(|path| path.exists()));
+    gc_dir(state.path(), NOW, RETENTION_SECS).unwrap();
+    assert!(!old.iter().any(|path| path.exists()));
+    assert!(kept.exists() && marker.exists() && fresh.exists());
+}
