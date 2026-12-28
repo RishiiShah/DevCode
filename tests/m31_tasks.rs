@@ -1,9 +1,11 @@
+use devcode::agent::Tool;
 use devcode::agent::{
     run_agent_with_config, ExitReason, LoopLimits, Model, ModelError, Request, Response,
     ScriptedModel, ToolCall, Usage,
 };
 use devcode::approval::ApprovalPrompt;
 use devcode::config::Config;
+use devcode::discipline::tasks::{TaskTracker, UpdateTasksTool};
 use devcode::discipline::{TaskItem, TaskStatus};
 use devcode::tools::{registry_with_context, MutationContext};
 use devcode::{Profile, Session};
@@ -289,4 +291,30 @@ fn user_can_steer_and_modify_tasks() {
 
     session.remove_task("u1").unwrap();
     assert!(session.tasks().is_empty());
+}
+
+#[test]
+fn model_cannot_drop_an_unfinished_required_task() {
+    let tracker = TaskTracker::new();
+    let tool = UpdateTasksTool::new(tracker.clone());
+    let update = |args: serde_json::Value| tool.execute(&args.to_string());
+    update(json!({"tasks": [
+        {"id": "t1", "title": "Fix bug", "status": "in_progress"},
+        {"id": "t2", "title": "Polish", "status": "pending", "required": false}
+    ]}))
+    .unwrap();
+    for args in [
+        json!({"remove": ["t1"]}),
+        json!({"replace": true}),
+        json!({"replace": true, "tasks": [{"id": "t9", "title": "Other", "status": "completed"}]}),
+        json!({"tasks": [{"id": "t1", "title": "Fix bug", "status": "pending", "required": false}]}),
+    ] {
+        let err = update(args.clone()).unwrap_err();
+        assert!(err.contains("t1"), "{args}: {err}");
+        assert_eq!(tracker.snapshot().items.len(), 2, "{args}");
+        assert!(tracker.snapshot().items[0].required, "{args}");
+    }
+    update(json!({"remove": ["t2"]})).unwrap();
+    update(json!({"update": {"id": "t1", "status": "completed"}, "remove": ["t1"]})).unwrap();
+    assert!(tracker.snapshot().is_empty());
 }

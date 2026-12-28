@@ -124,9 +124,15 @@ impl TaskList {
     }
 
     /// Applies an `update_tasks` JSON payload; shared by live tool execution and rewind replay.
+    /// After an error the list can be partly changed. The live tool discards it then.
     pub fn apply_update_json(&mut self, arguments: &str) -> Result<(), String> {
         let args: UpdateTasksArgs =
             serde_json::from_str(arguments).map_err(|e| format!("invalid arguments json: {e}"))?;
+        let required: Vec<String> = self
+            .unfinished_required()
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
         if args.replace {
             self.items.clear();
         }
@@ -141,8 +147,20 @@ impl TaskList {
                 return Err(format!("unknown task id '{}'", patch.id));
             }
         }
+        let dropped = required.into_iter().find(|id| {
+            let task = self.items.iter().find(|t| t.id == *id);
+            task.is_none_or(|t| {
+                t.status != TaskStatus::Completed && (!t.required || args.remove.contains(id))
+            })
+        });
         for id in args.remove {
             self.remove(&id);
+        }
+        // Checked last, so that replaying a session saved before this rule still applies it whole.
+        if let Some(id) = dropped {
+            return Err(format!(
+                "required task '{id}' is unfinished; complete it, or ask the user to remove it"
+            ));
         }
         Ok(())
     }
