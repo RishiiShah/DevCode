@@ -1464,7 +1464,7 @@ fn rollback_keeps_a_file_that_a_command_shrank_below_the_size_cap() {
     let output =
         execute_guarded_command(root, command, "shrunk", 1, 30, &mut prompt, &mut log).unwrap();
     let text = &output.stdout_stderr;
-    assert!(text.ends_with("rule changed): big.bin"), "{text}");
+    assert!(text.ends_with("older than the command): big.bin"), "{text}");
     let changes = output.reconciled.unwrap();
     assert_eq!(changes.created, [PathBuf::from("new.txt")]);
     assert_eq!(changes.modified, [PathBuf::from("small.bin")]);
@@ -1627,4 +1627,43 @@ fn a_file_that_a_new_ignore_rule_hides_is_not_deleted() {
         assert_eq!(fs::read(root.join(name)).unwrap(), b"", "{name}");
     }
     assert!(root.join("sub/big.bin").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn rollback_keeps_a_file_that_a_command_only_moved() {
+    let temp = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    init_git_repo(root);
+    fs::write(root.join(".gitignore"), "notes.local\nprivate\n").unwrap();
+    fs::write(root.join("tracked.txt"), "tracked").unwrap();
+    fs::write(root.join("notes.local"), "mine").unwrap();
+    fs::create_dir(root.join("private")).unwrap();
+    fs::write(root.join("private/deep.txt"), "mine").unwrap();
+    fs::write(elsewhere.path().join("outside.txt"), "mine").unwrap();
+    // Some file systems stamp files with a clock that ticks only every few milliseconds.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let outside = elsewhere.path().join("outside.txt");
+    let command = format!(
+        r#"python3 -c 'import os, shutil; os.rename("notes.local","notes.moved"); os.rename("private","public"); shutil.move("{}","outside.txt"); os.rename("tracked.txt","renamed.txt"); open("new.txt","w").write("new")'"#,
+        outside.display()
+    );
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let output =
+        execute_guarded_command(root, &command, "moved", 1, 30, &mut prompt, &mut log).unwrap();
+    let kept = ["notes.moved", "outside.txt", "public/deep.txt"];
+    let changes = output.reconciled.unwrap();
+    assert_eq!(changes.unprotected, kept.map(PathBuf::from));
+
+    devcode::manifest::rollback(root, "moved", None).unwrap();
+    for name in kept {
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"mine", "{name}");
+    }
+    // The content of a protected file is saved, so its new name can go.
+    assert_eq!(fs::read(root.join("tracked.txt")).unwrap(), b"tracked");
+    assert!(!root.join("renamed.txt").exists());
+    assert!(!root.join("new.txt").exists());
 }

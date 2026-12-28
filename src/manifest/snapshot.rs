@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_GUARD_SET_FILES: usize = 5_000;
 pub const MAX_TOTAL_BLOB_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
@@ -52,6 +52,12 @@ pub struct GuardSetSnapshot {
     /// The ignore rules that each walked folder sets, to see which folders got other rules.
     #[serde(skip)]
     pub ignore_rules: HashMap<PathBuf, String>,
+    /// When this snapshot was complete, by the clock that stamps files.
+    #[serde(skip)]
+    pub taken: Option<SystemTime>,
+    /// Files that are not in the previous snapshot but are older than it.
+    #[serde(skip)]
+    pub older: HashSet<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -59,8 +65,8 @@ pub struct ReconcileResult {
     pub created: Vec<PathBuf>,
     pub modified: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
-    /// Changes that rollback does not cover: files over the size cap, and files that appeared
-    /// where an ignore rule changed, because they can be older than the command.
+    /// Changes that rollback does not cover: files over the size cap, files that appeared where
+    /// an ignore rule changed, and files older than the command that it moved here.
     pub unprotected: Vec<PathBuf>,
 }
 
@@ -75,7 +81,7 @@ impl ReconcileResult {
         };
         (!paths.is_empty()).then(|| {
             format!(
-                "not protected by rollback (over {} MB, or an ignore rule changed): {}{more}",
+                "not protected by rollback (over {} MB, or possibly older than the command): {}{more}",
                 MAX_PER_FILE_BYTES / (1024 * 1024),
                 paths.join(", ")
             )
@@ -260,6 +266,23 @@ fn hidden_files(
         .collect()
 }
 
+/// The current time as the file system stamps it. The system clock can run a few milliseconds ahead
+/// of file times, which would make a file that the command creates look older than the command.
+fn file_clock(root: &Path) -> std::io::Result<SystemTime> {
+    let state = crate::state::dir(root);
+    fs::create_dir_all(&state)?;
+    let probe = state.join(".clock");
+    fs::write(&probe, "0")?;
+    fs::metadata(&probe)?.modified()
+}
+
+/// A move keeps the creation and modification times. A copy or an unpacked archive can keep the
+/// modification time too; it counts as older, because the original can be gone.
+fn older_than(meta: &fs::Metadata, time: SystemTime) -> bool {
+    let times = [meta.created(), meta.modified()];
+    times.into_iter().flatten().any(|stamp| stamp < time)
+}
+
 fn take_snapshot(
     root: &Path,
     previous: Option<&GuardSetSnapshot>,
@@ -273,6 +296,7 @@ fn take_snapshot(
         .unwrap_or_default();
     let mut pending: Vec<PendingFile> = Vec::new();
     let mut oversized = HashMap::new();
+    let mut older = HashSet::new();
     let mut ignore_rules = HashMap::from([(PathBuf::new(), root_ignore_rules(root))]);
 
     let mut found = Vec::new();
@@ -324,6 +348,13 @@ fn take_snapshot(
                 "guard set exceeded file count ceiling of {}",
                 MAX_GUARD_SET_FILES
             )));
+        }
+
+        if let Some(before) = previous {
+            let new = !before.files.contains_key(rel_path);
+            if new && before.taken.is_some_and(|time| older_than(&meta, time)) {
+                older.insert(rel_path.to_path_buf());
+            }
         }
 
         let size = meta.len();
@@ -475,6 +506,8 @@ fn take_snapshot(
         total_blob_bytes,
         oversized,
         ignore_rules,
+        taken: Some(file_clock(root).map_err(ManifestError::Storage)?),
+        older,
     })
 }
 
@@ -562,7 +595,7 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
     let mut created = Vec::new();
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
-    let mut revealed = Vec::new();
+    let mut maybe_older = Vec::new();
     // A folder that the walk did not see before is new, unless a rule above it changed.
     let changed_rules: std::collections::HashSet<&Path> = after
         .ignore_rules
@@ -576,11 +609,22 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
         .map(|(dir, _)| dir.as_path())
         .collect();
 
+    // Rollback restores a deleted file from its saved content, so a moved copy of it can go.
+    let content = |fp: &FileFingerprint| (fp.sha256.clone(), fp.symlink_target.clone());
+    let gone = before.files.iter();
+    let gone = gone.filter(|(path, _)| !after.files.contains_key(*path));
+    let saved: HashSet<_> = gone.map(|(_, fp)| content(fp)).collect();
+
     for (path, after_fp) in &after.files {
         match before.files.get(path) {
             // It was there before, over the size cap: rollback must not delete it.
             None if before.oversized.contains_key(path) => {}
-            None if path.ancestors().any(|dir| changed_rules.contains(dir)) => revealed.push(path),
+            None if path.ancestors().any(|dir| changed_rules.contains(dir)) => {
+                maybe_older.push(path)
+            }
+            None if after.older.contains(path) && !saved.contains(&content(after_fp)) => {
+                maybe_older.push(path)
+            }
             None => created.push(path.clone()),
             Some(before_fp) => {
                 if !content_equal(before_fp, after_fp) {
@@ -603,7 +647,7 @@ pub fn reconcile(before: &GuardSetSnapshot, after: &GuardSetSnapshot) -> Reconci
     let mut unprotected: Vec<PathBuf> = changed
         .map(|(path, _)| path)
         .chain(gone)
-        .chain(revealed)
+        .chain(maybe_older)
         .cloned()
         .collect();
 
