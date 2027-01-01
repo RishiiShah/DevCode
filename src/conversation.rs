@@ -110,10 +110,6 @@ pub fn archive_path(root: &Path, id: &str) -> PathBuf {
     dir(root).join("archive").join(format!("{id}.json"))
 }
 
-pub fn save_archive(root: &Path, id: &str, messages: &[Message]) -> std::io::Result<PathBuf> {
-    save_archive_with_turns(root, id, messages, &[], &[])
-}
-
 pub fn save_archive_with_turns(
     root: &Path,
     id: &str,

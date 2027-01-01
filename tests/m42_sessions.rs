@@ -187,7 +187,7 @@ fn fork_copies_session_and_archived_history_without_replacing_source() {
 
     conversation::save(root, "source", "short", &[Message::user("summary")]).unwrap();
     let full = vec![Message::user("prior"), Message::assistant("answer", vec![])];
-    conversation::save_archive(root, "source", &full).unwrap();
+    conversation::save_archive_with_turns(root, "source", &full, &[], &[]).unwrap();
     let mut active = session(root);
     let id = active.fork("source").unwrap();
     assert_eq!(active.full_history(), full);
@@ -625,7 +625,8 @@ fn saved_chat_and_archive_are_owner_only() {
     let root = tempfile::tempdir().unwrap();
     let messages = [Message::user("private")];
     conversation::save(root.path(), "chat", "title", &messages).unwrap();
-    let archive = conversation::save_archive(root.path(), "chat", &messages).unwrap();
+    let archive =
+        conversation::save_archive_with_turns(root.path(), "chat", &messages, &[], &[]).unwrap();
     for path in [conversation::path(root.path(), "chat").unwrap(), archive] {
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
     }
@@ -639,7 +640,8 @@ fn reading_legacy_chats_repairs_permissions_without_following_links() {
     let messages = [Message::user("private")];
     conversation::save(root.path(), "chat", "title", &messages).unwrap();
     let chat = conversation::path(root.path(), "chat").unwrap();
-    let archive = conversation::save_archive(root.path(), "chat", &messages).unwrap();
+    let archive =
+        conversation::save_archive_with_turns(root.path(), "chat", &messages, &[], &[]).unwrap();
     for path in [&chat, &archive] {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
