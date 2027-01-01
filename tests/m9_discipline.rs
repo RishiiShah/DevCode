@@ -510,6 +510,45 @@ fn compaction_answers_tool_calls_it_could_not_retain() {
 }
 
 #[test]
+fn tokens_that_the_provider_counted_can_start_a_compaction() {
+    let reply = |reported: u64, last: bool| {
+        Ok(devcode::agent::Response {
+            text: Some("x".into()),
+            tool_calls: if last {
+                Vec::new()
+            } else {
+                vec![ToolCall {
+                    id: format!("c{reported}"),
+                    name: "missing_tool".into(),
+                    arguments: "{}".into(),
+                    thought_signature: None,
+                }]
+            },
+            usage: devcode::agent::Usage::reported(reported, 1),
+        })
+    };
+    let compactions = |reported: u64| {
+        let model =
+            devcode::agent::ScriptedModel::new(vec![reply(reported, false), reply(1, true)]);
+        let limits = devcode::agent::LoopLimits {
+            context_window: Some(100_000),
+            ..Default::default()
+        };
+        devcode::agent::run_agent_loop(
+            devcode::profile::Profile::Ask,
+            &model,
+            &devcode::agent::ToolRegistry::new(),
+            "go",
+            &limits,
+        )
+        .unwrap()
+        .compactions
+    };
+    assert_eq!(compactions(10), 0);
+    assert_eq!(compactions(95_000), 1);
+}
+
+#[test]
 fn compaction_cooldown_skips_the_step_right_after_compaction() {
     assert!(compaction_due(5, None, 800, 1000));
     assert!(!compaction_due(6, Some(5), 900, 1000));
