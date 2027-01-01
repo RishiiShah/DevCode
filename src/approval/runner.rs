@@ -693,7 +693,7 @@ pub fn apply_guarded_file_edit<R: BufRead, W: Write>(
         Err(e) => return Err(ExecutionError::Io(e)),
     };
 
-    if old_content == new_content {
+    if old_content == new_content && full_path.exists() {
         return Ok(true);
     }
 

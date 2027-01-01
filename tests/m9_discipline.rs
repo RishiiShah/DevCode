@@ -1230,3 +1230,37 @@ fn each_compaction_extends_the_archive() {
     assert!(has("c1") && has("c2"), "{} messages", messages.len());
     assert_eq!(turns, [turn]);
 }
+
+#[test]
+fn writing_an_empty_new_file_creates_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let scope = ScopeContract::new();
+    DeclareScopeTool::new(scope.clone())
+        .execute(r#"{"files":["pkg/__init__.py"],"reason":"new package"}"#)
+        .unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut summary = TaskSummary::default();
+    let mut write = |step| {
+        apply_disciplined_file_edit(
+            root,
+            Path::new("pkg/__init__.py"),
+            "",
+            "empty",
+            step,
+            &scope,
+            &mut prompt,
+            &mut ToolLog::new(),
+            &mut summary,
+        )
+        .unwrap()
+    };
+    assert!(write(1));
+    let path = root.join("pkg/__init__.py");
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    // Writing the same content again changes nothing.
+    assert!(write(2));
+    assert_eq!(summary.files_edited, 1);
+    devcode::manifest::rollback(root, "empty", None).unwrap();
+    assert!(!path.exists());
+}
