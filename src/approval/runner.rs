@@ -5,7 +5,9 @@ use crate::gate::tool_log::{ToolLog, UNREADABLE_MANIFEST};
 use crate::guard::path::check_write_path;
 use crate::guard::process::{run_command, RunResult, DEFAULT_OUT_CAP};
 use crate::guard::GuardError;
-use crate::manifest::record::{capture, save_manifest, FileType, PathRecord, StepManifest};
+use crate::manifest::record::{
+    capture, publish_snapshot, save_manifest, FileType, PathRecord, StepManifest,
+};
 use crate::manifest::snapshot::{
     reconcile, snapshot_after_command, snapshot_guard_set, FileFingerprint, GuardSetSnapshot,
     ReconcileResult,
@@ -294,15 +296,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
     let recovery_dir = crate::state::dir(root).join("recovery").join(session_id);
     fs::create_dir_all(&recovery_dir).map_err(ExecutionError::Io)?;
     let recovery_path = recovery_dir.join(format!("{step_id}.json"));
-    let mut recovery = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&recovery_path)
-        .map_err(ExecutionError::Io)?;
-    serde_json::to_writer(&mut recovery, &snap_before)
-        .map_err(|e| ExecutionError::Io(std::io::Error::other(e)))?;
-    recovery.sync_all().map_err(ExecutionError::Io)?;
-    crate::conversation::sync_directory(&recovery_dir).map_err(ExecutionError::Io)?;
+    publish_snapshot(&recovery_path, &snap_before).map_err(ExecutionError::Io)?;
     drop(before_lock);
 
     let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel).map_err(|e| {

@@ -79,6 +79,10 @@ pub fn run(cli: Cli) -> Result<(), DevCodeError> {
     if let Some(note) = session.legacy_state_note() {
         app.items.push(crate::tui::app::Item::Info(note));
     }
+    if let Some(error) = session.cleanup_error() {
+        app.items
+            .push(crate::tui::app::Item::Error(error.to_string()));
+    }
     app.context_window = session.context_window();
     app.context_source = session.context_window_source();
     if let Some(items) = session.statusline() {

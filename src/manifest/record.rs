@@ -242,6 +242,29 @@ pub fn save_manifest(root: &Path, manifest: &StepManifest) -> Result<(), Manifes
     Ok(())
 }
 
+/// Publishes a complete new snapshot file, or none: a crash leaves only a hidden temporary file,
+/// which garbage collection skips. Fails when `path` exists.
+pub(crate) fn publish_snapshot(
+    path: &Path,
+    snapshot: &super::GuardSetSnapshot,
+) -> std::io::Result<()> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!(".{name}.tmp.{}.{nanos}", std::process::id()));
+    let json = serde_json::to_vec(snapshot)?;
+    let mut file = fs::File::create_new(&temp)?;
+    let written = file.write_all(&json).and_then(|()| file.sync_all());
+    drop(file);
+    // Unlike a rename, a link never replaces recovery data that another step or session holds.
+    let published = written.and_then(|()| fs::hard_link(&temp, path));
+    let _ = fs::remove_file(&temp);
+    published?;
+    crate::conversation::sync_directory(path.parent().unwrap_or_else(|| Path::new("")))
+}
+
 pub fn load_manifest(
     root: &Path,
     session_id: &str,
@@ -273,4 +296,20 @@ pub fn load_manifest(
         });
     }
     Ok(manifest)
+}
+
+#[test]
+fn a_published_snapshot_is_complete_and_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("1.json");
+    let mut snapshot = super::GuardSetSnapshot::default();
+    publish_snapshot(&path, &snapshot).unwrap();
+    let first = fs::read(&path).unwrap();
+    serde_json::from_slice::<super::GuardSetSnapshot>(&first).unwrap();
+
+    snapshot.total_blob_bytes = 7;
+    let error = publish_snapshot(&path, &snapshot).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&path).unwrap(), first);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

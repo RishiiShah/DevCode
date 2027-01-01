@@ -259,8 +259,8 @@ fn gc_dir_with_mode(
                 report.blobs_kept += 1;
             }
         }
-        for session in seen_sessions {
-            let dir = manifests_dir.join(session);
+        let sessions = seen_sessions.iter().map(|name| manifests_dir.join(name));
+        for dir in sessions.chain(read_dirs(&recovery_dir)?) {
             // A crash between write and rename leaves the temporary file behind.
             for path in read_entries(&dir)?.iter().map(fs::DirEntry::path) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();

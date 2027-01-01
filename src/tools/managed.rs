@@ -492,20 +492,17 @@ fn start(
     let before_lock = StateLock::shared(root).map_err(execution_error)?;
     let before = snapshot_guard_set(root, None).map_err(execution_error)?;
     // Another session, running or crashed, can hold recovery data here: take the next free id.
-    let (id, before_path, mut f) = loop {
+    let (id, before_path) = loop {
         processes.next_id += 1;
         let id = format!("proc-{}", processes.next_id);
         let path = dir.join(format!("{id}.before.json"));
-        match File::create_new(&path) {
-            Ok(file) => break (id, path, file),
+        match crate::manifest::record::publish_snapshot(&path, &before) {
+            Ok(()) => break (id, path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(execution_error(e)),
         }
     };
     let log_path = dir.join(format!("{id}.log"));
-    serde_json::to_writer(&mut f, &before).map_err(execution_error)?;
-    f.sync_all().map_err(execution_error)?;
-    crate::conversation::sync_directory(&dir).map_err(execution_error)?;
     drop(before_lock);
 
     let pre_existing_listener = port_open(args.port);

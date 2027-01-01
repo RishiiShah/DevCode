@@ -231,7 +231,13 @@ fn gc_removes_only_aged_temporary_manifest_files() {
         age(&path, age_secs);
         path
     };
+    let recovery_dir = state.path().join("recovery/session");
+    fs::create_dir_all(&recovery_dir).unwrap();
+    let old_recovery = recovery_dir.join(".4.json.tmp.99.789");
+    fs::write(&old_recovery, "{").unwrap();
+    age(&old_recovery, 30 * DAY);
     let old = [
+        old_recovery,
         file(".2.json.tmp.99.123", 30 * DAY),
         file(".pruned_through.99.tmp", 30 * DAY),
     ];

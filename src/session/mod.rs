@@ -52,6 +52,7 @@ pub struct Session {
     branched_at_turn: Option<usize>,
     /// Aligned per-user-turn snapshots (message index, manifest checkpoint, pre-turn tasks).
     turn_snapshots: Vec<TurnSnapshot>,
+    cleanup_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -111,6 +112,7 @@ impl Session {
             parent_id: None,
             branched_at_turn: None,
             turn_snapshots: Vec::new(),
+            cleanup_error: None,
         }
     }
     pub fn prompt(&mut self, prompt: &str) -> Result<agent::LoopResult, DevCodeError> {
@@ -534,6 +536,11 @@ impl Session {
         state::legacy_state_note(&self.root, &state::dir(&self.root))
     }
 
+    /// Why the cleanup of old state stopped at startup.
+    pub fn cleanup_error(&self) -> Option<&str> {
+        self.cleanup_error.as_deref()
+    }
+
     pub fn statusline(&self) -> Option<Vec<String>> {
         let dir = credentials::config_dir().ok()?;
         settings::load_user_settings(&dir).ok()?.statusline
@@ -715,7 +722,7 @@ where
     W: std::io::Write + Send + 'static,
 {
     let root = std::env::current_dir().map_err(|e| DevCodeError::Config(e.to_string()))?;
-    let _ = manifest::gc(&root);
+    let cleanup_error = collect_garbage(&root);
     let config = resolve_config(&root, cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
     let tools = tools::registry_with_context(tools::MutationContext::new(
         root.clone(),
@@ -725,7 +732,14 @@ where
     let mut session = Session::deferred(root, config, cli.profile, tools);
     session.trace = cli.trace;
     session.skip_tests = cli.skip_tests;
+    session.cleanup_error = cleanup_error;
     Ok(session)
+}
+
+/// Removes expired state at startup. A failure does not stop the session; the frontend reports it.
+fn collect_garbage(root: &std::path::Path) -> Option<String> {
+    let error = manifest::gc(root).err()?;
+    Some(format!("state cleanup stopped: {error}"))
 }
 
 pub enum RunOutput {
@@ -783,7 +797,9 @@ pub fn run_with_runtime(
         .map_err(|e| DevCodeError::Config(e.to_string()))?;
         return Ok(RunOutput::Auth(vec![report.summary()]));
     }
-    let _ = manifest::gc(&root);
+    if let Some(error) = collect_garbage(&root) {
+        eprintln!("{error}");
+    }
     let config = resolve_config(&root, &cli).map_err(|e| DevCodeError::Config(e.to_string()))?;
     let mut approval_prompt = approval::terminal_prompt(cli.yes);
     if cli.output == Some(cli::OutputFormat::Jsonl) {
