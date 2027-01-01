@@ -96,6 +96,23 @@ fn failed_post_snapshot_preserves_recovery_data() {
     assert!(devcode::manifest::recover_snapshot(temp.path(), "recovery", 1).is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_socket_in_the_workspace_does_not_block_commands() {
+    // A socket path has a short length limit, which the default temp folder of macOS can exceed.
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    fs::write(temp.path().join("a"), "original").unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(temp.path().join("s")).unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b""), Vec::new(), true, true);
+    let mut log = ToolLog::new();
+    let cmd = "mkfifo p && python3 -c 'open(\"a\", \"w\").write(\"changed\")'";
+    let result =
+        execute_guarded_command(temp.path(), cmd, "socket", 1, 10, &mut prompt, &mut log).unwrap();
+    assert_eq!(result.exit_code, Some(0), "{}", result.stdout_stderr);
+    devcode::manifest::rollback(temp.path(), "socket", None).unwrap();
+    assert_eq!(fs::read(temp.path().join("a")).unwrap(), b"original");
+}
+
 #[test]
 fn find_delete_is_reconciled_and_rolled_back() {
     let temp = tempfile::tempdir().unwrap();

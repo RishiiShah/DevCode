@@ -132,7 +132,7 @@ fn copied_manifest_identity_is_rejected() {
 
 #[cfg(unix)]
 #[test]
-fn recording_a_fifo_is_rejected_without_reading() {
+fn a_fifo_is_never_read() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let ws = Workspace::new();
@@ -140,7 +140,9 @@ fn recording_a_fifo_is_rejected_without_reading() {
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     assert!(capture(ws.root(), "fifo", 0, &[Path::new("fifo")]).is_err());
-    assert!(snapshot_guard_set(ws.root(), None).is_err());
+    // The snapshot leaves it out: there is no content to restore.
+    let snapshot = snapshot_guard_set(ws.root(), None).unwrap();
+    assert!(!snapshot.files.contains_key(Path::new("fifo")));
 }
 
 #[test]

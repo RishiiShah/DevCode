@@ -487,6 +487,7 @@ Windows 11 native (x86_64) rules:
 - Every non-ignored file in the workspace root, tracked or untracked, excluding `.devcode/`.
 - Ignore rules: `.gitignore` and nested ignore files. Without Git: the derived-directory list in §6.4.2.
 - Per-file cap: 10 MB; larger files are outside the guard set and reported as unprotected.
+- Sockets, pipes, and devices have no content to restore, so they are outside the guard set. One that replaces a guard-set file is a conflict.
 
 **Snapshot procedure**:
 1. Fingerprint each guard-set path: type, size, mtime (ns), mode or Windows attributes.

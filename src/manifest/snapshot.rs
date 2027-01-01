@@ -334,6 +334,10 @@ fn take_snapshot(
         }
 
         if !meta.file_type().is_file() && !meta.file_type().is_symlink() {
+            // A socket or a pipe has no content to restore, unless it took the place of a file.
+            if previous.is_none_or(|before| !before.files.contains_key(rel_path)) {
+                continue;
+            }
             return Err(ManifestError::Conflict {
                 path: rel_path.to_path_buf(),
                 reason: "unsupported file type".into(),
