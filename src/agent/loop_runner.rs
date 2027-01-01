@@ -2284,11 +2284,7 @@ fn state_hash(root: &std::path::Path, path: &str) -> Result<Option<String>, Mode
         Ok(p) => p,
         Err(_) => return Ok(None),
     };
-    match std::fs::read(path) {
-        Ok(data) => Ok(Some(format!("{:x}", Sha256::digest(data)))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(ModelError::Other(e.to_string())),
-    }
+    Ok(crate::agent::session::read_file(&path)?.map(|data| format!("{:x}", Sha256::digest(data))))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

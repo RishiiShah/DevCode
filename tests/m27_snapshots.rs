@@ -107,9 +107,12 @@ fn run_calls(
             usage: Usage::default(),
         })
     };
+    // The loop asks again when no edit succeeded.
+    let mut script = vec![response(calls)];
+    script.extend((0..9).map(|_| response(vec![])));
     run_agent_with_config(
         Profile::Build,
-        &ScriptedModel::new(vec![response(calls), response(vec![])]),
+        &ScriptedModel::new(script),
         &tools,
         "task",
         &LoopLimits::default(),
@@ -148,4 +151,27 @@ fn a_changed_file_replaced_by_a_directory_does_not_end_the_run() {
     assert!(dir.path().join("a").is_dir() && dir.path().join("d").is_file());
     assert_eq!(result.exit_reason, ExitReason::Completed);
     devcode::agent::session::workspace_hash(dir.path()).unwrap();
+}
+
+#[test]
+fn a_write_to_a_directory_path_is_a_tool_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("file"), "old").unwrap();
+    let write = |id, path| call(id, "write_file", json!({"path":path,"content":"new"}));
+    let scope = json!({"files":["src", "file/x"],"reason":"t"});
+    let result = run_calls(
+        dir.path(),
+        vec![
+            call("1", "declare_scope", scope),
+            write("2", "src"),
+            write("3", "file/x"),
+        ],
+    )
+    .expect("a directory path must not fail the run");
+    for id in ["2", "3"] {
+        assert!(result.messages.iter().any(|m| {
+            m.tool_call_id.as_deref() == Some(id) && m.content.starts_with("Error executing tool")
+        }));
+    }
 }
