@@ -57,20 +57,3 @@ pub(super) fn trace_step(
     });
     append_trace(root, &entry)
 }
-
-pub(super) fn trace_compaction(
-    root: &std::path::Path,
-    step: usize,
-    before_tokens: u64,
-    after_tokens: u64,
-    compactions: u64,
-) -> Result<(), ModelError> {
-    let entry = serde_json::json!({
-        "step": step,
-        "tool_name": "(compaction)",
-        "compactions": compactions,
-        "compaction_before_tokens": before_tokens,
-        "compaction_after_tokens": after_tokens,
-    });
-    append_trace(root, &entry)
-}

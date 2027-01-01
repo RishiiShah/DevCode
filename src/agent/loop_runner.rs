@@ -5,7 +5,7 @@ use super::progress::{ProgressOutcome, ProgressTracker};
 use super::request::{
     complete_request, fallback_eligible, retry_entropy, retryable_network_error, NETWORK_RETRIES,
 };
-use super::trace::{trace_compaction, trace_step};
+use super::trace::trace_step;
 use crate::agent::model::{
     CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Role, Usage,
     UsageTotals,
@@ -132,7 +132,7 @@ type ArchiveBase = (
     Vec<crate::conversation::SavedTurn>,
 );
 
-/// Replaces old turns with the bounded summary. Shared by the pre-flight budget check and post-response safety check.
+/// Replaces old turns with the bounded summary. The budget check before each request calls it.
 #[allow(clippy::too_many_arguments)]
 fn compact_history(
     messages: &mut Vec<Message>,
@@ -539,6 +539,8 @@ fn run_loop(
     let mut declared_scope = false;
     let start_time = Instant::now();
     let mut last_compaction_step: Option<usize> = None;
+    // As the provider counted them, which can be more than the estimate.
+    let mut last_request_tokens = 0u64;
     let mut used_fallback_models = Vec::new();
 
     let effective_budget = merge_budget(&limits.budget, context.map(|(_, c)| &c.budget));
@@ -636,7 +638,7 @@ fn run_loop(
             let cooled_due = crate::discipline::compaction::compaction_due(
                 steps,
                 last_compaction_step,
-                estimated,
+                estimated.max(last_request_tokens),
                 window,
             );
             if messages.len() > 1 && (hard_overflow || cooled_due) {
@@ -658,6 +660,7 @@ fn run_loop(
                 compacted_in_run = true;
                 run_usage.compactions += 1;
                 last_compaction_step = Some(steps);
+                last_request_tokens = 0;
                 request_input_tokens = crate::discipline::compaction::estimate_request_tokens(
                     &system_prompt,
                     &messages,
@@ -1420,60 +1423,10 @@ fn run_loop(
                 )?;
             }
         }
-        if let Some(window) = limits.context_window.filter(|w| *w > 0) {
-            if crate::discipline::compaction::compaction_due(
-                steps,
-                last_compaction_step,
-                response
-                    .usage
-                    .input_tokens
-                    .saturating_add(response.usage.output_tokens),
-                window,
-            ) {
-                let reserve = crate::discipline::compaction::output_reserve_for(
-                    window,
-                    limits.max_output_tokens,
-                );
-                let before_est = request_input_tokens;
-                compact_history(
-                    &mut messages,
-                    &full_messages,
-                    initial_idx,
-                    &mut archive_base,
-                    tools,
-                    context,
-                    window,
-                    &system_prompt,
-                    &tool_schemas_json,
-                    reserve,
-                    limits.conversation_id.as_deref(),
-                )?;
-                active_reads.clear();
-                compacted_in_run = true;
-                run_usage.compactions += 1;
-                last_compaction_step = Some(steps);
-                let after_est = crate::discipline::compaction::estimate_request_tokens(
-                    &system_prompt,
-                    &messages,
-                    &tool_schemas_json,
-                );
-                if limits.trace {
-                    if let Some((root, _)) = context {
-                        let _ = trace_compaction(
-                            root,
-                            steps,
-                            before_est,
-                            after_est,
-                            run_usage.compactions,
-                        );
-                    }
-                }
-                limits.emit(ProgressEvent::Compacted {
-                    before_tokens: before_est,
-                    after_tokens: after_est,
-                });
-            }
-        }
+        last_request_tokens = response
+            .usage
+            .input_tokens
+            .saturating_add(response.usage.output_tokens);
     };
 
     close_dangling_tool_calls(&mut messages);
