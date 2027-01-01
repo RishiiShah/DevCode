@@ -74,11 +74,7 @@ pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
             },
             None => Vec::new(),
         };
-        let new = match std::fs::read(ctx.root.join(&path)) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(ModelError::Other(e.to_string())),
-        };
+        let new = read_file(&ctx.root.join(&path))?.unwrap_or_default();
         if old != new {
             changes.push((
                 path,
@@ -93,6 +89,16 @@ pub fn session_state(tools: &ToolRegistry) -> Result<SessionState, ModelError> {
         changes,
         missing_snapshot,
     })
+}
+
+/// Reads a file. `None` when no file is there, also when a directory took its place.
+pub(super) fn read_file(path: &std::path::Path) -> Result<Option<Vec<u8>>, ModelError> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) || path.is_dir() => Ok(None),
+        Err(e) => Err(ModelError::Other(e.to_string())),
+    }
 }
 
 /// Number of distinct files (or commands) logged for one kind of tool action.
@@ -170,6 +176,7 @@ fn pacer_spaces_consecutive_requests() {
 /// Hashes tracked and non-ignored workspace paths without reading .env files.
 pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
     use sha2::{Digest, Sha256};
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     let mut paths = Vec::new();
     let mut index_state = Vec::new();
     if root.join(".git").exists() {
@@ -255,7 +262,7 @@ pub fn workspace_hash(root: &std::path::Path) -> Result<String, ModelError> {
                     digest.update(data);
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => digest.update(b"missing"),
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => digest.update(b"missing"),
             Err(e) => return Err(ModelError::Other(e.to_string())),
         }
     }

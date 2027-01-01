@@ -90,3 +90,62 @@ fn missing_snapshot_blob_does_not_fail_the_run() {
     .expect("a missing snapshot must not fail the run");
     assert_eq!(result.exit_reason, ExitReason::Completed);
 }
+
+fn run_calls(
+    root: &std::path::Path,
+    calls: Vec<ToolCall>,
+) -> Result<devcode::agent::LoopResult, ModelError> {
+    let tools = registry_with_context(MutationContext::new(
+        root.to_path_buf(),
+        "test".into(),
+        ApprovalPrompt::new(Cursor::new("y\n".repeat(9)), io::sink(), true, true),
+    ));
+    let response = |tool_calls| {
+        Ok(Response {
+            text: Some("text".into()),
+            tool_calls,
+            usage: Usage::default(),
+        })
+    };
+    run_agent_with_config(
+        Profile::Build,
+        &ScriptedModel::new(vec![response(calls), response(vec![])]),
+        &tools,
+        "task",
+        &LoopLimits::default(),
+        root,
+        &Config::default(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_file_replaced_by_a_directory_does_not_end_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("d")).unwrap();
+    for file in ["a", "d/b"] {
+        std::fs::write(dir.path().join(file), "old").unwrap();
+    }
+    for args in [&["init", "-q"][..], &["add", "."]] {
+        let git = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status();
+        assert!(git.unwrap().success());
+    }
+    let result = run_calls(
+        dir.path(),
+        vec![
+            call(
+                "1",
+                "run_command",
+                json!({"command":"rm -r a d; mkdir a; touch d"}),
+            ),
+            call("2", "run_command", json!({"command":"ls"})),
+        ],
+    )
+    .expect("a file that became a directory must not fail the run");
+    assert!(dir.path().join("a").is_dir() && dir.path().join("d").is_file());
+    assert_eq!(result.exit_reason, ExitReason::Completed);
+    devcode::agent::session::workspace_hash(dir.path()).unwrap();
+}
