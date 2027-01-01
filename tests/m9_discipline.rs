@@ -896,6 +896,37 @@ fn dependency_additions_are_found_in_inline_and_peer_forms() {
 }
 
 #[test]
+fn dependency_sections_are_found_in_every_valid_spelling() {
+    for (file, old, new) in [
+        (
+            "Cargo.toml",
+            "[dependencies] # runtime\n",
+            "[dependencies] # runtime\nserde = \"1\"\n",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\n",
+            "[package]\n[dev-dependencies]# tests\nserde = \"1\"\n",
+        ),
+        (
+            "go.mod",
+            "module x\n",
+            "module x\nrequire(\n\texample.com/a v1.0.0\n)\n",
+        ),
+        (
+            "go.mod",
+            "module x\n",
+            "module x\nrequire\texample.com/a v1.0.0\n",
+        ),
+    ] {
+        let added = added_dependencies(Path::new(file), old, new);
+        assert_eq!(added.len(), 1, "{new}");
+    }
+    let other = "[dependencies] # runtime\n[features] # no dependencies\nfast = []\n";
+    assert!(added_dependencies(Path::new("Cargo.toml"), "", other).is_empty());
+}
+
+#[test]
 fn dependency_added_by_a_command_needs_a_justification() {
     let run = |input: &'static [u8], tty: bool, session: &str| {
         let temp = tempfile::tempdir().unwrap();

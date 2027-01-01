@@ -65,8 +65,9 @@ pub fn added_dependencies(path: &Path, old_content: &str, new_content: &str) -> 
         let mut in_dep_section = false;
         for line in new_content.lines() {
             let trimmed = line.trim();
-            if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                in_dep_section = trimmed.contains("dependencies");
+            let header = trimmed.split('#').next().unwrap_or("").trim_end();
+            if header.starts_with('[') && header.ends_with(']') {
+                in_dep_section = header.contains("dependencies");
                 continue;
             }
             if in_dep_section && trimmed.contains('=') && added_lines.iter().any(|al| al == trimmed)
@@ -79,7 +80,9 @@ pub fn added_dependencies(path: &Path, old_content: &str, new_content: &str) -> 
         let mut in_require_block = false;
         for line in new_content.lines() {
             let trimmed = line.trim();
-            if trimmed.starts_with("require (") {
+            // Go accepts `require(` and any white space after the keyword.
+            let required = trimmed.strip_prefix("require");
+            if required.is_some_and(|rest| rest.trim_start().starts_with('(')) {
                 in_require_block = true;
                 continue;
             }
@@ -89,7 +92,8 @@ pub fn added_dependencies(path: &Path, old_content: &str, new_content: &str) -> 
                 } else if trimmed.contains('/') && added_lines.iter().any(|al| al == trimmed) {
                     found.push(trimmed.to_string());
                 }
-            } else if trimmed.starts_with("require ") && added_lines.iter().any(|al| al == trimmed)
+            } else if required.is_some_and(|rest| rest.starts_with(char::is_whitespace))
+                && added_lines.iter().any(|al| al == trimmed)
             {
                 found.push(trimmed.to_string());
             }
