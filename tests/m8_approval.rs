@@ -1884,3 +1884,30 @@ fn odd_heredoc_and_parenthesis_input_is_checked_in_bounded_time() {
         assert!(matches!(verdict, CommandCheck::Denied(_)), "{cmd}");
     }
 }
+
+#[test]
+fn a_heredoc_can_end_before_the_parenthesis_of_its_substitution() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "x=$(cat <<EOF\nrm it's\nEOF)",
+        "x=$(\n\tcat <<-EOF\n\trm x\n\tEOF)\nls",
+        "git commit -m \"$(cat <<'EOF'\nrm it's (1\nEOF)\"",
+        "git commit -m \"$(\ncat <<'EOF'\nrm x\nEOF)\"",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+    for cmd in [
+        "x=$(cat <<EOF\ntext\nEOF); rm -rf .devcode",
+        "x=\"$(cat <<EOF\ntext\nEOF)\"; rm -rf .devcode",
+        "x=$(cat <<EOF\ntext\nEOF\nrm -rf .devcode)",
+        "x=$(ls)\ncat <<EOF\nEOF) '\nEOF\nrm -rf .devcode\n'",
+        "(cat <<EOF\nEOF) '\nEOF\n)\nrm -rf .devcode\n'",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+}

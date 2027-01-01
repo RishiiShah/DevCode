@@ -11,6 +11,8 @@ struct Heredoc {
     strip_tabs: bool,
     /// The shell expands nothing in the body.
     literal: bool,
+    /// Directly in `$(...)`, where `EOF)` also ends the body.
+    in_substitution: bool,
 }
 
 impl Heredoc {
@@ -30,6 +32,10 @@ impl Heredoc {
             let line = self.trim_tabs(&bytes[start..line_end]);
             if line.trim_ascii_end() == self.delim {
                 return Some((start, (line_end + 1).min(bytes.len())));
+            }
+            let rest = line.strip_prefix(&self.delim[..]);
+            if let Some(rest) = rest.filter(|r| self.in_substitution && r.starts_with(b")")) {
+                return Some((start, line_end - rest.len()));
             }
             start = line_end + 1;
         }
@@ -66,9 +72,10 @@ pub(super) fn split_heredocs(script: &str) -> Option<(String, Vec<String>)> {
     let mut kept_lines = Vec::new();
     let mut bodies = Vec::new();
     let mut unterminated = 0;
+    let mut open = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let (cleaned, heredocs, next) = extract_heredocs(bytes, i, &closers);
+        let (cleaned, heredocs, next) = extract_heredocs(bytes, i, &closers, &mut open);
         i = next;
         let invokes_shell = !heredocs.is_empty()
             && cleaned.split([';', '|', '&']).any(|seg| {
@@ -109,11 +116,13 @@ pub(super) fn split_heredocs(script: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Returns the line that starts at `idx` without its heredocs, the heredocs, and the index of the
-/// next line. `closers` holds the result of `closing_parens`.
+/// next line. `closers` holds the result of `closing_parens`. `open` holds the open parentheses:
+/// `(`, or for `$(` a `$`, or a `"` when it is in double quotes.
 fn extract_heredocs(
     bytes: &[u8],
     mut idx: usize,
     closers: &[usize],
+    open: &mut Vec<u8>,
 ) -> (String, Vec<Heredoc>, usize) {
     let mut cleaned = Vec::new();
     let mut heredocs = Vec::new();
@@ -134,6 +143,10 @@ fn extract_heredocs(
                 cleaned.push(bytes[idx]);
             } else if b == q {
                 quote_state = None;
+            } else if q == b'"' && b == b'(' && cleaned.ends_with(b"$(") {
+                open.push(b'"');
+            } else if q == b'"' && b == b')' && open.last() == Some(&b'"') {
+                open.pop();
             }
             idx += 1;
             continue;
@@ -229,12 +242,18 @@ fn extract_heredocs(
                     delim,
                     strip_tabs,
                     literal,
+                    in_substitution: matches!(open.last(), Some(b'$' | b'"')),
                 });
                 cleaned.push(b' ');
             }
             continue;
         }
 
+        if b == b'(' {
+            open.push(if cleaned.ends_with(b"$") { b'$' } else { b'(' });
+        } else if b == b')' {
+            open.pop();
+        }
         cleaned.push(b);
         idx += 1;
     }
@@ -422,7 +441,7 @@ fn substitution_end(bytes: &[u8], start: usize) -> usize {
             b'<' if bytes[i..].starts_with(b"<<<") => i += 2,
             b'<' if bytes[i..].starts_with(b"<<") => {
                 if i >= line_end {
-                    (_, heredocs, line_end) = extract_heredocs(bytes, i, &[]);
+                    (_, heredocs, line_end) = extract_heredocs(bytes, i, &[], &mut vec![b'$']);
                 }
                 i += 1;
             }
