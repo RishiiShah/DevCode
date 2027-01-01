@@ -2237,3 +2237,25 @@ fn a_quote_over_several_lines_does_not_hide_a_heredoc() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn a_backtick_in_double_quotes_does_not_hide_a_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "x=\"`echo '\"'`\"\nrm -rf .devcode\n#\"'",
+        "x=\"$(echo \"`echo '\"'`\")\"\nrm -rf .devcode\n#\"'",
+        "echo \"`rm -rf .devcode`\"",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Denied(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    assert!(matches!(
+        check("git checkout -qf main"),
+        CommandCheck::Ask(_)
+    ));
+    assert_eq!(check("git checkout -bfix"), CommandCheck::Allowed);
+}

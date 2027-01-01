@@ -322,7 +322,10 @@ pub(super) fn git_checkout_discards(words: &[String], root: &Path) -> bool {
         .clone()
         .any(|w| matches!(w.as_str(), "-b" | "-B" | "--orphan"));
     args.into_iter().any(|w| {
-        matches!(w.as_str(), "--" | "-f" | "--force")
+        // The text after `b` or `B` in a cluster is a branch name.
+        let flags = w.split(['b', 'B']).next().unwrap_or_default();
+        matches!(w.as_str(), "--" | "--force")
+            || flags.starts_with('-') && !flags.starts_with("--") && flags.contains('f')
             || !new_branch
                 && !w.starts_with('-')
                 && (w.starts_with(':') || w.contains('*') || root.join(w).exists())

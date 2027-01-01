@@ -153,6 +153,17 @@ fn extract_heredocs(
                 idx = end;
                 continue;
             }
+            if q == b'"' && b == b'`' {
+                let (body, end) = backtick_body(bytes, idx, true);
+                if end < bytes.len() {
+                    cleaned.extend_from_slice(b"$(");
+                    cleaned.extend(body.iter().filter(|b| !b"\"\\`".contains(b)));
+                    cleaned.push(b')');
+                    substitutions.push(into_text(body));
+                    idx = end + 1;
+                    continue;
+                }
+            }
             cleaned.push(b);
             // `$$` is the process ID, so a `(` after it is text.
             let pid = q == b'"' && bytes[idx..].starts_with(b"$$");
@@ -445,21 +456,9 @@ pub(super) fn command_substitutions(
             b'\'' if !quoted => i = find_byte(bytes, i + 1, b'\''),
             _ if !quoted && starts_comment(bytes, i) => i = find_byte(bytes, i, b'\n'),
             b'`' => {
-                let mut body = Vec::new();
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'`' {
-                    let escaped = match bytes.get(i + 1) {
-                        Some(b'`' | b'\\' | b'$') => true,
-                        Some(b'"') => quoted,
-                        _ => false,
-                    };
-                    if bytes[i] == b'\\' && escaped {
-                        i += 1;
-                    }
-                    body.push(bytes[i]);
-                    i += 1;
-                }
+                let (body, end) = backtick_body(bytes, i, quoted);
                 bodies.push(into_text(body));
+                i = end;
             }
             b'$' if heredoc && bytes.get(i + 1) == Some(&b'(') => {
                 let end = substitution_end(bytes, i + 2, unclear);
@@ -473,6 +472,26 @@ pub(super) fn command_substitutions(
     bodies
 }
 
+/// The script of the backtick pair that opens at `start`, and the index of the closing backtick, or
+/// the end of the text. `quoted` is true in double quotes.
+fn backtick_body(bytes: &[u8], start: usize, quoted: bool) -> (Vec<u8>, usize) {
+    let mut body = Vec::new();
+    let mut i = start + 1;
+    while i < bytes.len() && bytes[i] != b'`' {
+        let escaped = match bytes.get(i + 1) {
+            Some(b'`' | b'\\' | b'$') => true,
+            Some(b'"') => quoted,
+            _ => false,
+        };
+        if bytes[i] == b'\\' && escaped {
+            i += 1;
+        }
+        body.push(bytes[i]);
+        i += 1;
+    }
+    (body, i.min(bytes.len()))
+}
+
 /// Index of the `)` that closes the `$(` whose body starts at `start`, or the end of the text.
 fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
     let mut open = vec![b'('];
@@ -483,6 +502,7 @@ fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
         let quoted = open.last() == Some(&b'"');
         match bytes[i] {
             b'\\' => i += 1,
+            b'`' => i = backtick_body(bytes, i, quoted).1,
             b'"' if quoted => {
                 open.pop();
             }
