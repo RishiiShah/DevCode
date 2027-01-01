@@ -738,8 +738,10 @@ where
 
 /// Removes expired state at startup. A failure does not stop the session; the frontend reports it.
 fn collect_garbage(root: &std::path::Path) -> Option<String> {
-    let error = manifest::gc(root).err()?;
-    Some(format!("state cleanup stopped: {error}"))
+    match manifest::gc(root) {
+        Ok(_) | Err(manifest::ManifestError::Busy) => None,
+        Err(error) => Some(format!("state cleanup stopped: {error}")),
+    }
 }
 
 pub enum RunOutput {

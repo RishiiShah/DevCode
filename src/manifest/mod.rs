@@ -95,6 +95,8 @@ pub enum ManifestError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// Another DevCode process uses the state, so garbage collection did not run.
+    Busy,
     Serialization(serde_json::Error),
     Io(std::io::Error),
 }
@@ -142,6 +144,9 @@ impl fmt::Display for ManifestError {
             ManifestError::BudgetExceeded(msg) => write!(f, "guard-set budget exceeded: {}", msg),
             ManifestError::UnreadableFile { path, source } => {
                 write!(f, "unreadable file '{}': {}", path.display(), source)
+            }
+            ManifestError::Busy => {
+                write!(f, "garbage collection skipped because state is in use")
             }
             ManifestError::Serialization(err) => write!(f, "manifest serialization error: {}", err),
             ManifestError::Io(err) => write!(f, "I/O error in manifest engine: {}", err),

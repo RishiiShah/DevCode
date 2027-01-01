@@ -45,12 +45,22 @@ fn startup_reports_why_the_cleanup_stopped() {
     assert!(!stderr.contains("cleanup"), "{stderr}");
 
     let project = devcode::state::dir(root.path());
-    let recovery = private
+    let state = private
         .path()
         .join("state/projects")
-        .join(project.file_name().unwrap())
-        .join("recovery/old");
+        .join(project.file_name().unwrap());
+    let recovery = state.join("recovery/old");
     std::fs::create_dir_all(&recovery).unwrap();
+
+    // Another DevCode at work is a normal reason to skip the cleanup.
+    let lock = std::fs::File::create(state.join("gc.lock")).unwrap();
+    lock.lock_shared().unwrap();
+    let busy = devcode(&["--plain"]);
+    let stderr = String::from_utf8_lossy(&busy.stderr);
+    assert!(!stderr.contains("cleanup"), "{stderr}");
+    assert!(!devcode(&["gc"]).status.success());
+    drop(lock);
+
     std::fs::write(recovery.join("7.json"), "{\"files\":{\"a").unwrap();
     let blocked = devcode(&["--plain"]);
     let stderr = String::from_utf8_lossy(&blocked.stderr);

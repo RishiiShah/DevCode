@@ -74,14 +74,7 @@ fn gc_dir_with_mode(
     let _lock = if dry_run {
         None
     } else {
-        Some(
-            crate::manifest::StateLock::try_exclusive(state_dir)?.ok_or_else(|| {
-                ManifestError::Conflict {
-                    path: state_dir.join("gc.lock"),
-                    reason: "garbage collection skipped because state is in use".into(),
-                }
-            })?,
-        )
+        Some(crate::manifest::StateLock::try_exclusive(state_dir)?.ok_or(ManifestError::Busy)?)
     };
     let mut report = GcReport {
         dry_run,
