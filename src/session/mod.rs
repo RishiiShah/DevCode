@@ -211,6 +211,7 @@ impl Session {
         let mut active_config = self.config.clone();
         active_config.verification = self.trusted_verification.clone();
         let local = UnavailableModel("local tool inventory".into());
+        let mut rejected = false;
         let result = agent::run_agent_with_config(
             self.profile,
             if agent::capabilities::requested(prompt) {
@@ -224,7 +225,16 @@ impl Session {
             &self.root,
             &active_config,
         )
-        .map_err(|e| DevCodeError::Config(e.to_string()));
+        .map_err(|e| {
+            rejected = matches!(
+                e,
+                agent::ModelError::Http {
+                    status: 400 | 413 | 415 | 422,
+                    ..
+                }
+            );
+            DevCodeError::Config(e.to_string())
+        });
         let mut compacted_in_run = false;
         match &result {
             Ok(run) => {
@@ -258,12 +268,17 @@ impl Session {
                 }
                 // The run's own messages are lost with the error; keep the request and the
                 // failure so the next turn ("continue") still knows what was asked.
-                // Its images stay out: a rejected image would fail every later request too.
-                let user_msg = agent::Message::user(if prompt.trim().is_empty() {
-                    "[image omitted: the request failed]"
-                } else {
-                    prompt
-                });
+                let mut user_msg = agent::Message::user_with_images(prompt, images.clone());
+                // A rejected image would fail every later request too.
+                if rejected && !images.is_empty() {
+                    user_msg.images.clear();
+                    user_msg.content = format!(
+                        "{prompt}\n[{} image(s) omitted: the provider rejected the request]",
+                        images.len()
+                    )
+                    .trim_start()
+                    .to_string();
+                }
                 let err_msg = agent::Message::assistant(
                     format!(
                         "(This turn stopped early: {e}. Changes made before the stop are still on disk.)"
@@ -927,7 +942,7 @@ mod stream_enabled_tests {
     }
 
     #[test]
-    fn a_failed_request_keeps_its_text_and_drops_its_images() {
+    fn only_a_rejected_request_drops_its_images() {
         use crate::*;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
@@ -937,13 +952,18 @@ mod stream_enabled_tests {
             tools::new_session_id(),
             prompt,
         ));
-        let rejected = || {
+        let http = |status| {
             Err(agent::ModelError::Http {
-                status: 400,
+                status,
                 message: "invalid image".into(),
             })
         };
-        let model = agent::ScriptedModel::new(vec![rejected(), rejected()]);
+        let model = agent::ScriptedModel::new(vec![
+            http(400),
+            http(422),
+            http(501),
+            Err(agent::ModelError::Other("local".into())),
+        ]);
         let mut session = Session::new(
             root,
             Config::default(),
@@ -951,7 +971,7 @@ mod stream_enabled_tests {
             Box::new(model),
             tools,
         );
-        for text in ["describe", ""] {
+        for text in ["describe", "", "kept", "kept"] {
             let image = agent::ImageAttachment {
                 media_type: "image/png".into(),
                 data: "AQID".into(),
@@ -960,10 +980,16 @@ mod stream_enabled_tests {
             session.prompt_with_images(text, vec![image]).unwrap_err();
         }
         for history in [&session.history, &session.full_history] {
-            assert!(history.iter().all(|m| m.images.is_empty()));
-            assert_eq!(history[0].content, "describe");
-            // Providers reject a message without content.
-            assert!(!history[2].content.is_empty());
+            let marker = "[1 image(s) omitted: the provider rejected the request]";
+            for (at, content, images) in [
+                (0, format!("describe\n{marker}"), 0),
+                (2, marker.to_string(), 0),
+                (4, "kept".to_string(), 1),
+                (6, "kept".to_string(), 1),
+            ] {
+                assert_eq!(history[at].content, content);
+                assert_eq!(history[at].images.len(), images, "{content}");
+            }
         }
     }
 
