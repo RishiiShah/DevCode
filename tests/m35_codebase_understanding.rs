@@ -130,6 +130,12 @@ fn symbol_lookup_and_dependency_discovery_find_defs_and_importers() {
         "public module declaration missing:\n{deps}"
     );
 
+    // Without `path`, the pattern names the file; it is not the word to search for.
+    let by_pattern = tool
+        .execute(r#"{"pattern":"src/billing.rs","mode":"deps"}"#)
+        .unwrap();
+    assert!(by_pattern.contains("pub mod billing;"), "{by_pattern}");
+
     let tool_sym = tool
         .execute(r#"{"pattern":"Invoice","mode":"symbol"}"#)
         .unwrap();

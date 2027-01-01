@@ -941,7 +941,8 @@ impl Tool for GrepTool {
             ),
             "deps" => {
                 let target = sub.unwrap_or_else(|| Path::new(&args.pattern));
-                discover_dependencies(&self.root, target, Some(&args.pattern), cancel)
+                let hint = sub.map(|_| args.pattern.as_str());
+                discover_dependencies(&self.root, target, hint, cancel)
             }
             _ => search_text(
                 &self.root,
