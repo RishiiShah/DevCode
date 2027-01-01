@@ -176,7 +176,7 @@ Landed baseline:
 | P4–P5 | partial | `gemini_smoke` / `nim_smoke` (ignored, live) | Smoke is not a peer bake-off. It is not auth UX |
 | P8 | partial | Default `gemini-3-flash-preview`. Builtin catalog: Gemini/Claude/GPT/o-series/DeepSeek/Qwen/Llama/Mistral (P11) | Catalog churn. No capability or profile tags |
 | P9 | partial | Prefetch + `App.models` cache on connect/switch. Metadata cached to `model-catalog.json` | OpenCode durable registry and variants |
-| P10 | partial | Account rows stored\|env\|missing. `/connect` selects preset/custom connector and `PROVIDER:ACCOUNT` slot. `/provider` switches among connected providers. Presets: `openai` + `openrouter`. Gemini OAuth; keyring with file fallback; named slots + `auth switch`. UI tests in `src/tui/app.rs`; credential integration `tests/m22_auth_switch.rs` | See P10a–d |
+| P10 | partial | Account rows stored\|env\|missing. `/connect` selects preset/custom connector and `PROVIDER:ACCOUNT` slot. `/provider` switches among connected providers. Presets: `openai` + `openrouter`. Gemini OAuth; keyring with file fallback; named slots + `auth switch`. UI tests in `src/tui/app/`; credential integration `tests/m22_auth_switch.rs` | See P10a–d |
 | P11 | landed (offline) | `src/model_catalog.rs`: explicit config > `/models` metadata (7-day) > builtin table > 128k fallback. `0` = auto. `/status` names the source. Tests: `model_catalog::tests` | Live NIM metadata unverified. Builtin table is a guess (RES-015) |
 | P12 | verified | `chat_models` + `is_chat_model` filter non-chat/embed/rerank/moderation/tts/safety rows in `Session::list_models_in` & `App::on_models`. Typed id stays allowed; see `DC-011` | Extended to tri-state `ModelCapabilities` in `DC-011` |
 
