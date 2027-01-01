@@ -7,28 +7,9 @@ pub(crate) fn auth(
 ) -> Result<Vec<String>, DevCodeError> {
     use std::io::{BufRead, IsTerminal};
     let dir = credentials::config_dir().map_err(|e| DevCodeError::Config(e.to_string()))?;
-    let absolute = if dir.is_absolute() {
-        dir
-    } else {
-        root.join(dir)
-    };
-    let mut ancestor = absolute.as_path();
-    while !ancestor.exists() {
-        ancestor = ancestor
-            .parent()
-            .ok_or_else(|| DevCodeError::Config("invalid credentials directory".into()))?;
-    }
-    let canonical = ancestor
-        .canonicalize()
+    credentials::ensure_outside_workspace(root, &dir)
         .map_err(|e| DevCodeError::Config(e.to_string()))?;
-    let workspace = root
-        .canonicalize()
-        .map_err(|e| DevCodeError::Config(e.to_string()))?;
-    if canonical.starts_with(&workspace) {
-        return Err(DevCodeError::Config(
-            "credentials directory must be outside the workspace".into(),
-        ));
-    }
+    let absolute = root.join(dir);
     match action {
         cli::AuthCommand::List => {
             let entries =
