@@ -30,7 +30,7 @@ impl Heredoc {
         while start < bytes.len() {
             let line_end = find_byte(bytes, start, b'\n');
             let line = self.trim_tabs(&bytes[start..line_end]);
-            if line.trim_ascii_end() == self.delim {
+            if line == self.delim {
                 return Some((start, (line_end + 1).min(bytes.len())));
             }
             let rest = line.strip_prefix(&self.delim[..]);

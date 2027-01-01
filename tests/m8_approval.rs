@@ -1985,3 +1985,22 @@ fn a_hash_in_a_word_does_not_hide_a_heredoc() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn only_the_exact_delimiter_ends_a_heredoc() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "cat <<E\nE \n'\nE\nrm -rf .devcode\n#'",
+        "cat <<-E\n\tE\t\n'\n\tE\nrm -rf .devcode\n#'",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Denied(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in ["cat <<E\r\nrm it's\r\nE\r\nls"] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
