@@ -9,7 +9,7 @@ const RECENT_KEEP: usize = 2;
 const AGE_MIN_BYTES: usize = 600;
 
 /// True when `age_tool_outputs` replaces this output once it is no longer recent.
-fn is_ageable(content: &str) -> bool {
+pub(super) fn is_ageable(content: &str) -> bool {
     if content.len() < AGE_MIN_BYTES {
         return false;
     }

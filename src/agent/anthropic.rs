@@ -333,8 +333,18 @@ impl Anthropic {
             }
         }
         if total_tokens >= ANTHROPIC_CACHE_THRESHOLD && messages.len() >= 3 {
-            let idx = messages.len() - 2;
-            attach_cache_breakpoint(&mut messages[idx]);
+            // The loop shortens older tool results in later requests, and a cached prefix must not
+            // change. So it ends before the first result that is still to be shortened.
+            let unsettled = req.messages.iter().find(|m| {
+                m.role == Role::Tool && crate::agent::observation::is_ageable(&m.content)
+            });
+            let end = unsettled
+                .and_then(|tool| tool.tool_call_id.as_deref())
+                .and_then(|id| messages.iter().rposition(|m| holds_tool_result(m, id)))
+                .map_or(messages.len() - 1, |idx| idx.min(messages.len() - 1));
+            if let Some(last) = messages[..end].last_mut() {
+                attach_cache_breakpoint(last);
+            }
         }
         let mut extra = self.config.extra_body.clone();
         if !thinking_supported {
@@ -939,6 +949,12 @@ fn attach_thinking(calls: &mut [ToolCall], thinking: Vec<Value>) -> Result<(), M
         first.thought_signature = Some(format!("{ANTHROPIC_THINKING_TAG}{raw}"));
     }
     Ok(())
+}
+
+fn holds_tool_result(message: &Value, id: &str) -> bool {
+    message["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|block| block["tool_use_id"] == id))
 }
 
 fn attach_cache_breakpoint(message: &mut Value) {

@@ -239,6 +239,104 @@ fn anthropic_attaches_ephemeral_cache_control_only_for_cacheable_prefixes() {
 }
 
 #[test]
+fn anthropic_cached_prefix_stays_the_same_in_the_next_request() {
+    struct BigRead;
+    impl Tool for BigRead {
+        fn name(&self) -> &str {
+            "read_file"
+        }
+        fn description(&self) -> &str {
+            "reads"
+        }
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn execute(&self, arguments: &str) -> Result<String, String> {
+            Ok(format!("{arguments} let value = 1;\n").repeat(100))
+        }
+    }
+    let read = |step: usize, calls: usize| {
+        let call = |n: usize| ToolCall {
+            id: format!("c{step}_{n}"),
+            name: "read_file".into(),
+            arguments: format!("{{\"path\":\"f{step}_{n}\"}}"),
+            thought_signature: None,
+        };
+        Ok(Response {
+            text: Some("next".into()),
+            tool_calls: (0..calls).map(call).collect(),
+            usage: Usage::default(),
+        })
+    };
+    let mut replies: Vec<_> = [1, 1, 1, 3, 1, 2, 1, 1]
+        .into_iter()
+        .enumerate()
+        .map(|(step, calls)| read(step, calls))
+        .collect();
+    replies.push(Ok(Response {
+        text: Some("done".into()),
+        tool_calls: Vec::new(),
+        usage: Usage::default(),
+    }));
+    let (model, seen) = RecordingModel::new(replies);
+    let mut tools = devcode::agent::ToolRegistry::new();
+    tools.register(BigRead);
+    devcode::agent::run_agent_loop(
+        Profile::Ask,
+        &model,
+        &tools,
+        "explain",
+        &LoopLimits::default(),
+    )
+    .unwrap();
+
+    let adapter = Anthropic::new(ProviderConfig {
+        kind: ProviderKind::Anthropic,
+        base_url: "https://api.anthropic.com".into(),
+        api_key_env: String::new(),
+        connector: None,
+        model: "claude-sonnet-5-5".into(),
+        context_window: 200_000,
+        max_rpm: None,
+        extra_body: Default::default(),
+        pricing: None,
+        capabilities: None,
+    })
+    .unwrap();
+    let bodies: Vec<Vec<String>> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|req| {
+            let body = adapter.request_body(req).unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            messages.iter().map(|m| m.to_string()).collect()
+        })
+        .collect();
+    assert_eq!(bodies.len(), 9);
+    let mut last_end = 0;
+    for pair in bodies.windows(2).skip(1) {
+        let plain = |m: &String| {
+            let mut value: serde_json::Value = serde_json::from_str(m).unwrap();
+            for block in value["content"].as_array_mut().into_iter().flatten() {
+                block.as_object_mut().unwrap().remove("cache_control");
+            }
+            value
+        };
+        let end = pair[0]
+            .iter()
+            .position(|m| m.contains("cache_control"))
+            .expect("a cached prefix");
+        let cached: Vec<_> = pair[0][..=end].iter().map(plain).collect();
+        let next: Vec<_> = pair[1][..=end].iter().map(plain).collect();
+        assert_eq!(cached, next);
+        assert!(end >= last_end);
+        last_end = end;
+    }
+    assert!(last_end > 8, "the cached prefix must grow: {last_end}");
+}
+
+#[test]
 fn read_glob_and_grep_truncate_with_pagination_references() {
     let dir = tempfile::tempdir().unwrap();
 
