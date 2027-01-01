@@ -1961,3 +1961,27 @@ fn a_comment_right_after_a_parenthesis_does_not_hide_the_next_line() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn a_hash_in_a_word_does_not_hide_a_heredoc() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "cat foo#1 <<E\nit's fine\nE\nrm -rf .devcode\necho \"don't\"",
+        "cat a\\ #1 <<E\nit's fine\nE\nrm -rf .devcode\necho \"don't\"",
+        "echo ${v# #} <<E\nit's fine\nE\nrm -rf .devcode\necho \"don't\"",
+        "echo $(ls)#1 <<E\nit's fine\nE\nrm -rf .devcode\necho \"don't\"",
+        "ls # <<E\nrm -rf .devcode\nE",
+        "(ls)# <<E\nrm -rf .devcode\nE",
+        "ls \\\n# <<E\nrm -rf .devcode\nE",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Denied(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in ["cat foo#1 <<E\nrm it's\nE", "ls # <<E\nls"] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}

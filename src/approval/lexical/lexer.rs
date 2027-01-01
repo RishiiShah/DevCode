@@ -128,6 +128,8 @@ fn extract_heredocs(
     let mut heredocs = Vec::new();
     let mut quote_state: Option<u8> = None;
     let mut ansi_c = false;
+    let mut escape_end = usize::MAX;
+    let mut expansions = 0usize;
 
     while idx < bytes.len() {
         let b = bytes[idx];
@@ -156,6 +158,7 @@ fn extract_heredocs(
             // The shell joins the next line, so the body of a heredoc starts after that one.
             if bytes[idx + 1] != b'\n' {
                 cleaned.extend_from_slice(&bytes[idx..idx + 2]);
+                escape_end = cleaned.len();
             }
             idx += 2;
             continue;
@@ -169,7 +172,13 @@ fn extract_heredocs(
             continue;
         }
 
-        if b == b'#' {
+        // `cleaned` has the joined lines, so the character before the `#` is the one the shell sees.
+        let hash = cleaned.len();
+        if b == b'#'
+            && expansions == 0
+            && escape_end != hash
+            && (hash == 0 || starts_comment(&[cleaned[hash - 1], b], 1))
+        {
             let end = find_byte(bytes, idx, b'\n');
             cleaned.extend_from_slice(&bytes[idx..end]);
             idx = end;
@@ -256,10 +265,14 @@ fn extract_heredocs(
             continue;
         }
 
-        if b == b'(' {
-            open.push(if cleaned.ends_with(b"$") { b'$' } else { b'(' });
-        } else if b == b')' {
-            open.pop();
+        match b {
+            b'(' => open.push(if cleaned.ends_with(b"$") { b'$' } else { b'(' }),
+            b')' => {
+                open.pop();
+            }
+            b'{' if cleaned.ends_with(b"$") && escape_end != cleaned.len() => expansions += 1,
+            b'}' => expansions = expansions.saturating_sub(1),
+            _ => {}
         }
         cleaned.push(b);
         idx += 1;
