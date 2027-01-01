@@ -1,5 +1,5 @@
 use crate::manifest::blob::{hash_bytes, read_blob};
-use crate::manifest::record::{load_manifest, FileType, StepManifest};
+use crate::manifest::record::{load_manifest, save_manifest, FileType, StepManifest};
 use crate::manifest::ManifestError;
 use crate::platform::{set_mode, symlink};
 use std::collections::{BTreeSet, HashSet};
@@ -564,12 +564,31 @@ pub fn rollback_latest(
     }
 
     sessions.sort_by_key(|a| std::cmp::Reverse(a.1));
-    let latest_session = &sessions[0].0;
+    let (latest_session, timestamp) = &sessions[0];
 
-    rollback_locked(root, latest_session, target_step)
+    let report = rollback_locked(root, latest_session, target_step)?;
+    // The record of an undone step would conflict with every later rollback.
+    prune_manifests_from(root, latest_session, target_step.unwrap_or(0))?;
+    if step_files(&manifests_dir.join(latest_session))?.is_empty() {
+        // An empty record keeps this session the latest one. Without it, a repeated rollback would
+        // undo the session before.
+        save_manifest(
+            root,
+            &StepManifest {
+                session_id: latest_session.clone(),
+                step_id: 0,
+                timestamp: *timestamp,
+                pre_state: Vec::new(),
+                post_state: Some(Vec::new()),
+                rollback: None,
+                unprotected: Vec::new(),
+            },
+        )?;
+    }
+    Ok(report)
 }
 
-/// Removes manifest records at or above `min_step_id` for `session_id` after a rewind.
+/// Removes manifest records at or above `min_step_id` for `session_id` after a rewind or rollback.
 pub fn prune_manifests_from(
     root: &Path,
     session_id: &str,

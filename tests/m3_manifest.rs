@@ -695,3 +695,34 @@ fn rollback_latest_orders_legacy_second_timestamps_with_milliseconds() {
         "after"
     );
 }
+
+#[test]
+fn a_rollback_to_a_step_does_not_block_the_next_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    session_file(root, "older", "other.txt");
+    set_timestamp(root, "older", 1_765_000_000_000);
+
+    let file = root.join("file.txt");
+    let edit = |step: usize, content: &str| {
+        capture(root, "latest", step, &[Path::new("file.txt")]).unwrap();
+        fs::write(&file, content).unwrap();
+        record_post(root, "latest", step).unwrap();
+    };
+    fs::write(&file, "zero").unwrap();
+    edit(1, "one");
+    edit(2, "two");
+    let read = || fs::read_to_string(&file).unwrap();
+
+    devcode::manifest::rollback_latest(root, Some(2)).unwrap();
+    assert_eq!(read(), "one");
+    // The session can go on after a rollback.
+    edit(3, "three");
+    devcode::manifest::rollback_latest(root, None).unwrap();
+    assert_eq!(read(), "zero");
+
+    // A repeated rollback must not continue into the session before this one.
+    let report = devcode::manifest::rollback_latest(root, None).unwrap();
+    assert!(report.restored_paths.is_empty(), "{report:?}");
+    assert_eq!(fs::read_to_string(root.join("other.txt")).unwrap(), "after");
+}
