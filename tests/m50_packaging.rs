@@ -131,3 +131,45 @@ fn installer_rollback_checks_that_the_previous_binary_runs() {
     assert!(read("devcode").contains("echo previous"));
     assert_eq!(read("devcode.NOTICES"), "previous");
 }
+
+#[test]
+fn license_lists_name_exactly_the_locked_packages() {
+    use std::collections::BTreeSet;
+    let read = |path: &str| {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        fs::read_to_string(root.join(path))
+            .unwrap()
+            .replace('\r', "")
+    };
+    let locked: BTreeSet<String> = read("Cargo.lock")
+        .split("[[package]]\n")
+        .skip(1)
+        .filter_map(|block| {
+            let mut lines = block.lines();
+            let name = lines.next()?.split('"').nth(1)?;
+            let version = lines.next()?.split('"').nth(1)?;
+            (name != "devcode").then(|| format!("{name} {version}"))
+        })
+        .collect();
+    let listed: BTreeSet<String> = read("packaging/locked-licenses.tsv")
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(listed, locked, "regenerate the lists: packaging/README.md");
+    for line in read("packaging/third-party-licenses.tsv").lines().skip(1) {
+        let package = line.split('\t').nth(1).unwrap();
+        let mut words = package.split(' ');
+        let name = words.next().unwrap();
+        let version = words.next().unwrap().trim_start_matches('v');
+        let notice = format!("\n{package}: ");
+        assert!(
+            name == "devcode" || locked.contains(&format!("{name} {version}")),
+            "{package}"
+        );
+        assert!(
+            name == "devcode" || read("devcode-THIRD-PARTY-NOTICES.txt").contains(&notice),
+            "{package}"
+        );
+    }
+}
