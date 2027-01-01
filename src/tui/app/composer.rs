@@ -636,11 +636,7 @@ impl App {
         self.started = Some(Instant::now());
         self.run_in = 0;
         self.run_out = 0;
-        if images.is_empty() {
-            Cmd::Prompt(line)
-        } else {
-            Cmd::PromptWithImages { text: line, images }
-        }
+        Cmd::Prompt { text: line, images }
     }
 
     /// Queued messages, joined into one prompt, once the run and any dialog have finished.
@@ -724,7 +720,9 @@ mod tests {
         let mut a = app();
         type_str(&mut a, "fix the bug");
         let actions = a.on_key(key(KeyCode::Enter));
-        assert!(matches!(&actions[..], [Action::Send(Cmd::Prompt(p))] if p == "fix the bug"));
+        assert!(
+            matches!(&actions[..], [Action::Send(Cmd::Prompt { text: p, .. })] if p == "fix the bug")
+        );
         assert!(a.is_working());
         assert!(a.items.contains(&Item::User("fix the bug".into())));
         assert!(a.input.is_empty());
@@ -854,7 +852,9 @@ mod tests {
         let mut a = app();
         a.on_paste("  α\n\tcode\n");
         let actions = a.on_key(key(KeyCode::Enter));
-        assert!(matches!(&actions[..], [Action::Send(Cmd::Prompt(text))] if text=="  α\n\tcode\n"));
+        assert!(
+            matches!(&actions[..], [Action::Send(Cmd::Prompt { text, .. })] if text=="  α\n\tcode\n")
+        );
         assert_eq!(a.history.last().unwrap(), "  α\n\tcode\n");
     }
 
@@ -903,7 +903,9 @@ mod tests {
         let text = format!("  {}  ", "x".repeat(256));
         a.on_paste(&text);
         let actions = a.on_key(key(KeyCode::Enter));
-        assert!(matches!(&actions[..], [Action::Send(Cmd::Prompt(line))] if *line==text));
+        assert!(
+            matches!(&actions[..], [Action::Send(Cmd::Prompt { text: line, .. })] if *line==text)
+        );
     }
 
     #[test]
@@ -950,7 +952,7 @@ mod tests {
         let actions = a.on_key(key(KeyCode::Enter));
         assert!(matches!(
             &actions[..],
-            [Action::Send(Cmd::Prompt(p))] if p == "line1\nline2"
+            [Action::Send(Cmd::Prompt { text: p, .. })] if p == "line1\nline2"
         ));
         assert!(matches!(a.items.last(), Some(Item::User(u)) if u == "line1\nline2"));
     }
@@ -999,7 +1001,7 @@ mod tests {
         a.status = Status::Idle;
         let sent = a.next_queued();
         assert!(
-            matches!(&sent, Some(Cmd::Prompt(p)) if p == "can you close the server?\n\nand the port?")
+            matches!(&sent, Some(Cmd::Prompt { text: p, .. }) if p == "can you close the server?\n\nand the port?")
         );
         assert!(a.queued.is_empty());
         assert!(a.is_working());
@@ -1088,7 +1090,7 @@ mod tests {
         let actions = a.on_key(key(KeyCode::Enter));
         assert!(matches!(
             &actions[..],
-            [Action::Send(Cmd::PromptWithImages { text, images })]
+            [Action::Send(Cmd::Prompt { text, images })]
                 if text == "check ui" && images.len() == 1 && images[0].data == "AQID"
         ));
         assert!(a.pending_images.is_empty());

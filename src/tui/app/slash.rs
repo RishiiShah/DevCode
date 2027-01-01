@@ -613,7 +613,9 @@ mod tests {
         let mut a = app();
         type_str(&mut a, "/tools");
         let actions = a.on_key(key(KeyCode::Enter));
-        assert!(matches!(&actions[..], [Action::Send(Cmd::Prompt(p))] if p == "/tools"));
+        assert!(
+            matches!(&actions[..], [Action::Send(Cmd::Prompt { text: p, .. })] if p == "/tools")
+        );
     }
 
     #[test]

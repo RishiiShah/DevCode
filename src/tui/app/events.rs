@@ -1502,7 +1502,7 @@ mod tests {
         let actions = a.on_key(key(KeyCode::Enter));
         assert!(matches!(
             &actions[..],
-            [Action::Send(Cmd::PromptWithImages { .. })]
+            [Action::Send(Cmd::Prompt { images, .. })] if images.len() == 1
         ));
         assert!(a.input.is_empty());
         assert!(a.pending_images.is_empty());

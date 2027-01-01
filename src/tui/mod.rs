@@ -275,10 +275,7 @@ fn event_loop(
                     }
                 },
                 Action::Send(cmd) => {
-                    if matches!(
-                        cmd,
-                        Cmd::Prompt(_) | Cmd::PromptWithImages { .. } | Cmd::Shell(_)
-                    ) {
+                    if matches!(cmd, Cmd::Prompt { .. } | Cmd::Shell(_)) {
                         cancel.reset();
                     }
                     let _ = cmds.send(cmd);
