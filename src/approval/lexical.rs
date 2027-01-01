@@ -68,6 +68,12 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
             continue;
         }
 
+        if b == b'\\' {
+            cleaned.extend(bytes[idx..].iter().take(2));
+            idx += 2;
+            continue;
+        }
+
         if b == b'\'' || b == b'"' {
             quote_state = Some(b);
             ansi_c = b == b'\'' && cleaned.ends_with(b"$") && !cleaned.ends_with(b"\\$");
@@ -116,7 +122,7 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
                 }
             } else {
                 while idx < bytes.len() {
-                    let c = bytes[idx];
+                    let mut c = bytes[idx];
                     if c == b' '
                         || c == b'\t'
                         || c == b';'
@@ -129,9 +135,15 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
                     {
                         break;
                     }
-                    if matches!(c, b'\\' | b'\'' | b'"') {
+                    let escaped = c == b'\\' && idx + 1 < bytes.len();
+                    if escaped {
+                        idx += 1;
+                        c = bytes[idx];
+                    }
+                    if escaped || matches!(c, b'\'' | b'"') {
                         literal = true;
-                    } else {
+                    }
+                    if escaped || !matches!(c, b'\'' | b'"') {
                         delim.push(c);
                     }
                     idx += 1;
@@ -1346,9 +1358,24 @@ fn parse_subcommand(
     let mut idx = 0;
     let mut words = Vec::new();
     let mut current_word: Vec<u8> = Vec::new();
+    // Other backslashes stay in the word, as in a quoted Windows path.
+    let escapes = |b: &u8| b"$`\"\\\n".contains(b);
 
     while idx < bytes.len() {
         let b = bytes[idx];
+
+        if b == b'\\' {
+            if let Some(next) = bytes
+                .get(idx + 1)
+                .filter(|b| b" \t\n'\"\\;|&<>()$`#".contains(b))
+            {
+                if *next != b'\n' {
+                    current_word.push(*next);
+                }
+                idx += 2;
+                continue;
+            }
+        }
 
         if b == b' ' || b == b'\t' {
             if !current_word.is_empty() {
@@ -1363,8 +1390,6 @@ fn parse_subcommand(
             idx += 1;
             while idx < bytes.len() {
                 let qb = bytes[idx];
-                // Other backslashes stay in the word, as in a quoted Windows path.
-                let escapes = |b: &u8| b"$`\"\\\n".contains(b);
                 if qb == b'\\' && quote == b'"' && bytes.get(idx + 1).is_some_and(escapes) {
                     idx += 1;
                     current_word.push(bytes[idx]);
@@ -1409,6 +1434,12 @@ fn parse_subcommand(
                 let quote = bytes[idx];
                 idx += 1;
                 while idx < bytes.len() && bytes[idx] != quote {
+                    if bytes[idx] == b'\\'
+                        && quote == b'"'
+                        && bytes.get(idx + 1).is_some_and(escapes)
+                    {
+                        idx += 1;
+                    }
                     target.push(bytes[idx]);
                     idx += 1;
                 }
@@ -1483,6 +1514,7 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
     let bytes = script.as_bytes();
     let mut idx = 0;
     let mut quote_state: Option<u8> = None;
+    let mut escape_end = 0;
 
     while idx < bytes.len() {
         let b = bytes[idx];
@@ -1499,12 +1531,21 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
             continue;
         }
 
+        if b == b'\\' {
+            current.extend(bytes[idx..].iter().take(2));
+            idx += 2;
+            escape_end = idx;
+            continue;
+        }
+
         if b == b'\'' || b == b'"' {
             quote_state = Some(b);
             current.push(b);
             idx += 1;
             continue;
         }
+
+        let after_gt = current.ends_with(b">") && escape_end != idx;
 
         if b == b';' || b == b'\n' {
             if !current.trim_ascii().is_empty() {
@@ -1531,7 +1572,7 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
         }
 
         if b == b'|' {
-            if current.ends_with(b">") {
+            if after_gt {
                 // >| clobber redirection, do not split
                 current.push(b);
                 idx += 1;
@@ -1551,7 +1592,7 @@ fn split_subcommands(script: &str) -> Vec<(String, bool)> {
         // Single background & (not &> and not preceded by >)
         if b == b'&'
             && (idx + 1 >= bytes.len() || bytes[idx + 1] != b'>')
-            && !current.ends_with(b">")
+            && !after_gt
             && !current.trim_ascii().is_empty()
         {
             subcmds.push((into_text(std::mem::take(&mut current)), false));

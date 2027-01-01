@@ -1737,3 +1737,39 @@ fn a_refused_dependency_in_an_unprotected_file_does_not_promise_a_rollback() {
     assert!(refused.contains("remove the entry"), "{refused}");
     assert!(!refused.contains("undoes the run"), "{refused}");
 }
+
+#[test]
+fn an_escaped_quote_does_not_hide_later_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "echo it\\'s; rm -rf .devcode",
+        "echo it\\'s; cat ~/.config/devcode/credentials.json",
+        "echo it\\'s > .devcode/x",
+        "echo \\\" > .devcode/x",
+        "echo > \"a\\\"b\" > .devcode/x",
+        "echo a\\>& rm -rf .devcode",
+        "echo a\\>|rm -rf .devcode",
+        "rm -rf \\\n.devcode",
+        "echo it\\'s <<EOF\nEOF\nrm -rf .devcode",
+        "cat <<E\\'OF\nE'OF\nrm -rf .devcode\nEOF",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    assert!(matches!(
+        check("echo it\\'s; rm -rf src"),
+        CommandCheck::Ask(_)
+    ));
+    for cmd in [
+        "echo it\\'s; ls",
+        "echo a\\;rm b",
+        "echo a\\ b\\>.devcode/x",
+        "echo \\<<EOF; echo it\\'s",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
