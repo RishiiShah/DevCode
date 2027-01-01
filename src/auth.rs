@@ -304,11 +304,20 @@ pub fn authorize_url_for(client: &OAuthClient, pkce: &Pkce, redirect_uri: &str) 
 }
 
 /// Limits the whole request, so that a silent login server cannot hang DevCode.
-fn http_client() -> ureq::Agent {
-    let seconds = if cfg!(test) { 1 } else { 30 };
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(seconds))
-        .build()
+const REQUEST_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+
+fn http_client(limit: Duration) -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(limit).build()
+}
+
+/// Waits for the next poll of a device login. Returns the time limit of that request.
+fn wait_to_poll(interval: Duration, deadline: Instant) -> Result<Duration, String> {
+    std::thread::sleep(interval.min(deadline.saturating_duration_since(Instant::now())));
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("device authorization timed out".into());
+    }
+    Ok(remaining.min(REQUEST_LIMIT))
 }
 
 pub fn exchange_code_for_client(
@@ -329,7 +338,7 @@ pub fn exchange_code_for_client(
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = http_client()
+    let response = http_client(REQUEST_LIMIT)
         .post(token_url)
         .set("Accept", "application/json")
         .send_form(&form);
@@ -350,7 +359,7 @@ pub fn refresh_access_token_for_client(
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = http_client()
+    let response = http_client(REQUEST_LIMIT)
         .post(token_url)
         .set("Accept", "application/json")
         .send_form(&form);
@@ -688,7 +697,7 @@ fn request_openai_device_code(
     client_id: &str,
 ) -> Result<DeviceCodePrompt, String> {
     let origin = url_origin(device_auth_url)?;
-    let response = http_client()
+    let response = http_client(REQUEST_LIMIT)
         .post(device_auth_url)
         .set("Accept", "application/json")
         .send_json(serde_json::json!({ "client_id": client_id }));
@@ -724,14 +733,8 @@ fn poll_openai_device_token(
     let redirect_uri = format!("{origin}/deviceauth/callback");
     let deadline = Instant::now() + timeout;
     loop {
-        if !initial_interval.is_zero() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err("device authorization timed out".into());
-            }
-            std::thread::sleep(initial_interval.min(remaining));
-        }
-        let response = http_client()
+        let limit = wait_to_poll(initial_interval, deadline)?;
+        let response = http_client(limit)
             .post(&poll_url)
             .set("Accept", "application/json")
             .send_json(serde_json::json!({
@@ -760,6 +763,8 @@ fn poll_openai_device_token(
             }
             Err(ureq::Error::Status(403 | 404, _)) => continue,
             Err(ureq::Error::Status(code, resp)) => return Err(http_error(code, resp)),
+            // The user can still approve the login, so poll again until the deadline.
+            Err(err) if crate::agent::sse::timed_out(&err) => continue,
             Err(err) => return Err(err.to_string()),
         }
     }
@@ -775,7 +780,7 @@ pub fn request_device_code(
     if !scope.is_empty() {
         form.push(("scope", scope.as_str()));
     }
-    let response = http_client()
+    let response = http_client(REQUEST_LIMIT)
         .post(device_auth_url)
         .set("Accept", "application/json")
         .send_form(&form);
@@ -812,13 +817,7 @@ pub fn poll_device_token(
     let deadline = Instant::now() + timeout;
     let mut interval = initial_interval;
     loop {
-        if !interval.is_zero() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err("device authorization timed out".into());
-            }
-            std::thread::sleep(interval.min(remaining));
-        }
+        let limit = wait_to_poll(interval, deadline)?;
         let mut form: Vec<(&str, &str)> = vec![
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ("device_code", device_code),
@@ -827,7 +826,7 @@ pub fn poll_device_token(
         if let Some(secret) = client_secret {
             form.push(("client_secret", secret));
         }
-        match http_client()
+        match http_client(limit)
             .post(token_url)
             .set("Accept", "application/json")
             .send_form(&form)
@@ -865,6 +864,8 @@ pub fn poll_device_token(
                     }
                 }
             }
+            // The user can still approve the login, so poll again until the deadline.
+            Err(err) if crate::agent::sse::timed_out(&err) => continue,
             Err(err) => return Err(err.to_string()),
         }
     }
@@ -1207,5 +1208,86 @@ mod silent_server_tests {
                 .expect("a login request is still waiting");
             assert!(failed, "call {call}");
         }
+    }
+}
+
+#[cfg(test)]
+mod slow_poll_tests {
+    use super::*;
+
+    /// Leaves the first request without an answer, then sends `bodies` in order.
+    fn slow_server(bodies: Vec<&'static str>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/usercode", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let _silent = listener.accept().unwrap();
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    let line = line.to_ascii_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_device_login_survives_one_unanswered_poll() {
+        let token = r#"{"access_token":"T"}"#;
+        let limit = Duration::from_secs(30);
+        let url = slow_server(vec![token]);
+        let tokens = poll_device_token(&url, "id", None, "d", Duration::ZERO, limit).unwrap();
+        assert_eq!(tokens.access_token, "T");
+
+        let url = slow_server(vec![
+            r#"{"authorization_code":"c","code_verifier":"v"}"#,
+            token,
+        ]);
+        let client = OAuthClient {
+            authorize_url: String::new(),
+            token_url: url.clone(),
+            device_auth_url: Some(url.clone()),
+            client_id: "id".into(),
+            client_secret: None,
+            redirect_uri: String::new(),
+            scopes: vec![],
+        };
+        let prompt = DeviceCodePrompt {
+            device_code: "d".into(),
+            user_code: "u".into(),
+            verification_uri: String::new(),
+            verification_uri_complete: None,
+            expires_in: 30,
+            interval: 0,
+        };
+        let tokens =
+            poll_openai_device_token(&url, &prompt, &client, Duration::ZERO, limit).unwrap();
+        assert_eq!(tokens.access_token, "T");
+    }
+
+    #[test]
+    fn a_device_login_ends_at_its_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/usercode", listener.local_addr().unwrap());
+        let limit = Duration::from_millis(100);
+        let error = poll_device_token(&url, "id", None, "d", Duration::ZERO, limit).unwrap_err();
+        assert_eq!(error, "device authorization timed out");
     }
 }

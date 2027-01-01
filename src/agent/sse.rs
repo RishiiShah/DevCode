@@ -101,23 +101,28 @@ pub(crate) fn drive_ureq_response(
             });
         }
         Err(err) => {
-            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-            let mut timed_out = false;
-            while let Some(error) = source {
-                if let Some(io) = error.downcast_ref::<std::io::Error>() {
-                    timed_out |= matches!(
-                        io.kind(),
-                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                    );
-                }
-                source = error.source();
-            }
             let _ = tx.send(HttpEvent::Transport {
                 message: err.to_string(),
-                timed_out,
+                timed_out: timed_out(&err),
             });
         }
     }
+}
+
+pub(crate) fn timed_out(err: &ureq::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(error) = source {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return true;
+            }
+        }
+        source = error.source();
+    }
+    false
 }
 
 pub(crate) fn sleep_cancellable(
