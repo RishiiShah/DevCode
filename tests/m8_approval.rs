@@ -1773,3 +1773,32 @@ fn an_escaped_quote_does_not_hide_later_commands() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn lines_after_a_shift_or_an_unterminated_heredoc_are_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "echo $((1<<2))\nrm -rf .devcode",
+        "echo $((1<<2))\nrm -rf .devcode\n2",
+        "echo $(( (1+1) << 2 ))\nrm -rf .devcode\n2",
+        "((x = 1 << 2))\nrm -rf .devcode\n2",
+        "cat <<EOF\ntext\nrm -rf .devcode",
+        "echo $[1<<2]\nbash <<X\nrm -rf .devcode\nX",
+        "bash <<EOF\nit's\nEOF\nrm -rf .devcode",
+        "cat <<EOF\nit's $(rm -rf .devcode)",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    for cmd in [
+        "echo $((1<<2)) <<EOF\nrm x\nEOF",
+        "((cat <<EOF\nrm x\nEOF\n) | wc)",
+        "echo $((1<<2))\nls",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}

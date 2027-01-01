@@ -9,6 +9,30 @@ pub enum CommandCheck {
     Denied(String),
 }
 
+/// Index of the line that ends a heredoc whose body starts at `from`. Without one, an earlier `<<`
+/// may be no heredoc at all, so the caller keeps the lines as commands.
+fn heredoc_end(lines: &[&str], from: usize, delim: &str, strip_tabs: bool) -> Option<usize> {
+    (from..lines.len()).find(|&i| {
+        let line = lines[i].trim_start_matches(|c| strip_tabs && c == '\t');
+        line.trim_end() == delim
+    })
+}
+
+/// Index after the `))` that closes the arithmetic `((` at `start`.
+/// shortcut: reads one line, upgrade when a shift in multi-line arithmetic matters.
+fn arithmetic_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0;
+    for i in start..bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' if depth == 2 => return (bytes.get(i + 1) == Some(&b')')).then_some(i + 2),
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Strips multiline heredoc bodies from shell scripts prior to lexical analysis.
 fn strip_heredocs(script: &str) -> String {
     let lines: Vec<&str> = script.lines().collect();
@@ -26,17 +50,8 @@ fn strip_heredocs(script: &str) -> String {
         i += 1;
 
         for (delim, strip_tabs, _) in heredocs {
-            while i < lines.len() {
-                let cur = lines[i];
-                i += 1;
-                let test = if strip_tabs {
-                    cur.trim_start_matches('\t')
-                } else {
-                    cur
-                };
-                if test.trim_end() == delim {
-                    break;
-                }
+            if let Some(end) = heredoc_end(&lines, i, &delim, strip_tabs) {
+                i = end + 1;
             }
         }
     }
@@ -85,6 +100,14 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
         if b == b'#' {
             cleaned.extend_from_slice(&bytes[idx..]);
             break;
+        }
+
+        if bytes[idx..].starts_with(b"((") {
+            if let Some(end) = arithmetic_end(bytes, idx) {
+                cleaned.extend_from_slice(&bytes[idx..end]);
+                idx = end;
+                continue;
+            }
         }
 
         if b == b'<' && idx + 1 < bytes.len() && bytes[idx + 1] == b'<' {
@@ -533,20 +556,14 @@ fn extract_heredoc_scripts(script: &str) -> Vec<String> {
         });
         i += 1;
         for (delim, strip_tabs, literal) in heredocs {
+            let end = heredoc_end(&lines, i, &delim, strip_tabs);
             let mut body = String::new();
-            while i < lines.len() {
-                let cur = lines[i];
-                i += 1;
-                let test = if strip_tabs {
-                    cur.trim_start_matches('\t')
-                } else {
-                    cur
-                };
-                if test.trim_end() == delim {
-                    break;
-                }
-                body.push_str(test);
+            for line in &lines[i..end.unwrap_or(lines.len())] {
+                body.push_str(line.trim_start_matches(|c| strip_tabs && c == '\t'));
                 body.push('\n');
+            }
+            if let Some(end) = end {
+                i = end + 1;
             }
             if !literal {
                 bodies.extend(command_substitutions(&body, true));
