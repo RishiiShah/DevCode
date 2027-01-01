@@ -192,7 +192,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 #### M4.1 Network resilience (DC-013)
 
 - **ID:** DC-013. **Priority:** P2. **Dependencies:** DC-012.
-- **Where:** `src/agent/{model,sse,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/config.rs`; frontend diagnostics in `src/session/mod.rs`, `src/main.rs` and `src/tui/app.rs`.
+- **Where:** `src/agent/{model,sse,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/config.rs`; frontend diagnostics in `src/session/mod.rs`, `src/main.rs` and `src/tui/app/events.rs`.
 - **Change:** ARCH §7.5, reusing pooled `ureq::Agent`, existing backoff, and cancellation channels.
 - **Acceptance:** return a typed 401 once; never retry 501. HTTP retry caps terminate; dates and extreme headers are safe; partial output cannot replay. Retry, pacing, and receive waits obey the run deadline without cancelling the parent. Fallback is opt-in and bounded. It preserves earlier mutation outcomes, respects candidate context/capabilities, and identifies its model without borrowing primary pricing.
 - **Evidence:** `tests/m40_network_resilience.rs`, `agent::sse::retry_after_regression`; command receipts and limitations in RES-016; status in TODO §2.5.
@@ -272,7 +272,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 #### M9.1 External Prompt Editor (DC-015)
 
 - **ID:** DC-015 (editor portion). **Priority:** P3. **Dependencies:** DC-014.
-- **Where:** `src/tui/{app,mod,editor}.rs`.
+- **Where:** `src/tui/app/composer.rs`, `src/tui/{mod,editor}.rs`.
 - **Change:** ARCH §7.8; idle Ctrl-G opens a bounded private draft, preserving it on failure.
 - **Acceptance:** quoted executable paths and flags work without shell expansion. The mock editor sees private permissions and stripped environment. Failed/invalid/oversized output preserves the draft; the editor removes temporary files. Ctrl-G stays inactive during execution/approval.
 - **Evidence:** `tui::editor::tests`, `tui::app::tests::ctrl_g_opens_editor_only_while_idle`; receipts/limitations in RES-018. Real-editor terminal dogfood and remaining TUI depth stay open.
@@ -286,7 +286,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Probe terminal background via OSC 11 (falling back to `COLORFGBG`) at TUI startup. Select `light` when appropriate and switch `syntect` to a light palette (`InspiredGitHub`). Emit sanitized OSC 8 hyperlinks for visible transcript links/URLs when no modal covers them. Support `DEVCODE_NOTIFY` (`bell`, `osc9`, `osc777`, `auto`) alerts on completion, failure, shell exit, and approval prompts.
 - Platform clipboard helpers run in a private process group. A deadline kills the group, including descendants that hold stdout open. Attachment encoding uses padded standard base64.
 - Only idle Build accepts `!COMMAND`. Execute with M2.1 and M8 protections, never send command or result to the model. Do not turn a busy shell request into steering input.
-- Evidence in RES-018, `src/tui/{osc,syntax,theme,view/mod,app,mod}.rs` and `src/session/mod.rs`.
+- Evidence in RES-018, `src/tui/{osc,syntax,theme,view/mod,app/mod,mod}.rs` and `src/session/mod.rs`.
 
 ### M10–M11. Live-run fixes and test reporting
 
