@@ -56,7 +56,7 @@ fn concurrent_sessions_and_gc_preserve_recovery_blobs() {
             barrier.wait();
             for _ in 0..20 {
                 match devcode::manifest::gc::gc_dir(&ws.state, u64::MAX, 0) {
-                    Ok(_) | Err(ManifestError::Conflict { .. }) => {}
+                    Ok(_) | Err(ManifestError::Busy) => {}
                     Err(error) => panic!("unexpected GC failure: {error}"),
                 }
             }
