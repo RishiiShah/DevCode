@@ -446,12 +446,16 @@ fn inspect_test_integrity(
                 )));
             }
             let mut added_trivial_assert = false;
-            let is_rust = path.extension().is_some_and(|ext| ext == "rs");
+            let extension = path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
             for change in TextDiff::from_lines(old_text, new_text).iter_all_changes() {
                 if change.tag() == ChangeTag::Insert {
                     let line = change.value();
                     let lower = line.to_ascii_lowercase();
-                    if has_skip_directive(&lower, is_rust) {
+                    if has_skip_directive(&lower, &extension) {
                         return Err(GateError::SuspiciousTestChange(format!(
                             "test file '{}' added a skip/ignore directive",
                             path.display()
@@ -584,9 +588,21 @@ fn is_test_discovery_config(file_name: &str) -> bool {
         || file_name.starts_with("vitest.config.")
 }
 
-fn has_skip_directive(lower_line: &str, is_rust: bool) -> bool {
+fn has_skip_directive(lower_line: &str, extension: &str) -> bool {
     // In Rust, `.skip(` is an iterator adapter. Tests are skipped with `#[ignore]`.
-    if !is_rust && lower_line.contains(".skip(") {
+    if extension != "rs" && lower_line.contains(".skip(") {
+        return true;
+    }
+    // A focused JavaScript test makes the runner skip all others. In Python, `.only(` is a query.
+    let is_js = matches!(
+        extension,
+        "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+    );
+    if is_js
+        && [".only(", ".only.each"]
+            .iter()
+            .any(|m| lower_line.contains(m))
+    {
         return true;
     }
     // Whole words only: `exit(` contains `xit(`.

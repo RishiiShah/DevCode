@@ -648,12 +648,27 @@ fn ordinary_test_code_is_not_read_as_a_skip_or_trivial_assertion() {
             python,
             "def test_b(self):\n    self.assertTrue(g())\n",
         ),
+        (
+            "tests/test_a.py",
+            python,
+            "def test_b(self):\n    self.assertTrue(Row.objects.only('id'))\n",
+        ),
     ] {
         evaluate(path, old, added).unwrap_or_else(|e| panic!("{added}: {e}"));
     }
     for (path, old, added) in [
         ("tests/a.spec.js", js, "it.skip('b', () => {})\n"),
         ("tests/a.spec.js", js, "xit('b', () => {})\n"),
+        (
+            "tests/a.spec.js",
+            js,
+            "test.only('b', () => { expect(g()).toBe(1) })\n",
+        ),
+        (
+            "tests/a.spec.tsx",
+            js,
+            "describe.only('b', () => { it('c', () => { expect(g()).toBe(1) }) })\n",
+        ),
         (
             "tests/test_a.py",
             python,
