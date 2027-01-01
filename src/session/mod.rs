@@ -268,17 +268,7 @@ impl Session {
                 }
                 // The run's own messages are lost with the error; keep the request and the
                 // failure so the next turn ("continue") still knows what was asked.
-                let mut user_msg = agent::Message::user_with_images(prompt, images.clone());
-                // A rejected image would fail every later request too.
-                if rejected && !images.is_empty() {
-                    user_msg.images.clear();
-                    user_msg.content = format!(
-                        "{prompt}\n[{} image(s) omitted: the provider rejected the request]",
-                        images.len()
-                    )
-                    .trim_start()
-                    .to_string();
-                }
+                let user_msg = agent::Message::user_with_images(prompt, images.clone());
                 let err_msg = agent::Message::assistant(
                     format!(
                         "(This turn stopped early: {e}. Changes made before the stop are still on disk.)"
@@ -292,6 +282,20 @@ impl Session {
                     self.full_history.push(err_msg);
                 } else {
                     self.full_history = self.history.clone();
+                }
+                // Each request sends the saved images again, so a rejected one would fail them all.
+                if rejected {
+                    for message in self.history.iter_mut().chain(&mut self.full_history) {
+                        let count = std::mem::take(&mut message.images).len();
+                        if count > 0 {
+                            message.content = format!(
+                                "{}\n[{count} image(s) omitted: the provider rejected the request]",
+                                message.content
+                            )
+                            .trim_start()
+                            .to_string();
+                        }
+                    }
                 }
             }
         }
@@ -942,7 +946,7 @@ mod stream_enabled_tests {
     }
 
     #[test]
-    fn only_a_rejected_request_drops_its_images() {
+    fn a_rejected_request_drops_every_saved_image() {
         use crate::*;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
@@ -959,10 +963,10 @@ mod stream_enabled_tests {
             })
         };
         let model = agent::ScriptedModel::new(vec![
-            http(400),
-            http(422),
             http(501),
             Err(agent::ModelError::Other("local".into())),
+            http(400),
+            http(422),
         ]);
         let mut session = Session::new(
             root,
@@ -971,26 +975,38 @@ mod stream_enabled_tests {
             Box::new(model),
             tools,
         );
-        for text in ["describe", "", "kept", "kept"] {
-            let image = agent::ImageAttachment {
-                media_type: "image/png".into(),
-                data: "AQID".into(),
-                label: None,
-            };
-            session.prompt_with_images(text, vec![image]).unwrap_err();
-        }
+        let image = || agent::ImageAttachment {
+            media_type: "image/png".into(),
+            data: "AQID".into(),
+            label: None,
+        };
+        let images = |messages: &[agent::Message]| -> usize {
+            messages.iter().map(|m| m.images.len()).sum()
+        };
+        session
+            .prompt_with_images("describe", vec![image()])
+            .unwrap_err();
+        session.prompt_with_images("", vec![image()]).unwrap_err();
+        assert_eq!(images(&session.history), 2);
+        assert_eq!(images(&session.full_history), 2);
+
+        // The images of the earlier prompts are in this request too.
+        session.prompt("no image").unwrap_err();
         for history in [&session.history, &session.full_history] {
             let marker = "[1 image(s) omitted: the provider rejected the request]";
-            for (at, content, images) in [
-                (0, format!("describe\n{marker}"), 0),
-                (2, marker.to_string(), 0),
-                (4, "kept".to_string(), 1),
-                (6, "kept".to_string(), 1),
-            ] {
-                assert_eq!(history[at].content, content);
-                assert_eq!(history[at].images.len(), images, "{content}");
-            }
+            assert_eq!(images(history), 0);
+            assert_eq!(history[0].content, format!("describe\n{marker}"));
+            assert_eq!(history[2].content, marker);
+            assert_eq!(history[4].content, "no image");
         }
+
+        session
+            .prompt_with_images("again", vec![image()])
+            .unwrap_err();
+        assert_eq!(images(&session.history), 0);
+        assert!(session.full_history[6]
+            .content
+            .contains("1 image(s) omitted"));
     }
 
     use super::stream_enabled;
