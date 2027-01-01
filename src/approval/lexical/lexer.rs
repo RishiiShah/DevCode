@@ -135,7 +135,7 @@ fn extract_heredocs(
             idx += 1;
             break;
         }
-        let escapes = b == b'\\' && bytes.get(idx + 1).is_some_and(|b| *b != b'\n');
+        let escapes = b == b'\\' && idx + 1 < bytes.len();
         if let Some(q) = quote_state {
             cleaned.push(b);
             if escapes && (q == b'"' || ansi_c) {
@@ -153,7 +153,10 @@ fn extract_heredocs(
         }
 
         if escapes {
-            cleaned.extend_from_slice(&bytes[idx..idx + 2]);
+            // The shell joins the next line, so the body of a heredoc starts after that one.
+            if bytes[idx + 1] != b'\n' {
+                cleaned.extend_from_slice(&bytes[idx..idx + 2]);
+            }
             idx += 2;
             continue;
         }
@@ -222,7 +225,11 @@ fn extract_heredocs(
                     if b" \t\n;|&><)(".contains(&c) {
                         break;
                     }
-                    let escaped = c == b'\\' && bytes.get(idx + 1).is_some_and(|b| *b != b'\n');
+                    if bytes[idx..].starts_with(b"\\\n") {
+                        idx += 2;
+                        continue;
+                    }
+                    let escaped = c == b'\\' && idx + 1 < bytes.len();
                     if escaped {
                         idx += 1;
                         c = bytes[idx];

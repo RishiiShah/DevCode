@@ -1911,3 +1911,29 @@ fn a_heredoc_can_end_before_the_parenthesis_of_its_substitution() {
         );
     }
 }
+
+#[test]
+fn a_joined_line_after_a_heredoc_operator_is_not_its_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "cat <<EOF\\\n| wc\nrm it's\nEOF",
+        "cat <<EOF \\\n| wc\nrm it's\nEOF",
+        "echo \"$(cat <<EOF\\\n| wc\nrm it's )\nEOF\n)\"",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+    for cmd in [
+        "cat <<EOF \\\n; rm -rf .devcode\ntext\nEOF",
+        "cat <<EOF\\\n > .devcode/x\ntext\nEOF",
+        "cat <<EOF \\\n | bash\nrm -rf .devcode\nEOF",
+        "\\\nbash <<EOF\nrm -rf .devcode\nEOF",
+        "cat <<EOF # \\\ntext\nEOF\nrm -rf .devcode",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+}
