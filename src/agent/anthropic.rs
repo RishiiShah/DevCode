@@ -284,20 +284,24 @@ impl Anthropic {
         let resolved = crate::model_catalog::resolve_cached(&self.config);
         let caps = resolved.capabilities;
         let thinking_supported = caps.reasoning != crate::model_catalog::SupportState::Unsupported;
+        let takes_effort = crate::config::claude_takes_effort(&self.config.model);
         let has_foreign_tool_turn = req.messages.iter().any(|message| {
             message.role == Role::Assistant
                 && !message.tool_calls.is_empty()
                 && stored_thinking(&message.tool_calls).is_empty()
         });
         let thinking_enabled = thinking_supported
-            && !has_foreign_tool_turn
+            && (takes_effort || !has_foreign_tool_turn)
             && self
                 .config
                 .extra_body
                 .get("reasoning_effort")
                 .and_then(Value::as_str)
                 .is_some_and(|level| matches!(level, "low" | "medium" | "high"));
-        let mut messages = Self::anthropic_messages(&req.messages, thinking_enabled)?;
+        // These models refuse a replayed block once earlier messages changed, and the agent loop
+        // shortens old tool results. They accept turns without their thinking.
+        let mut messages =
+            Self::anthropic_messages(&req.messages, thinking_enabled && !takes_effort)?;
         let tools_allowed = caps.tools != crate::model_catalog::SupportState::Unsupported;
         let mut tools: Vec<_> = if tools_allowed {
             req.tools
@@ -342,16 +346,20 @@ impl Anthropic {
             extra.remove("top_p");
             extra.remove("top_k");
         }
-        let effort_budget = extra
+        let effort = extra
             .remove("reasoning_effort")
             .filter(|_| thinking_enabled)
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .and_then(|level| match level.as_str() {
-                "low" => Some(1024u32),
-                "medium" => Some(4096u32),
-                "high" => Some(10000u32),
-                _ => None,
-            });
+            .and_then(|v| v.as_str().map(str::to_owned));
+        let effort_budget =
+            effort
+                .as_deref()
+                .filter(|_| !takes_effort)
+                .and_then(|level| match level {
+                    "low" => Some(1024u32),
+                    "medium" => Some(4096u32),
+                    "high" => Some(10000u32),
+                    _ => None,
+                });
         let limit = if resolved.max_output_known {
             // The prompt and the answer share the context window.
             let room = resolved.context_window.saturating_sub(total_tokens);
@@ -379,6 +387,9 @@ impl Anthropic {
         }
         if let Some(budget) = effort_budget {
             body["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+        } else if let Some(level) = effort {
+            body["thinking"] = json!({"type": "adaptive"});
+            body["output_config"] = json!({"effort": level});
         }
         if !req.system_prompt.is_empty() {
             if sys_tokens >= ANTHROPIC_CACHE_THRESHOLD {
@@ -496,7 +507,7 @@ impl Anthropic {
                 body["max_tokens"] = json!(cap);
             }
         }
-        let beta = self.effective_beta(body.get("thinking").is_some());
+        let beta = self.effective_beta(body.pointer("/thinking/budget_tokens").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
         let mut resolved = self.auth.current().map_err(ModelError::Other)?;
         let mut refreshed_401 = false;
@@ -567,7 +578,7 @@ impl Anthropic {
     ) -> Result<Response, ModelError> {
         let mut body = self.request_body(req)?;
         body["stream"] = json!(true);
-        let beta = self.effective_beta(body.get("thinking").is_some());
+        let beta = self.effective_beta(body.pointer("/thinking/budget_tokens").is_some());
         let url = format!("{}/messages", api_root(&self.config.base_url));
         let mut resolved = self.auth.current().map_err(ModelError::Other)?;
         let mut refreshed_401 = false;

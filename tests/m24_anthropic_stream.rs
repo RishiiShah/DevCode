@@ -761,6 +761,7 @@ fn stream_keeps_thinking_signature_for_tool_turn_replay() {
     ];
     let (url, _) = spawn_sse(events);
     let mut cfg = config(url);
+    cfg.model = "claude-sonnet-4-5".into();
     cfg.extra_body
         .insert("reasoning_effort".into(), json!("high"));
     let model = Anthropic::new(cfg).unwrap();

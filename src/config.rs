@@ -659,9 +659,60 @@ pub(crate) fn claude_supports_thinking(model: &str) -> bool {
     !legacy
 }
 
+/// Claude 4.6 and later take an effort level. Newer ones reject `budget_tokens` with a 400, and
+/// older ones know only `budget_tokens`.
+pub(crate) fn claude_takes_effort(model: &str) -> bool {
+    if !claude_supports_thinking(model) || model.contains("claude-3") {
+        return false;
+    }
+    let version = ["claude-opus-4", "claude-sonnet-4", "claude-haiku-4"]
+        .iter()
+        .find_map(|family| model.split_once(family))
+        .map(|(_, rest)| rest);
+    let Some(rest) = version else {
+        return true;
+    };
+    // `-20250514` is the date of a 4.0 model, not a minor version.
+    rest.trim_start_matches(['-', '.'])
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .is_some_and(|minor| (6..100).contains(&minor))
+}
+
 #[cfg(test)]
 mod thinking_tests {
-    use super::claude_supports_thinking;
+    use super::{claude_supports_thinking, claude_takes_effort};
+
+    #[test]
+    fn claude_4_6_and_newer_take_effort() {
+        for model in [
+            "claude-opus-4-6",
+            "claude-sonnet-4-6",
+            "claude-opus-4-8",
+            "anthropic/claude-sonnet-4.6",
+            "claude-sonnet-5",
+            "claude-sonnet-5-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+        ] {
+            assert!(claude_takes_effort(model), "{model}");
+        }
+        for model in [
+            "claude-3-7-sonnet-latest",
+            "claude-sonnet-4-20250514",
+            "claude-sonnet-4-0",
+            "anthropic/claude-sonnet-4",
+            "claude-opus-4-1",
+            "claude-opus-4-5-20251101",
+            "anthropic/claude-sonnet-4.5",
+            "claude-haiku-4-5",
+            "claude-2.1",
+            "gpt-5",
+        ] {
+            assert!(!claude_takes_effort(model), "{model}");
+        }
+    }
 
     #[test]
     fn only_claude_3_7_and_newer_support_thinking() {

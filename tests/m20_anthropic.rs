@@ -207,6 +207,7 @@ fn reasoning_effort_maps_to_anthropic_thinking_and_interleaved_beta() {
         r#"{"content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
     let (url, requests) = scripted_server(vec![(200, reply.into())]);
     let mut cfg = config(url);
+    cfg.model = "claude-sonnet-4-5".into();
     cfg.extra_body
         .insert("reasoning_effort".into(), serde_json::json!("medium"));
     Anthropic::new(cfg)
@@ -228,11 +229,44 @@ fn reasoning_effort_maps_to_anthropic_thinking_and_interleaved_beta() {
 }
 
 #[test]
+fn newer_claude_models_get_an_effort_level_and_no_replayed_thinking() {
+    let first = r#"{"content":[{"type":"thinking","thinking":"plan","signature":"SIG-1"},{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"a"}}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
+    let second = r#"{"content":[{"type":"text","text":"done"}]}"#;
+    let (url, requests) = scripted_server(vec![(200, first.into()), (200, second.into())]);
+    let mut cfg = config(url);
+    cfg.model = "claude-sonnet-5-5".into();
+    cfg.extra_body
+        .insert("reasoning_effort".into(), serde_json::json!("high"));
+    let model = Anthropic::new(cfg).unwrap();
+    let response = model.complete(&tool_request()).unwrap();
+    let mut follow_up = tool_request();
+    follow_up
+        .messages
+        .push(Message::assistant("", response.tool_calls));
+    follow_up.messages.push(Message::tool("contents", "tu_1"));
+    model.complete(&follow_up).unwrap();
+
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    for raw in captured.iter() {
+        let raw = String::from_utf8_lossy(raw);
+        let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+        assert!(!headers.contains("interleaved-thinking"), "{headers}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["thinking"], serde_json::json!({"type": "adaptive"}));
+        assert_eq!(body["output_config"], serde_json::json!({"effort": "high"}));
+        assert!(body.get("reasoning_effort").is_none(), "{body}");
+        assert!(!body["messages"].to_string().contains("SIG-1"), "{body}");
+    }
+}
+
+#[test]
 fn thinking_blocks_replay_ahead_of_tool_use_only_when_effort_set() {
     let first = r#"{"content":[{"type":"thinking","thinking":"plan","signature":"SIG-1"},{"type":"redacted_thinking","data":"ENC"},{"type":"tool_use","id":"tu_1","name":"read","input":{"path":"a"}}],"usage":{"input_tokens":1,"output_tokens":1}}"#;
     let second = r#"{"content":[{"type":"text","text":"done"}],"usage":{"input_tokens":2,"output_tokens":1}}"#;
     let (url, requests) = scripted_server(vec![(200, first.into()), (200, second.into())]);
     let mut cfg = config(url.clone());
+    cfg.model = "claude-sonnet-4-5".into();
     cfg.extra_body
         .insert("reasoning_effort".into(), serde_json::json!("low"));
     let model = Anthropic::new(cfg).unwrap();
