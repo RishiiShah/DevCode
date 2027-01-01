@@ -158,6 +158,25 @@ fn test_whitespace_change_requires_verification() {
 }
 
 #[test]
+fn concurrent_audit_entries_keep_one_chain() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            scope.spawn(move || {
+                for entry in 0..10 {
+                    let sha = format!("{writer}-{entry}");
+                    append_skip_tests_audit(root, "cli", &[], &sha, "reason").unwrap();
+                    verify_audit_chain(root).unwrap();
+                }
+            });
+        }
+    });
+    let log = fs::read_to_string(devcode::state::dir(root).join("audit.log")).unwrap();
+    assert_eq!(log.lines().count(), 40);
+}
+
+#[test]
 fn test_skip_tests_audit_chain_integrity() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

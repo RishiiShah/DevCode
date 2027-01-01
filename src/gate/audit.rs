@@ -2,7 +2,7 @@ use crate::gate::GateError;
 use crate::manifest::blob::hash_bytes;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,17 +37,20 @@ fn append_audit_entry(
     fs::create_dir_all(&audit_dir)?;
     let audit_path = audit_dir.join("audit.log");
 
-    let prev_sha = if audit_path.exists() {
-        let content = fs::read_to_string(&audit_path)?;
-        let non_empty_lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
-        if let Some(last_line) = non_empty_lines.last() {
-            hash_bytes(last_line.as_bytes())
-        } else {
-            GENESIS_PREV_SHA.to_string()
-        }
-    } else {
-        GENESIS_PREV_SHA.to_string()
-    };
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&audit_path)?;
+    // Held until the entry is written: another session must chain to this entry.
+    file.lock()?;
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    let last_line = content.lines().rfind(|line| !line.trim().is_empty());
+    let prev_sha = last_line.map_or_else(
+        || GENESIS_PREV_SHA.to_string(),
+        |line| hash_bytes(line.as_bytes()),
+    );
 
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -71,10 +74,6 @@ fn append_audit_entry(
     let line = serde_json::to_string(&entry)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
 
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&audit_path)?;
     writeln!(file, "{}", line)?;
     file.flush()?;
     file.sync_all()?;
@@ -133,7 +132,11 @@ pub fn verify_audit_chain(root: &Path) -> Result<(), GateError> {
         return Ok(());
     }
 
-    let content = fs::read_to_string(&audit_path).map_err(GateError::Io)?;
+    let mut file = fs::File::open(&audit_path).map_err(GateError::Io)?;
+    // Wait for a session that is writing an entry.
+    file.lock_shared().map_err(GateError::Io)?;
+    let mut content = String::new();
+    file.read_to_string(&mut content).map_err(GateError::Io)?;
     let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
 
     let mut expected_prev = GENESIS_PREV_SHA.to_string();
