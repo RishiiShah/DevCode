@@ -3,7 +3,6 @@ use crate::config::Config;
 use crate::discipline::tasks::TaskList;
 use crate::gate::tool_log::{ToolKind, ToolLog};
 use crate::manifest::record::StepManifest;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub const SUMMARY_HEADER: &str = "--- HARNESS DETERMINISTIC COMPACTION SUMMARY ---";
@@ -372,8 +371,7 @@ fn extract_unresolved_errors(
 }
 
 fn short_sha256(text: &str) -> String {
-    let hex = format!("{:x}", Sha256::digest(text.as_bytes()));
-    hex.chars().take(12).collect()
+    crate::manifest::blob::hash_bytes(text.as_bytes())[..12].to_owned()
 }
 
 fn build_compacted(

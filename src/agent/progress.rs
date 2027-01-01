@@ -1,6 +1,6 @@
 //! Detection of repeated actions that make no progress.
 use super::loop_runner::call_summary;
-use super::observation::sha256_str;
+use crate::manifest::blob::hash_bytes;
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +44,7 @@ impl ProgressTracker {
         max_recoveries: usize,
     ) -> ProgressOutcome {
         let args = canonical_tool_args(&call.name, &call.arguments);
-        let obs_hash = sha256_str(observation);
+        let obs_hash = hash_bytes(observation.as_bytes());
         let is_read_search = matches!(call.name.as_str(), "read_file" | "glob" | "grep");
 
         if is_read_search {

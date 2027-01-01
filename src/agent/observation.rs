@@ -1,6 +1,7 @@
 //! Tool observations: aging, bounds and read deduplication.
 use super::loop_runner::{LoopLimits, ProgressEvent};
 use crate::agent::model::{Message, ModelError, Role};
+use crate::manifest::blob::hash_bytes;
 
 /// Newest tool outputs that `age_tool_outputs` always keeps verbatim, besides unseen ones.
 const RECENT_KEEP: usize = 2;
@@ -98,7 +99,7 @@ pub(super) fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
     for (idx, msg) in out.iter().enumerate() {
         if msg.role == Role::Tool && idx >= cutoff && msg.content.len() >= AGE_MIN_BYTES {
             let tool_name = resolved_meta[idx].0.as_str();
-            let digest = sha256_str(&msg.content);
+            let digest = hash_bytes(msg.content.as_bytes());
             seen_hashes
                 .entry(digest)
                 .or_insert_with(|| tool_name.to_owned());
@@ -111,7 +112,7 @@ pub(super) fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
         }
         let tool_name = resolved_meta[idx].0.as_str();
         let file_path = resolved_meta[idx].1.as_deref();
-        let digest = sha256_str(&msg.content);
+        let digest = hash_bytes(msg.content.as_bytes());
         let hash8 = digest[..8].to_owned();
         let hint = match file_path {
             Some(p) => format!("re-read {p} with read_file"),
@@ -322,7 +323,6 @@ fn dedup_or_record_read(
 }
 
 pub(super) fn state_hash(root: &std::path::Path, path: &str) -> Result<Option<String>, ModelError> {
-    use sha2::{Digest, Sha256};
     let path = std::path::Path::new(path);
     if path.components().any(|c| c.as_os_str() == ".env") {
         return Ok(None);
@@ -331,12 +331,7 @@ pub(super) fn state_hash(root: &std::path::Path, path: &str) -> Result<Option<St
         Ok(p) => p,
         Err(_) => return Ok(None),
     };
-    Ok(crate::agent::session::read_file(&path)?.map(|data| format!("{:x}", Sha256::digest(data))))
-}
-
-pub(super) fn sha256_str(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    Ok(crate::agent::session::read_file(&path)?.map(|data| hash_bytes(&data)))
 }
 
 #[cfg(test)]

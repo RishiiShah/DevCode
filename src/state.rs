@@ -2,7 +2,6 @@
 //! managed-process logs, the audit log, traces and saved conversations.
 //! Inside the workspace, `rm -rf` could delete the snapshots rollback depends on.
 
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// Base directory for all projects: `DEVCODE_STATE_DIR`, else `$XDG_DATA_HOME/devcode`, else
@@ -25,10 +24,7 @@ pub fn dir(root: &Path) -> PathBuf {
         return root.join(".devcode");
     };
     let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let hash = format!(
-        "{:x}",
-        Sha256::digest(canonical.to_string_lossy().as_bytes())
-    );
+    let hash = crate::manifest::blob::hash_bytes(canonical.to_string_lossy().as_bytes());
     let name: String = canonical
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

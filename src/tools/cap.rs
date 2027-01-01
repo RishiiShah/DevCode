@@ -60,11 +60,7 @@ fn spillover_path(root: &std::path::Path, ref_id: &str) -> std::path::PathBuf {
 
 /// Saves full (already redacted) oversized tool output in workspace state and returns `(ref_id, total_lines)`.
 pub fn save_tool_output(root: &std::path::Path, content: &str) -> Result<(String, usize), String> {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(content.as_bytes());
-    let digest = format!("{:x}", hasher.finalize());
-    let ref_id = digest[..16].to_owned();
+    let ref_id = crate::manifest::blob::hash_bytes(content.as_bytes())[..16].to_owned();
     let path = spillover_path(root, &ref_id);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;

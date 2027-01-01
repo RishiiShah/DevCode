@@ -1,6 +1,6 @@
 use crate::gate::GateError;
+use crate::manifest::blob::hash_bytes;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,12 +23,6 @@ pub struct AuditEntry {
     pub reason: String,
 }
 
-fn sha256_digest(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    format!("{:x}", hasher.finalize())
-}
-
 /// Appends a hash-chained JSON entry to `audit.log` in the project state dir.
 fn append_audit_entry(
     root: &Path,
@@ -47,7 +41,7 @@ fn append_audit_entry(
         let content = fs::read_to_string(&audit_path)?;
         let non_empty_lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
         if let Some(last_line) = non_empty_lines.last() {
-            sha256_digest(last_line)
+            hash_bytes(last_line.as_bytes())
         } else {
             GENESIS_PREV_SHA.to_string()
         }
@@ -125,7 +119,7 @@ pub fn append_override_no_snapshot_audit(
         "OVERRIDE_NO_SNAPSHOT",
         vec!["guard_set_snapshot".to_string()],
         unprotected_paths,
-        &sha256_digest(command),
+        &hash_bytes(command.as_bytes()),
         reason,
     )
 }
@@ -157,7 +151,7 @@ pub fn verify_audit_chain(root: &Path) -> Result<(), GateError> {
             });
         }
 
-        expected_prev = sha256_digest(line);
+        expected_prev = hash_bytes(line.as_bytes());
     }
 
     Ok(())
