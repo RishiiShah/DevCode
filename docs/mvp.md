@@ -192,7 +192,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 #### M4.1 Network resilience (DC-013)
 
 - **ID:** DC-013. **Priority:** P2. **Dependencies:** DC-012.
-- **Where:** `src/agent/{model,sse,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/config.rs`; frontend diagnostics in `src/session/mod.rs`, `src/main.rs` and `src/tui/app/events.rs`.
+- **Where:** `src/agent/{model,sse,loop_runner,request,openai_compat,anthropic,code_assist}.rs`, `src/config.rs`; frontend diagnostics in `src/session/mod.rs`, `src/main.rs` and `src/tui/app/events.rs`.
 - **Change:** ARCH §7.5, reusing pooled `ureq::Agent`, existing backoff, and cancellation channels.
 - **Acceptance:** return a typed 401 once; never retry 501. HTTP retry caps terminate; dates and extreme headers are safe; partial output cannot replay. Retry, pacing, and receive waits obey the run deadline without cancelling the parent. Fallback is opt-in and bounded. It preserves earlier mutation outcomes, respects candidate context/capabilities, and identifies its model without borrowing primary pricing.
 - **Evidence:** `tests/m40_network_resilience.rs`, `agent::sse::retry_after_regression`; command receipts and limitations in RES-016; status in TODO §2.5.
@@ -200,7 +200,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 #### M4.2 End-to-end streaming (DC-014)
 
 - **ID:** DC-014. **Priority:** P2. **Dependencies:** DC-012, DC-013.
-- **Where:** `src/session/mod.rs`, `src/main.rs`, `src/agent/{model,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/guard/interrupt.rs`, TUI progress handling.
+- **Where:** `src/session/mod.rs`, `src/main.rs`, `src/agent/{model,loop_runner,request,openai_compat,anthropic,code_assist}.rs`, `src/guard/interrupt.rs`, TUI progress handling.
 - **Change:** ARCH §7.6; direct prompt `-` reads stdin; `-C DIR` selects the project. Reuse the existing runtime and provider parsers.
 - **Acceptance:** Direct CLI and plain REPL flush text before response completion; final text prints once. `DEVCODE_STREAM=0` remains non-streaming; SIGINT cancels a stalled stream with exit 130. Tool preparation never exposes argument values or executes partial calls. Missing completion markers fail safely. A 5,000-chunk burst preserves output with bounded progress snapshots; stream timing is optional and measurable. `-C DIR` selects the project; `-` reads a multiline UTF-8 prompt from stdin; empty stdin exits 2.
 - **Evidence:** `tests/m41_plain_stream.rs`, `tests/m24_{stream_loop,openai_stream,anthropic_stream}.rs`, `tests/m25_code_assist.rs`; receipts/limits in RES-017; status in TODO §2.5.

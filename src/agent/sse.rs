@@ -178,7 +178,7 @@ impl HttpRetries {
         let delay = retry_after
             .map(std::time::Duration::from_secs)
             .unwrap_or_else(|| {
-                super::loop_runner::retry_backoff(*count, super::loop_runner::retry_entropy())
+                super::request::retry_backoff(*count, super::request::retry_entropy())
             });
         sleep_cancellable(cancel, delay)
     }

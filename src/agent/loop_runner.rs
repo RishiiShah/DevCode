@@ -1,11 +1,18 @@
+pub use super::request::retry_backoff;
+
+use super::observation::{age_tool_outputs, record_tool_observation, state_hash, ActiveRead};
+use super::progress::{ProgressOutcome, ProgressTracker};
+use super::request::{
+    complete_request, fallback_eligible, retry_entropy, retryable_network_error, NETWORK_RETRIES,
+};
+use super::trace::{trace_compaction, trace_step};
 use crate::agent::model::{
-    CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Role,
-    StreamChunk, Usage, UsageTotals,
+    CancelToken, Message, Model, ModelError, Request, RequestOverhead, RequestUsage, Role, Usage,
+    UsageTotals,
 };
 use crate::agent::tool::ToolRegistry;
 use crate::discipline::summary::TaskSummary;
 use crate::profile::Profile;
-use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -90,30 +97,6 @@ pub enum ProgressEvent {
     Steered {
         text: String,
     },
-}
-
-/// Retries for a model request that fails on a dropped connection (reset, timeout, early end).
-const NETWORK_RETRIES: usize = 3;
-
-/// Exponential backoff (1, 2, 4, ... seconds, capped) with bounded ±20% jitter so parallel
-/// sessions do not retry in lockstep. `attempt` is 1-based; `entropy` only selects the offset.
-pub fn retry_backoff(attempt: usize, entropy: u64) -> Duration {
-    let shift = attempt.saturating_sub(1).min(4) as u32;
-    let base_ms = 1_000u64 << shift;
-    let span = base_ms / 5;
-    let offset = if span == 0 {
-        0
-    } else {
-        entropy % (span * 2 + 1)
-    };
-    Duration::from_millis(base_ms - span + offset)
-}
-
-pub(crate) fn retry_entropy() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos() as u64
 }
 
 /// True for user-role messages that the loop wrote itself. The user did not send them, so they
@@ -209,194 +192,6 @@ fn compact_history(
     Ok(())
 }
 
-#[cfg(test)]
-mod backoff_tests {
-    use super::retry_backoff;
-    use std::time::Duration;
-
-    #[test]
-    fn backoff_is_bounded_jittered_exponential() {
-        for (attempt, low, high) in [(1, 800, 1_200), (2, 1_600, 2_400), (3, 3_200, 4_800)] {
-            for entropy in [0, 1, 17, 999, u64::MAX] {
-                let delay = retry_backoff(attempt, entropy);
-                assert!(delay >= Duration::from_millis(low), "{attempt} {delay:?}");
-                assert!(delay <= Duration::from_millis(high), "{attempt} {delay:?}");
-            }
-        }
-        // A cap keeps a long retry ladder from stalling a turn indefinitely.
-        assert!(retry_backoff(50, u64::MAX) <= Duration::from_millis(19_200));
-        assert!(retry_backoff(0, 0) >= Duration::from_millis(800));
-    }
-}
-
-/// Newest tool outputs that `age_tool_outputs` always keeps verbatim, besides unseen ones.
-const RECENT_KEEP: usize = 2;
-const AGE_MIN_BYTES: usize = 600;
-
-/// True when `age_tool_outputs` replaces this output once it is no longer recent.
-fn is_ageable(content: &str) -> bool {
-    if content.len() < AGE_MIN_BYTES {
-        return false;
-    }
-    let lower = content.to_ascii_lowercase();
-    let has_nonzero_exit = lower.lines().any(|line| {
-        line.split_once("exit code:")
-            .is_some_and(|(_, rest)| !rest.trim_start().starts_with('0'))
-    });
-    let keep_verbatim = has_nonzero_exit
-        || [
-            "error",
-            "failed",
-            "timed out: true",
-            "denied",
-            "rejected",
-            "conflict",
-            "approval",
-            "panic",
-            "traceback",
-            "exception",
-            "permission",
-            "assertion",
-        ]
-        .iter()
-        .any(|kw| lower.contains(kw))
-        || content.contains("[aged ");
-    !keep_verbatim
-}
-
-/// H4b progressive observation aging for outgoing requests.
-/// Never mutates `full_messages`; preserves recent tool outputs, short outputs,
-/// and all error/failure/approval/safety diagnostics verbatim.
-fn age_tool_outputs(messages: &[Message]) -> Vec<Message> {
-    let tool_positions: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| (m.role == Role::Tool).then_some(i))
-        .collect();
-    if tool_positions.len() <= RECENT_KEEP {
-        return messages.to_vec();
-    }
-    // The model has not seen the results that follow its last message, however many there are.
-    let last_assistant = messages
-        .iter()
-        .rposition(|m| m.role == Role::Assistant)
-        .unwrap_or(0);
-    let cutoff = tool_positions[tool_positions.len() - RECENT_KEEP].min(last_assistant);
-
-    // Pair each Role::Tool message with its matching preceding tool call by FIFO
-    // occurrence per id, so repeated tool-call IDs across turns never overwrite
-    // earlier file path hints or mutate historical aged placeholders.
-    let mut pending_meta = std::collections::HashMap::<
-        String,
-        std::collections::VecDeque<(String, Option<String>)>,
-    >::new();
-    let mut resolved_meta: Vec<(String, Option<String>)> =
-        vec![("tool".to_owned(), None); messages.len()];
-    for (idx, msg) in messages.iter().enumerate() {
-        for tc in &msg.tool_calls {
-            let path = if tc.name == "read_file" {
-                serde_json::from_str::<serde_json::Value>(&tc.arguments)
-                    .ok()
-                    .and_then(|v| v.get("path").and_then(|p| p.as_str()).map(str::to_owned))
-            } else {
-                None
-            };
-            pending_meta
-                .entry(tc.id.clone())
-                .or_default()
-                .push_back((tc.name.clone(), path));
-        }
-        if msg.role == Role::Tool {
-            if let Some(id) = msg.tool_call_id.as_deref() {
-                if let Some(queue) = pending_meta.get_mut(id) {
-                    if let Some(meta) = queue.pop_front() {
-                        resolved_meta[idx] = meta;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut seen_hashes = std::collections::HashMap::<String, String>::new();
-    let mut out = messages.to_vec();
-
-    // Pre-seed seen_hashes from recent (verbatim) tool outputs so older duplicates reference them cleanly.
-    for (idx, msg) in out.iter().enumerate() {
-        if msg.role == Role::Tool && idx >= cutoff && msg.content.len() >= AGE_MIN_BYTES {
-            let tool_name = resolved_meta[idx].0.as_str();
-            let digest = sha256_str(&msg.content);
-            seen_hashes
-                .entry(digest)
-                .or_insert_with(|| tool_name.to_owned());
-        }
-    }
-
-    for (idx, msg) in out.iter_mut().enumerate().take(cutoff) {
-        if msg.role != Role::Tool || !is_ageable(&msg.content) {
-            continue;
-        }
-        let tool_name = resolved_meta[idx].0.as_str();
-        let file_path = resolved_meta[idx].1.as_deref();
-        let digest = sha256_str(&msg.content);
-        let hash8 = digest[..8].to_owned();
-        let hint = match file_path {
-            Some(p) => format!("re-read {p} with read_file"),
-            None => "call read_file/read_tool_output for full content".to_owned(),
-        };
-        if let Some(prev_tool) = seen_hashes.get(&digest) {
-            msg.content = format!(
-                "[aged duplicate observation: sha256={hash8}, {} bytes; identical to {prev_tool} output — {hint}]",
-                msg.content.len()
-            );
-        } else {
-            seen_hashes.insert(digest, tool_name.to_owned());
-            let line_count = msg.content.lines().count();
-            let head = preview_lines(&msg.content);
-            let head_short: String = head.chars().take(120).collect();
-            msg.content = format!(
-                "[aged {tool_name} output: sha256={hash8}, {} bytes, {line_count} lines; head: {head_short:?}; {hint}]",
-                msg.content.len()
-            );
-        }
-    }
-    out
-}
-
-#[cfg(test)]
-mod aging_tests {
-    use super::{age_tool_outputs, Message};
-    use crate::agent::ToolCall;
-
-    #[test]
-    fn results_the_model_has_not_seen_are_never_aged() {
-        let read = |id: &str| ToolCall {
-            id: id.into(),
-            name: "read_file".into(),
-            arguments: format!(r#"{{"path":"{id}.txt"}}"#),
-            thought_signature: None,
-        };
-        let output = |id: &str| Message::tool(format!("{id} line\n").repeat(200), id);
-        let ids = ["r1", "r2", "r3", "r4"];
-        let mut messages = vec![
-            Message::user("read four files"),
-            Message::assistant("", ids.map(read).to_vec()),
-        ];
-        messages.extend(ids.map(output));
-        // A note from the loop after the batch does not make the results old.
-        messages.push(Message::user("Note: try a different target."));
-        assert!(age_tool_outputs(&messages) == messages);
-
-        messages.push(Message::assistant("", vec![read("r5")]));
-        messages.push(output("r5"));
-        let aged: Vec<bool> = age_tool_outputs(&messages)
-            .iter()
-            .filter(|m| m.tool_call_id.is_some())
-            .map(|m| m.content.starts_with("[aged "))
-            .collect();
-        assert_eq!(aged, [true, true, true, false, false]);
-    }
-}
-
 fn compute_diff_sha(changes: &[(std::path::PathBuf, String, String)]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -411,20 +206,6 @@ fn compute_diff_sha(changes: &[(std::path::PathBuf, String, String)]) -> String 
     format!("{:x}", hasher.finalize())
 }
 
-/// Connection-level failures are worth retrying; HTTP status errors and non-transient
-/// SSE error types were already retried or are final.
-fn retryable_network_error(reason: &str) -> bool {
-    !reason.contains("HTTP ")
-        && ![
-            "invalid_request_error",
-            "authentication_error",
-            "permission_error",
-            "not_found_error",
-        ]
-        .iter()
-        .any(|kind| reason.contains(kind))
-}
-
 /// Cloneable callback wrapper so `LoopLimits` keeps `Debug` and `Clone`.
 #[derive(Clone)]
 pub struct ProgressSink(pub std::sync::Arc<dyn Fn(ProgressEvent) + Send + Sync>);
@@ -432,26 +213,6 @@ impl std::fmt::Debug for ProgressSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ProgressSink")
     }
-}
-
-fn preview_lines(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let mut out: Vec<String> = lines
-        .iter()
-        .take(3)
-        .map(|l| {
-            let l = l.replace('\t', "    ");
-            if l.chars().count() > 110 {
-                format!("{}…", l.chars().take(110).collect::<String>())
-            } else {
-                l
-            }
-        })
-        .collect();
-    if lines.len() > 3 {
-        out.push(format!("… {} more lines", lines.len() - 3));
-    }
-    out.join("\n")
 }
 
 fn short(text: &str, max: usize) -> String {
@@ -518,7 +279,7 @@ pub struct TurnBoundary {
 pub type TurnBoundaryRecorder = Arc<Mutex<Vec<TurnBoundary>>>;
 
 impl LoopLimits {
-    fn emit(&self, event: ProgressEvent) {
+    pub(super) fn emit(&self, event: ProgressEvent) {
         if let Some(sink) = &self.progress {
             (sink.0)(event);
         }
@@ -549,7 +310,7 @@ impl LoopLimits {
         !texts.is_empty()
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub(super) fn is_cancelled(&self) -> bool {
         self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
     }
 }
@@ -1787,33 +1548,6 @@ fn run_loop(
     })
 }
 
-#[cfg(test)]
-mod verification_outcome_tests {
-    use super::has_meaningful_changes;
-    use std::path::PathBuf;
-
-    #[test]
-    fn generated_artifacts_do_not_count_as_verified_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!has_meaningful_changes(
-            dir.path(),
-            &[(
-                PathBuf::from("__pycache__/module.pyc"),
-                String::new(),
-                "compiled".into(),
-            )]
-        ));
-        assert!(has_meaningful_changes(
-            dir.path(),
-            &[(
-                PathBuf::from("src/main.rs"),
-                String::new(),
-                "fn main() {}".into(),
-            )]
-        ));
-    }
-}
-
 fn has_meaningful_changes(
     root: &std::path::Path,
     changes: &[(std::path::PathBuf, String, String)],
@@ -1822,107 +1556,6 @@ fn has_meaningful_changes(
     changes
         .iter()
         .any(|(path, _, _)| !artifacts.is_artifact(path))
-}
-
-fn fallback_eligible(result: &Result<crate::agent::Response, ModelError>) -> bool {
-    match result {
-        Err(ModelError::Network(reason)) => retryable_network_error(reason),
-        Err(
-            ModelError::Timeout(_)
-            | ModelError::RateLimited
-            | ModelError::Http {
-                status: 408 | 429 | 500 | 502 | 503 | 504 | 529,
-                ..
-            },
-        ) => true,
-        _ => false,
-    }
-}
-
-fn flush_stream_progress(
-    limits: &LoopLimits,
-    text: &str,
-    reasoning: &str,
-    sent: &mut (usize, usize),
-    tool: &mut Option<(String, usize)>,
-) {
-    if text.len() != sent.0 && !text.trim().is_empty() {
-        limits.emit(ProgressEvent::Assistant {
-            text: text.to_owned(),
-        });
-        sent.0 = text.len();
-    }
-    if reasoning.len() != sent.1 && !reasoning.trim().is_empty() {
-        limits.emit(ProgressEvent::Reasoning {
-            text: reasoning.to_owned(),
-        });
-        sent.1 = reasoning.len();
-    }
-    if let Some((name, argument_bytes)) = tool.take() {
-        limits.emit(ProgressEvent::ToolArguments {
-            name,
-            argument_bytes,
-        });
-    }
-}
-
-struct Completion {
-    result: Result<crate::agent::Response, ModelError>,
-    first_output_ms: Option<u64>,
-    callback_us: Option<u64>,
-}
-
-fn complete_request(
-    model: &dyn Model,
-    req: &Request,
-    cancel: &CancelToken,
-    limits: &LoopLimits,
-) -> Completion {
-    if !limits.stream || limits.progress.is_none() {
-        return Completion {
-            result: model.complete_cancellable(req, Some(cancel)),
-            first_output_ms: None,
-            callback_us: None,
-        };
-    }
-    let start = Instant::now();
-    let mut first_output_ms = None;
-    let mut callback_us = 0u64;
-    let mut text = String::new();
-    let mut reasoning = String::new();
-    let mut tool = None;
-    let mut sent = (0, 0);
-    let mut last_flush: Option<Instant> = None;
-    let result = model.complete_stream_cancellable(req, Some(cancel), &mut |chunk| {
-        let callback_start = Instant::now();
-        first_output_ms
-            .get_or_insert_with(|| u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
-        match chunk {
-            StreamChunk::Text(delta) => text.push_str(delta),
-            StreamChunk::Reasoning(delta) => reasoning.push_str(delta),
-            StreamChunk::ToolArguments {
-                name,
-                argument_bytes,
-            } => tool = Some((name.to_owned(), argument_bytes)),
-        }
-        // Coalesce snapshots before they enter frontend queues, always flushing the final state.
-        if last_flush.is_none_or(|last| last.elapsed() >= Duration::from_millis(32)) {
-            flush_stream_progress(limits, &text, &reasoning, &mut sent, &mut tool);
-            last_flush = Some(Instant::now());
-        }
-        callback_us = callback_us.saturating_add(
-            u64::try_from(callback_start.elapsed().as_micros()).unwrap_or(u64::MAX),
-        );
-    });
-    let flush_start = Instant::now();
-    flush_stream_progress(limits, &text, &reasoning, &mut sent, &mut tool);
-    callback_us = callback_us
-        .saturating_add(u64::try_from(flush_start.elapsed().as_micros()).unwrap_or(u64::MAX));
-    Completion {
-        result,
-        first_output_ms,
-        callback_us: Some(callback_us),
-    }
 }
 
 fn estimate_response_output_tokens(response: &crate::agent::model::Response) -> u64 {
@@ -1988,79 +1621,6 @@ fn budget_exceeded(
     false
 }
 
-fn append_trace(root: &std::path::Path, entry: &serde_json::Value) -> Result<(), ModelError> {
-    use std::io::Write;
-    let dir = crate::state::dir(root);
-    std::fs::create_dir_all(&dir).map_err(|e| ModelError::Other(e.to_string()))?;
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("trace.jsonl"))
-        .map_err(|e| ModelError::Other(e.to_string()))?;
-    writeln!(file, "{entry}").map_err(|e| ModelError::Other(e.to_string()))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn trace_step(
-    root: &std::path::Path,
-    step: usize,
-    tool_name: &str,
-    argument_bytes: usize,
-    output_bytes: usize,
-    req_usage: &RequestUsage,
-    retries: u64,
-    compactions: u64,
-    compaction_stats: Option<(u64, u64)>,
-    timings: (Duration, Duration, Duration),
-) -> Result<(), ModelError> {
-    let entry = serde_json::json!({
-        "step": step,
-        "model": req_usage.model,
-        "first_output_ms": req_usage.first_output_ms,
-        "stream_callback_us": req_usage.stream_callback_us,
-        "tool_name": tool_name,
-        "argument_bytes": argument_bytes,
-        "output_bytes": output_bytes,
-        "input_tokens": req_usage.usage.input_tokens,
-        "output_tokens": req_usage.usage.output_tokens,
-        "cached_input_tokens": req_usage.usage.cached_input_tokens,
-        "cache_write_tokens": req_usage.usage.cache_write_tokens,
-        "reasoning_tokens": req_usage.usage.reasoning_tokens,
-        "usage_reported": req_usage.provider_reported,
-        "estimated_input_tokens": req_usage.estimated_input_tokens,
-        "estimated_output_tokens": req_usage.estimated_output_tokens,
-        "system_prompt_tokens": req_usage.overhead.system_prompt_tokens,
-        "tool_schema_tokens": req_usage.overhead.tool_schema_tokens,
-        "message_tokens": req_usage.overhead.message_tokens,
-        "retries": retries,
-        "compactions": compactions,
-        "compaction_before_tokens": compaction_stats.map(|(b, _)| b),
-        "compaction_after_tokens": compaction_stats.map(|(_, a)| a),
-        "cost_pico_usd": req_usage.cost_pico_usd.map(|p| u64::try_from(p).unwrap_or(u64::MAX)),
-        "model_ms": timings.0.as_millis(),
-        "tool_ms": timings.1.as_millis(),
-        "approval_wait_ms": timings.2.as_millis(),
-    });
-    append_trace(root, &entry)
-}
-
-fn trace_compaction(
-    root: &std::path::Path,
-    step: usize,
-    before_tokens: u64,
-    after_tokens: u64,
-    compactions: u64,
-) -> Result<(), ModelError> {
-    let entry = serde_json::json!({
-        "step": step,
-        "tool_name": "(compaction)",
-        "compactions": compactions,
-        "compaction_before_tokens": before_tokens,
-        "compaction_after_tokens": after_tokens,
-    });
-    append_trace(root, &entry)
-}
-
 const MAX_PARALLEL_READ_WORKERS: usize = 4;
 
 fn execute_read_batch(
@@ -2109,421 +1669,6 @@ fn execute_read_batch(
         .collect()
 }
 
-fn bound_turn_observation(
-    root: Option<&std::path::Path>,
-    candidate: &str,
-    turn_tool_tokens: &mut u64,
-    remaining_calls: u64,
-) -> String {
-    let reserve_tokens = remaining_calls.saturating_mul(32);
-    let rem_tokens = 6_000u64
-        .saturating_sub(*turn_tool_tokens)
-        .saturating_sub(reserve_tokens);
-    let remaining_bytes =
-        (rem_tokens.saturating_mul(3)).min(crate::tools::TOOL_OUTPUT_CAP as u64) as usize;
-    let bounded = if remaining_bytes < 160 {
-        let ref_line =
-            match root.and_then(|r| crate::tools::cap::save_tool_output(r, candidate).ok()) {
-                Some((ref_id, _)) => format!("[bounded; read_tool_output ref_id=\"{ref_id}\"]"),
-                None => "[bounded: turn tool token budget reached]".to_owned(),
-            };
-        let max_bytes = (6_000u64.saturating_sub(*turn_tool_tokens) * 3) as usize;
-        if ref_line.len() <= max_bytes {
-            ref_line
-        } else {
-            crate::tools::truncate_output(&ref_line, max_bytes)
-        }
-    } else {
-        crate::tools::bound_tool_output_with_ref(root, candidate, remaining_bytes)
-    };
-    *turn_tool_tokens =
-        turn_tool_tokens.saturating_add(crate::discipline::compaction::estimate_tokens(&bounded));
-    bounded
-}
-
-#[allow(clippy::too_many_arguments)]
-fn record_tool_observation(
-    call: &crate::agent::ToolCall,
-    tool_ok: bool,
-    observation: &str,
-    diff: Option<String>,
-    root: Option<&std::path::Path>,
-    limits: &LoopLimits,
-    remaining_calls: u64,
-    output_bytes: &mut usize,
-    turn_tool_tokens: &mut u64,
-    tool_output_bounded: &mut bool,
-    active_reads: &mut Vec<ActiveRead>,
-    full_messages: &mut Vec<Message>,
-    messages: &mut Vec<Message>,
-) {
-    limits.emit(ProgressEvent::ToolResult {
-        name: call.name.clone(),
-        ok: tool_ok,
-        preview: preview_lines(observation),
-        diff,
-    });
-    *output_bytes += observation.len();
-    let deduped = if tool_ok && call.name == "read_file" {
-        root.and_then(|r| {
-            dedup_or_record_read(
-                r,
-                call,
-                observation,
-                messages,
-                remaining_calls as usize,
-                active_reads,
-            )
-        })
-    } else {
-        None
-    };
-    let candidate = deduped.as_deref().unwrap_or(observation);
-    let bounded = bound_turn_observation(root, candidate, turn_tool_tokens, remaining_calls);
-    if bounded.len() < observation.len() {
-        *tool_output_bounded = true;
-    }
-    full_messages.push(Message::tool(observation.to_owned(), &call.id));
-    messages.push(Message::tool(bounded, &call.id));
-}
-
-#[derive(Debug, Clone)]
-struct ActiveRead {
-    canonical_path: std::path::PathBuf,
-    sha256: String,
-    start_line: usize,
-    end_line: usize,
-    msg_idx: usize,
-}
-
-fn dedup_or_record_read(
-    root: &std::path::Path,
-    call: &crate::agent::ToolCall,
-    observation: &str,
-    messages: &[Message],
-    remaining_calls: usize,
-    active_reads: &mut Vec<ActiveRead>,
-) -> Option<String> {
-    let args: serde_json::Value = serde_json::from_str(&call.arguments).ok()?;
-    let rel_path = args.get("path").and_then(|v| v.as_str())?;
-    let canonical = crate::guard::canonicalize(root, std::path::Path::new(rel_path)).ok()?;
-    let sha = state_hash(root, rel_path).ok().flatten()?;
-    let req_start = args
-        .get("start_line")
-        .and_then(|v| v.as_u64())
-        .map(|v| (v as usize).max(1))
-        .unwrap_or(1);
-    let mut req_end = args
-        .get("end_line")
-        .and_then(|v| v.as_u64())
-        .map(|v| v as usize)
-        .unwrap_or(usize::MAX);
-    if let Some(pos) = observation.find("... [output truncated at line ") {
-        let rest = &observation[pos + "... [output truncated at line ".len()..];
-        if let Some(num) = rest
-            .split_whitespace()
-            .next()
-            .and_then(|n| n.parse::<usize>().ok())
-        {
-            req_end = req_end.min(num);
-        }
-    }
-
-    active_reads.retain(|entry| {
-        messages
-            .get(entry.msg_idx)
-            .is_some_and(|m| m.role == Role::Tool && m.tool_call_id.is_some())
-            && (entry.canonical_path != canonical || entry.sha256 == sha)
-            && {
-                // This result and the rest of the turn also push the earlier read back.
-                let newer = messages[entry.msg_idx + 1..]
-                    .iter()
-                    .filter(|m| m.role == Role::Tool)
-                    .count()
-                    + 1
-                    + remaining_calls;
-                newer < RECENT_KEEP || !is_ageable(&messages[entry.msg_idx].content)
-            }
-    });
-
-    if let Some(hit) = active_reads.iter().find(|entry| {
-        entry.canonical_path == canonical
-            && entry.sha256 == sha
-            && entry.start_line <= req_start
-            && entry.end_line >= req_end
-    }) {
-        let short_sha = &sha[..sha.len().min(12)];
-        let end_label = if hit.end_line == usize::MAX {
-            "EOF".to_owned()
-        } else {
-            hit.end_line.to_string()
-        };
-        return Some(format!(
-            "[unchanged since earlier active read of '{rel_path}' lines {}..={} (sha256:{short_sha}); reuse prior context]",
-            hit.start_line, end_label
-        ));
-    }
-
-    active_reads.push(ActiveRead {
-        canonical_path: canonical,
-        sha256: sha,
-        start_line: req_start,
-        end_line: req_end,
-        msg_idx: messages.len(),
-    });
-    None
-}
-
-fn state_hash(root: &std::path::Path, path: &str) -> Result<Option<String>, ModelError> {
-    use sha2::{Digest, Sha256};
-    let path = std::path::Path::new(path);
-    if path.components().any(|c| c.as_os_str() == ".env") {
-        return Ok(None);
-    }
-    let path = match crate::guard::check_write_path(root, path) {
-        Ok(p) => p,
-        Err(_) => return Ok(None),
-    };
-    Ok(crate::agent::session::read_file(&path)?.map(|data| format!("{:x}", Sha256::digest(data))))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ActionRecord {
-    name: String,
-    args: String,
-    obs_hash: String,
-    tool_ok: bool,
-    edit_epoch: usize,
-}
-
-enum ProgressOutcome {
-    Continue(Option<String>),
-    Halt(String, usize),
-}
-
-#[derive(Default)]
-struct ProgressTracker {
-    edit_epoch: usize,
-    identical_streak: usize,
-    last_fingerprint: Option<(String, String, String)>,
-    prior_reads: HashMap<(String, String), (usize, String)>,
-    redundant_unchanged_reads: usize,
-    recent: VecDeque<ActionRecord>,
-    recovery_attempts: usize,
-}
-
-impl ProgressTracker {
-    fn on_workspace_edit(&mut self) {
-        self.edit_epoch += 1;
-        self.redundant_unchanged_reads = 0;
-        self.last_fingerprint = None;
-        self.identical_streak = 0;
-    }
-
-    fn record(
-        &mut self,
-        call: &crate::agent::model::ToolCall,
-        observation: &str,
-        tool_ok: bool,
-        max_recoveries: usize,
-    ) -> ProgressOutcome {
-        let args = canonical_tool_args(&call.name, &call.arguments);
-        let obs_hash = sha256_str(observation);
-        let is_read_search = matches!(call.name.as_str(), "read_file" | "glob" | "grep");
-
-        if is_read_search {
-            let fp = (call.name.clone(), args.clone(), obs_hash.clone());
-            if self.last_fingerprint.as_ref() == Some(&fp) {
-                self.identical_streak += 1;
-            } else {
-                self.identical_streak = 1;
-                self.last_fingerprint = Some(fp);
-            }
-            if self.identical_streak >= 3 {
-                let label = format!("{} {}", call.name, call_summary(&call.arguments));
-                return ProgressOutcome::Halt(label.trim().to_string(), self.identical_streak);
-            }
-        } else {
-            self.last_fingerprint = None;
-            self.identical_streak = 0;
-        }
-
-        let mut note = (self.identical_streak == 2).then(|| {
-            if tool_ok {
-                format!(
-                    "Note: repeated identical '{} {}' with unchanged output. Use the prior result or try a different target.",
-                    call.name,
-                    call_summary(&call.arguments)
-                )
-            } else {
-                format!(
-                    "Note: '{} {}' failed identically twice. Check the path or arguments, or change approach.",
-                    call.name,
-                    call_summary(&call.arguments)
-                )
-            }
-        });
-
-        if tool_ok && is_read_search {
-            let key = (call.name.clone(), args.clone());
-            if let Some((prev_epoch, prev_obs)) = self.prior_reads.get(&key) {
-                if *prev_epoch == self.edit_epoch && *prev_obs == obs_hash {
-                    self.redundant_unchanged_reads += 1;
-                    if self.redundant_unchanged_reads >= 2 && note.is_none() {
-                        note = Some(format!(
-                            "Loop detected: repeated unchanged '{} {}' without edits. Apply changes or inspect a different file.",
-                            call.name,
-                            call_summary(&call.arguments)
-                        ));
-                    }
-                } else {
-                    self.redundant_unchanged_reads = 0;
-                    self.prior_reads
-                        .insert(key, (self.edit_epoch, obs_hash.clone()));
-                }
-            } else {
-                self.redundant_unchanged_reads = 0;
-                self.prior_reads
-                    .insert(key, (self.edit_epoch, obs_hash.clone()));
-            }
-        }
-
-        if self.recent.len() >= 16 {
-            self.recent.pop_front();
-        }
-        self.recent.push_back(ActionRecord {
-            name: call.name.clone(),
-            args,
-            obs_hash,
-            tool_ok,
-            edit_epoch: self.edit_epoch,
-        });
-
-        let len = self.recent.len();
-        let abab = len >= 4 && {
-            let (r0, r1, r2, r3) = (
-                &self.recent[len - 4],
-                &self.recent[len - 3],
-                &self.recent[len - 2],
-                &self.recent[len - 1],
-            );
-            r0 == r2 && r1 == r3 && r0 != r1 && r0.edit_epoch == r3.edit_epoch
-        };
-        let failing_cmd_repeat = len >= 3 && {
-            let (r0, r1, r2) = (
-                &self.recent[len - 3],
-                &self.recent[len - 2],
-                &self.recent[len - 1],
-            );
-            r0.name == "run_command"
-                && r0 == r1
-                && r1 == r2
-                && (!r0.tool_ok || observation_looks_failed(observation))
-        };
-
-        let redundant_reads_stall = self.redundant_unchanged_reads >= 3;
-        if abab || failing_cmd_repeat || redundant_reads_stall {
-            self.recovery_attempts += 1;
-            if self.recovery_attempts > max_recoveries {
-                let label = if abab {
-                    let a = &self.recent[len - 2].name;
-                    let b = &self.recent[len - 1].name;
-                    format!("{a} <-> {b}")
-                } else if redundant_reads_stall {
-                    format!("{} {}", call.name, call_summary(&call.arguments))
-                } else {
-                    format!("run_command {}", call_summary(&call.arguments))
-                };
-                return ProgressOutcome::Halt(label.trim().to_string(), self.recovery_attempts);
-            }
-            let feedback = if abab {
-                let a = &self.recent[len - 2];
-                let b = &self.recent[len - 1];
-                format!(
-                    "Loop detected (recovery {}/{}): alternating calls ({} <-> {}) produced identical outputs without workspace changes. Change approach, edit code, or answer.",
-                    self.recovery_attempts, max_recoveries, a.name, b.name
-                )
-            } else if redundant_reads_stall {
-                format!(
-                    "Loop detected (recovery {}/{}): repeated unchanged reads/searches without workspace edits. Use the collected context to edit code or answer.",
-                    self.recovery_attempts, max_recoveries
-                )
-            } else {
-                format!(
-                    "Loop detected (recovery {}/{}): '{}' failed identically 3 times without intervening edits. Inspect the failure and change code or command.",
-                    self.recovery_attempts,
-                    max_recoveries,
-                    call_summary(&call.arguments)
-                )
-            };
-            self.recent.clear();
-            self.redundant_unchanged_reads = 0;
-            note = Some(feedback);
-        }
-
-        ProgressOutcome::Continue(note)
-    }
-}
-
-fn observation_looks_failed(obs: &str) -> bool {
-    let lower = obs.trim().to_ascii_lowercase();
-    lower.starts_with("error")
-        || lower.starts_with("failed")
-        || lower.contains("exit code: some(")
-        || lower.contains("command exited with code ")
-}
-
-fn sha256_str(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
-
-fn canonical_tool_args(name: &str, raw: &str) -> String {
-    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return raw.trim().to_string();
-    };
-    if let Some(obj) = val.as_object_mut() {
-        let keys: Vec<String> = obj.keys().cloned().collect();
-        for k in keys {
-            if obj.get(&k).is_some_and(serde_json::Value::is_null) {
-                obj.remove(&k);
-            }
-        }
-        if let Some(path) = obj
-            .get("path")
-            .and_then(|v| v.as_str())
-            .map(normalize_rel_path)
-        {
-            if name == "grep" && (path.is_empty() || path == ".") {
-                obj.remove("path");
-            } else {
-                obj.insert("path".into(), serde_json::Value::String(path));
-            }
-        }
-        if name == "glob" {
-            if let Some(pat) = obj
-                .get("pattern")
-                .and_then(|v| v.as_str())
-                .map(normalize_rel_path)
-            {
-                obj.insert("pattern".into(), serde_json::Value::String(pat));
-            }
-        }
-    }
-    serde_json::to_string(&val).unwrap_or_else(|_| raw.trim().to_string())
-}
-
-fn normalize_rel_path(path: &str) -> String {
-    let mut p = path.trim();
-    while let Some(rest) = p.strip_prefix("./") {
-        p = rest;
-    }
-    if p.len() > 1 {
-        p = p.trim_end_matches('/');
-    }
-    p.to_string()
-}
-
 /// A turn cut short (cancel, step limit) can end on tool calls without results, which providers
 /// reject on the next request. Answer each one so the conversation stays valid.
 pub(crate) fn close_dangling_tool_calls(messages: &mut Vec<Message>) {
@@ -2545,5 +1690,32 @@ pub(crate) fn close_dangling_tool_calls(messages: &mut Vec<Message>) {
         .collect();
     for id in missing {
         messages.push(Message::tool("Error: not run (the turn stopped)", id));
+    }
+}
+
+#[cfg(test)]
+mod verification_outcome_tests {
+    use super::has_meaningful_changes;
+    use std::path::PathBuf;
+
+    #[test]
+    fn generated_artifacts_do_not_count_as_verified_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_meaningful_changes(
+            dir.path(),
+            &[(
+                PathBuf::from("__pycache__/module.pyc"),
+                String::new(),
+                "compiled".into(),
+            )]
+        ));
+        assert!(has_meaningful_changes(
+            dir.path(),
+            &[(
+                PathBuf::from("src/main.rs"),
+                String::new(),
+                "fn main() {}".into(),
+            )]
+        ));
     }
 }

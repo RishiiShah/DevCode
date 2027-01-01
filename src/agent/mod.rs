@@ -4,11 +4,15 @@ pub mod code_assist;
 pub(crate) mod factory;
 pub mod loop_runner;
 pub mod model;
+mod observation;
 pub mod openai_compat;
+mod progress;
+mod request;
 pub mod scripted;
 pub mod session;
 pub mod sse;
 pub mod tool;
+mod trace;
 
 pub use loop_runner::{
     measure_prompt_overhead, run_agent_loop, run_agent_with_config, ExitReason, LoopLimits,
