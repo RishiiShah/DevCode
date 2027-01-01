@@ -9,8 +9,8 @@ use commands::{
 };
 pub(crate) use lexer::may_mask_exit;
 use lexer::{
-    assignment, command_substitutions, decode_ansi_c, extract_heredoc_scripts, parse_subcommand,
-    split_groups, split_subcommands, strip_heredocs,
+    assignment, command_substitutions, decode_ansi_c, parse_subcommand, split_groups,
+    split_heredocs, split_subcommands,
 };
 use paths::{
     is_git_dir, is_protected_path, names_config_dir, names_credentials, names_devcode_dir,
@@ -50,8 +50,9 @@ fn check_script(
     let cmd = &cmd.replace("\\\r\n", "\\ \n");
     let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
-    let mut stripped = strip_heredocs(cmd);
-    let mut nested = extract_heredoc_scripts(cmd);
+    let Some((mut stripped, mut nested)) = split_heredocs(cmd) else {
+        return CommandCheck::Ask("too many heredocs without an end to check".into());
+    };
     if stripped.contains("$'") {
         // A shell without `$'...'`, such as `dash`, ends the string at `\'`. Check that reading too.
         if stripped.contains("\\'") {

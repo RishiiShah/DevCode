@@ -1850,3 +1850,37 @@ fn a_comment_does_not_hide_the_next_line() {
     assert!(matches!(write, CommandCheck::Denied(_)), "{write:?}");
     assert_eq!(check("ls # it's; \"fine\"\nls"), CommandCheck::Allowed);
 }
+
+#[test]
+fn odd_heredoc_and_parenthesis_input_is_checked_in_bounded_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let heredocs = |line: &str| -> String {
+        (0..5_000)
+            .map(|i| line.replace('N', &i.to_string()))
+            .collect()
+    };
+    let start = std::time::Instant::now();
+    for (cmd, asks) in [
+        ("(".repeat(100_000), false),
+        ("(( ".repeat(30_000), false),
+        ("\"$((".repeat(20_000), true),
+        (heredocs("cat <<aN\n"), true),
+        (heredocs("bash <<aN\n"), true),
+        (heredocs("cat <<aN; "), true),
+        (format!("echo \"$({})\"", heredocs("cat <<aN\n")), true),
+        (format!("echo \"$({})\"", heredocs("<<; ")), false),
+        (format!("cat <<'E'\n{}E", heredocs("a << N;\n")), false),
+    ] {
+        let verdict = check_shell_command(&cmd, dir.path(), &[]);
+        let head = &cmd[..20];
+        assert_eq!(matches!(verdict, CommandCheck::Ask(_)), asks, "{head}");
+        assert!(start.elapsed().as_secs() < 20, "{head}");
+    }
+    for cmd in [
+        "((ls) ; echo $((1<<2)))\nrm -rf .devcode\n2",
+        "echo $((1 <<2\n))\nrm -rf .devcode\n2",
+    ] {
+        let verdict = check_shell_command(cmd, dir.path(), &[]);
+        assert!(matches!(verdict, CommandCheck::Denied(_)), "{cmd}");
+    }
+}

@@ -3,71 +3,133 @@ use super::paths::{is_protected_path, names_git_hooks_or_config};
 use super::{CommandCheck, GIT_WRITE_REASON};
 use std::path::{Path, PathBuf};
 
-/// Index of the line that ends a heredoc whose body starts at `from`. Without one, an earlier `<<`
-/// may be no heredoc at all, so the caller keeps the lines as commands.
-fn heredoc_end(lines: &[&str], from: usize, delim: &str, strip_tabs: bool) -> Option<usize> {
-    (from..lines.len()).find(|&i| {
-        let line = lines[i].trim_start_matches(|c| strip_tabs && c == '\t');
-        line.trim_end() == delim
-    })
+/// A script with more unterminated heredocs asks, because each of them costs a search to its end.
+const MAX_UNTERMINATED: usize = 16;
+
+struct Heredoc {
+    delim: Vec<u8>,
+    strip_tabs: bool,
+    /// The shell expands nothing in the body.
+    literal: bool,
 }
 
-/// Index after the `))` that closes the arithmetic `((` at `start`.
-/// shortcut: reads one line, upgrade when a shift in multi-line arithmetic matters.
-fn arithmetic_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut depth = 0;
-    for i in start..bytes.len() {
-        match bytes[i] {
-            b'(' => depth += 1,
-            b')' if depth == 2 => return (bytes.get(i + 1) == Some(&b')')).then_some(i + 2),
-            b')' => depth -= 1,
+impl Heredoc {
+    fn trim_tabs<'a>(&self, mut line: &'a [u8]) -> &'a [u8] {
+        while let (true, [b'\t', rest @ ..]) = (self.strip_tabs, line) {
+            line = rest;
+        }
+        line
+    }
+
+    /// Finds the end of the body that starts at `from`, and the index where the script goes on.
+    /// Without an end, the `<<` may be no heredoc at all, so the caller keeps the lines as commands.
+    fn end(&self, bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+        let mut start = from;
+        while start < bytes.len() {
+            let line_end = find_byte(bytes, start, b'\n');
+            let line = self.trim_tabs(&bytes[start..line_end]);
+            if line.trim_ascii_end() == self.delim {
+                return Some((start, (line_end + 1).min(bytes.len())));
+            }
+            start = line_end + 1;
+        }
+        None
+    }
+}
+
+/// For each `(`, the index of the `)` that closes it. Every other index holds 0.
+fn closing_parens(bytes: &[u8]) -> Vec<usize> {
+    let mut closers = vec![0; bytes.len()];
+    let mut open = Vec::new();
+    for (i, b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => open.push(i),
+            b')' => {
+                if let Some(start) = open.pop() {
+                    closers[start] = i;
+                }
+            }
             _ => {}
         }
     }
-    None
+    closers
 }
 
-/// Strips multiline heredoc bodies from shell scripts prior to lexical analysis.
-pub(super) fn strip_heredocs(script: &str) -> String {
-    let lines: Vec<&str> = script.lines().collect();
-    if lines.is_empty() {
-        return script.to_string();
-    }
-
+/// Returns the script without its heredocs, and the scripts that the heredocs hold: a body that
+/// feeds a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`, so destructive
+/// commands hidden in `bash <<'EOF' ... EOF` are still scanned, and the substitutions that the shell
+/// runs in every other body. Returns `None` above `MAX_UNTERMINATED`.
+pub(super) fn split_heredocs(script: &str) -> Option<(String, Vec<String>)> {
+    let script = script.replace("\r\n", "\n");
+    let bytes = script.as_bytes();
+    let closers = closing_parens(bytes);
     let mut kept_lines = Vec::new();
+    let mut bodies = Vec::new();
+    let mut unterminated = 0;
     let mut i = 0;
-
-    while i < lines.len() {
-        let line = lines[i];
-        let (cleaned_cmd_line, heredocs) = extract_heredocs_from_line(line);
-        kept_lines.push(cleaned_cmd_line);
-        i += 1;
-
-        for (delim, strip_tabs, _) in heredocs {
-            if let Some(end) = heredoc_end(&lines, i, &delim, strip_tabs) {
-                i = end + 1;
+    while i < bytes.len() {
+        let (cleaned, heredocs, next) = extract_heredocs(bytes, i, &closers);
+        i = next;
+        let invokes_shell = !heredocs.is_empty()
+            && cleaned.split([';', '|', '&']).any(|seg| {
+                let words: Vec<String> = seg.split_whitespace().map(str::to_string).collect();
+                invoked_commands(&words).iter().any(|command| {
+                    matches!(
+                        binary_name(&command[0]),
+                        "sh" | "bash" | "dash" | "zsh" | "ksh" | "env"
+                    )
+                })
+            });
+        for heredoc in heredocs {
+            let end = heredoc.end(bytes, i);
+            let body: Vec<u8> = bytes[i..end.map_or(bytes.len(), |(end, _)| end)]
+                .split_inclusive(|b| *b == b'\n')
+                .flat_map(|line| heredoc.trim_tabs(line))
+                .copied()
+                .collect();
+            let body = into_text(body);
+            if let Some((_, next)) = end {
+                i = next;
+            } else {
+                unterminated += 1;
+                if unterminated > MAX_UNTERMINATED {
+                    return None;
+                }
+            }
+            if !heredoc.literal {
+                bodies.extend(command_substitutions(&body, true));
+            }
+            if invokes_shell && !body.trim().is_empty() {
+                bodies.push(body);
             }
         }
+        kept_lines.push(cleaned);
     }
-
-    kept_lines.join("\n")
+    Some((kept_lines.join("\n"), bodies))
 }
 
-/// Returns the line without its heredocs, and the delimiter of each heredoc with two flags: tabs are
-/// stripped, and the body is literal.
-fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>) {
+/// Returns the line that starts at `idx` without its heredocs, the heredocs, and the index of the
+/// next line. `closers` holds the result of `closing_parens`.
+fn extract_heredocs(
+    bytes: &[u8],
+    mut idx: usize,
+    closers: &[usize],
+) -> (String, Vec<Heredoc>, usize) {
     let mut cleaned = Vec::new();
     let mut heredocs = Vec::new();
-    let bytes = line.as_bytes();
-    let mut idx = 0;
     let mut quote_state: Option<u8> = None;
     let mut ansi_c = false;
 
     while idx < bytes.len() {
         let b = bytes[idx];
+        if b == b'\n' {
+            idx += 1;
+            break;
+        }
+        let escapes = b == b'\\' && bytes.get(idx + 1).is_some_and(|b| *b != b'\n');
         if let Some(q) = quote_state {
             cleaned.push(b);
-            if b == b'\\' && (q == b'"' || ansi_c) && idx + 1 < bytes.len() {
+            if escapes && (q == b'"' || ansi_c) {
                 idx += 1;
                 cleaned.push(bytes[idx]);
             } else if b == q {
@@ -77,8 +139,8 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
             continue;
         }
 
-        if b == b'\\' {
-            cleaned.extend(bytes[idx..].iter().take(2));
+        if escapes {
+            cleaned.extend_from_slice(&bytes[idx..idx + 2]);
             idx += 2;
             continue;
         }
@@ -92,14 +154,18 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
         }
 
         if b == b'#' {
-            cleaned.extend_from_slice(&bytes[idx..]);
-            break;
+            let end = find_byte(bytes, idx, b'\n');
+            cleaned.extend_from_slice(&bytes[idx..end]);
+            idx = end;
+            continue;
         }
 
+        // Arithmetic ends at `))`, and `<<` is a shift in it.
         if bytes[idx..].starts_with(b"((") {
-            if let Some(end) = arithmetic_end(bytes, idx) {
-                cleaned.extend_from_slice(&bytes[idx..end]);
-                idx = end;
+            let inner = closers.get(idx + 1).copied().unwrap_or(0);
+            if inner > 0 && bytes.get(inner + 1) == Some(&b')') {
+                cleaned.extend_from_slice(&bytes[idx..inner + 2]);
+                idx = inner + 2;
                 continue;
             }
         }
@@ -130,7 +196,7 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
                 literal = true;
                 let delim_quote = bytes[idx];
                 idx += 1;
-                while idx < bytes.len() && bytes[idx] != delim_quote {
+                while idx < bytes.len() && bytes[idx] != b'\n' && bytes[idx] != delim_quote {
                     delim.push(bytes[idx]);
                     idx += 1;
                 }
@@ -140,19 +206,10 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
             } else {
                 while idx < bytes.len() {
                     let mut c = bytes[idx];
-                    if c == b' '
-                        || c == b'\t'
-                        || c == b';'
-                        || c == b'|'
-                        || c == b'&'
-                        || c == b'>'
-                        || c == b'<'
-                        || c == b')'
-                        || c == b'('
-                    {
+                    if b" \t\n;|&><)(".contains(&c) {
                         break;
                     }
-                    let escaped = c == b'\\' && idx + 1 < bytes.len();
+                    let escaped = c == b'\\' && bytes.get(idx + 1).is_some_and(|b| *b != b'\n');
                     if escaped {
                         idx += 1;
                         c = bytes[idx];
@@ -168,7 +225,11 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
             }
 
             if !delim.is_empty() {
-                heredocs.push((into_text(delim), strip_tabs, literal));
+                heredocs.push(Heredoc {
+                    delim,
+                    strip_tabs,
+                    literal,
+                });
                 cleaned.push(b' ');
             }
             continue;
@@ -178,7 +239,7 @@ fn extract_heredocs_from_line(line: &str) -> (String, Vec<(String, bool, bool)>)
         idx += 1;
     }
 
-    (into_text(cleaned), heredocs)
+    (into_text(cleaned), heredocs, idx)
 }
 
 /// The lexers split only at ASCII bytes, so each piece of a valid command is valid UTF-8.
@@ -191,47 +252,6 @@ pub(super) fn assignment(word: &str) -> Option<(&str, &str)> {
     word.split_once('=').filter(|(name, _)| {
         !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     })
-}
-
-/// Extracts heredoc bodies that feed a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`
-/// so destructive commands hidden in `bash <<'EOF' ... EOF` are still scanned. Every other body adds
-/// the substitutions that the shell runs in it.
-pub(super) fn extract_heredoc_scripts(script: &str) -> Vec<String> {
-    let lines: Vec<&str> = script.lines().collect();
-    let mut bodies = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let (cleaned, heredocs) = extract_heredocs_from_line(line);
-        let invokes_shell = cleaned.split([';', '|', '&']).any(|seg| {
-            let words: Vec<String> = seg.split_whitespace().map(str::to_string).collect();
-            invoked_commands(&words).iter().any(|command| {
-                matches!(
-                    binary_name(&command[0]),
-                    "sh" | "bash" | "dash" | "zsh" | "ksh" | "env"
-                )
-            })
-        });
-        i += 1;
-        for (delim, strip_tabs, literal) in heredocs {
-            let end = heredoc_end(&lines, i, &delim, strip_tabs);
-            let mut body = String::new();
-            for line in &lines[i..end.unwrap_or(lines.len())] {
-                body.push_str(line.trim_start_matches(|c| strip_tabs && c == '\t'));
-                body.push('\n');
-            }
-            if let Some(end) = end {
-                i = end + 1;
-            }
-            if !literal {
-                bodies.extend(command_substitutions(&body, true));
-            }
-            if invokes_shell && !body.trim().is_empty() {
-                bodies.push(body);
-            }
-        }
-    }
-    bodies
 }
 
 /// True when an unquoted `#` at `i` starts a comment.
@@ -375,6 +395,8 @@ pub(super) fn command_substitutions(script: &str, heredoc: bool) -> Vec<String> 
 fn substitution_end(bytes: &[u8], start: usize) -> usize {
     let mut open = vec![b'('];
     let mut heredocs = Vec::new();
+    let mut line_end = start;
+    let mut unterminated = 0;
     let mut i = start;
     while i < bytes.len() {
         let quoted = open.last() == Some(&b'"');
@@ -399,22 +421,21 @@ fn substitution_end(bytes: &[u8], start: usize) -> usize {
             }
             b'<' if bytes[i..].starts_with(b"<<<") => i += 2,
             b'<' if bytes[i..].starts_with(b"<<") => {
-                if heredocs.is_empty() {
-                    let line = &bytes[i..find_byte(bytes, i, b'\n')];
-                    heredocs = extract_heredocs_from_line(&String::from_utf8_lossy(line)).1;
+                if i >= line_end {
+                    (_, heredocs, line_end) = extract_heredocs(bytes, i, &[]);
                 }
                 i += 1;
             }
             b'\n' => {
-                for (delim, ..) in std::mem::take(&mut heredocs) {
-                    let mut line_start = i + 1;
-                    while line_start < bytes.len() {
-                        let line_end = find_byte(bytes, line_start, b'\n');
-                        if bytes[line_start..line_end].trim_ascii() == delim.as_bytes() {
-                            i = line_end - 1;
-                            break;
+                for heredoc in std::mem::take(&mut heredocs) {
+                    if let Some((_, next)) = heredoc.end(bytes, i + 1) {
+                        i = next - 1;
+                    } else {
+                        unterminated += 1;
+                        if unterminated > MAX_UNTERMINATED {
+                            // The check of the whole rest asks for the same reason.
+                            return bytes.len();
                         }
-                        line_start = line_end + 1;
                     }
                 }
             }
