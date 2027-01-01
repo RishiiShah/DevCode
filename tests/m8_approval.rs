@@ -2035,3 +2035,38 @@ fn a_delimiter_with_a_parenthesis_and_a_later_delimiter_asks() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn a_quoted_parenthesis_does_not_end_arithmetic() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "((cat <<E; echo \"))\")\n'\nE\n)\nrm -rf .devcode\n#'",
+        "((cat <<E; echo \\))\n'\nE\n))\nrm -rf .devcode\n#'",
+        "((cat <<E # ))\n'\nE\n))\nrm -rf .devcode\n#'",
+        "((cat <<E\n))\n'\nE\n))\nrm -rf .devcode\n#'",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Denied(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in [
+        "echo $(( \"1\" << 2 ))\nrm -rf .devcode\n2",
+        "echo $(( \"1\"\n<< 2 ))\nrm -rf .devcode\n2",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Ask(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in [
+        "echo $(( \"$a\" + 1 ))\nls",
+        "echo $(($(date +%s) - 1)); cat <<'E'\nrm it's\nE",
+        "((cat <<'E'\nrm it's\nE\n) | wc)",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}

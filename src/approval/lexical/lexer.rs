@@ -67,8 +67,8 @@ fn closing_parens(bytes: &[u8]) -> Vec<usize> {
 /// Returns the script without its heredocs, and the scripts that the heredocs hold: a body that
 /// feeds a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`, so destructive
 /// commands hidden in `bash <<'EOF' ... EOF` are still scanned, and the substitutions that the shell
-/// runs in every other body. Returns `None` above `MAX_UNTERMINATED`. For `unclear` see
-/// `Heredoc::end`.
+/// runs in every other body. Returns `None` above `MAX_UNTERMINATED`. Sets `unclear` when
+/// shells can read a `<<` in two ways.
 pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String, Vec<String>)> {
     let script = script.replace("\r\n", "\n");
     let bytes = script.as_bytes();
@@ -79,7 +79,7 @@ pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String
     let mut open = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let (cleaned, heredocs, next) = extract_heredocs(bytes, i, &closers, &mut open);
+        let (cleaned, heredocs, next) = extract_heredocs(bytes, i, &closers, &mut open, unclear);
         i = next;
         let invokes_shell = !heredocs.is_empty()
             && cleaned.split([';', '|', '&']).any(|seg| {
@@ -127,6 +127,7 @@ fn extract_heredocs(
     mut idx: usize,
     closers: &[usize],
     open: &mut Vec<u8>,
+    unclear: &mut bool,
 ) -> (String, Vec<Heredoc>, usize) {
     let mut cleaned = Vec::new();
     let mut heredocs = Vec::new();
@@ -189,13 +190,24 @@ fn extract_heredocs(
             continue;
         }
 
-        // Arithmetic ends at `))`, and `<<` is a shift in it.
+        // Arithmetic ends at `))`, and `<<` is a shift in it. But a quoted `))` can
+        // be text in a subshell, where `<<` starts a heredoc. In `dash`, `((` without `$` always
+        // opens subshells, so there a comment or a heredoc body can hold the `))` too.
         if bytes[idx..].starts_with(b"((") {
             let inner = closers.get(idx + 1).copied().unwrap_or(0);
             if inner > 0 && bytes.get(inner + 1) == Some(&b')') {
-                cleaned.extend_from_slice(&bytes[idx..inner + 2]);
-                idx = inner + 2;
-                continue;
+                let span = &bytes[idx..inner + 2];
+                let text: &[u8] = if cleaned.ends_with(b"$") {
+                    b"'\"\\"
+                } else {
+                    b"'\"\\#\n"
+                };
+                if !span.iter().any(|b| text.contains(b)) {
+                    cleaned.extend_from_slice(span);
+                    idx = inner + 2;
+                    continue;
+                }
+                *unclear |= span.windows(2).any(|pair| pair == b"<<");
             }
         }
 
@@ -470,7 +482,8 @@ fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
             b'<' if bytes[i..].starts_with(b"<<<") => i += 2,
             b'<' if bytes[i..].starts_with(b"<<") => {
                 if i >= line_end {
-                    (_, heredocs, line_end) = extract_heredocs(bytes, i, &[], &mut vec![b'$']);
+                    (_, heredocs, line_end) =
+                        extract_heredocs(bytes, i, &[], &mut vec![b'$'], unclear);
                 }
                 i += 1;
             }
