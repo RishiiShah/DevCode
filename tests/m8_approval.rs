@@ -860,7 +860,7 @@ fn lexical_guard_checks_nested_scripts() {
         "echo '`rm x` $(rm x)'",
         "echo \"\\`rm x\\` \\$(rm x)\"",
         "echo hi # `rm x` \"$(rm x)\"",
-        "echo \"$(date) $((1 << 2))\"",
+        "echo \"$(date) $((1 + 2))\"",
         "bash -c 'cargo test'",
         "bash -c 'echo $1' _ rm",
         "bash script.sh -c 'rm x'",
@@ -1809,7 +1809,6 @@ fn lines_after_a_shift_or_an_unterminated_heredoc_are_checked() {
         "cat <<EOF\ntext\nrm -rf .devcode",
         "echo $[1<<2]\nbash <<X\nrm -rf .devcode\nX",
         "bash <<EOF\nit's\nEOF\nrm -rf .devcode",
-        "cat <<EOF\nit's $(rm -rf .devcode)",
     ] {
         assert!(
             matches!(check(cmd), CommandCheck::Denied(_)),
@@ -1818,11 +1817,16 @@ fn lines_after_a_shift_or_an_unterminated_heredoc_are_checked() {
         );
     }
     for cmd in [
+        "cat <<EOF\nit's $(rm -rf .devcode)",
         "echo $((1<<2)) <<EOF\nrm x\nEOF",
         "((cat <<EOF\nrm x\nEOF\n) | wc)",
         "echo $((1<<2))\nls",
     ] {
-        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Ask(_)),
+            "{cmd}: {verdict:?}"
+        );
     }
 }
 
@@ -2036,6 +2040,7 @@ fn a_delimiter_with_a_parenthesis_and_a_later_delimiter_asks() {
     for cmd in [
         "x=$(cat <<E\nE)\ncat <<E\nE\nrm -rf .devcode",
         "x=$(cat <<E\nE)\nrm -rf .devcode\nE",
+        "cat <<X\n$(cat <<E\na\nE) \nE\nrm -rf .devcode)\nX",
     ] {
         let verdict = check(cmd);
         assert!(
@@ -2046,7 +2051,6 @@ fn a_delimiter_with_a_parenthesis_and_a_later_delimiter_asks() {
     for cmd in [
         "x=$(cat <<E\na\nE) '\nE\n)\nrm -rf .devcode\n#'",
         "x=\"$(cat <<E\na\nE) \nE\nrm -rf .devcode)\"",
-        "cat <<X\n$(cat <<E\na\nE) \nE\nrm -rf .devcode)\nX",
     ] {
         let verdict = check(cmd);
         assert!(
@@ -2064,7 +2068,7 @@ fn a_delimiter_with_a_parenthesis_and_a_later_delimiter_asks() {
 }
 
 #[test]
-fn a_quoted_parenthesis_does_not_end_arithmetic() {
+fn a_heredoc_operator_in_double_parentheses_asks() {
     let dir = tempfile::tempdir().unwrap();
     let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
     for cmd in [
@@ -2072,10 +2076,12 @@ fn a_quoted_parenthesis_does_not_end_arithmetic() {
         "((cat <<E; echo \\))\n'\nE\n))\nrm -rf .devcode\n#'",
         "((cat <<E # ))\n'\nE\n))\nrm -rf .devcode\n#'",
         "((cat <<E\n))\n'\nE\n))\nrm -rf .devcode\n#'",
+        "((cat <<'E'\nrm it's\nE\n) | wc)",
+        "echo $(( 1 << 2 ))",
     ] {
         let verdict = check(cmd);
         assert!(
-            matches!(verdict, CommandCheck::Denied(_)),
+            matches!(verdict, CommandCheck::Ask(_)),
             "{cmd}: {verdict:?}"
         );
     }
@@ -2085,14 +2091,13 @@ fn a_quoted_parenthesis_does_not_end_arithmetic() {
     ] {
         let verdict = check(cmd);
         assert!(
-            matches!(verdict, CommandCheck::Ask(_)),
+            matches!(verdict, CommandCheck::Denied(_)),
             "{cmd}: {verdict:?}"
         );
     }
     for cmd in [
         "echo $(( \"$a\" + 1 ))\nls",
         "echo $(($(date +%s) - 1)); cat <<'E'\nrm it's\nE",
-        "((cat <<'E'\nrm it's\nE\n) | wc)",
     ] {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }

@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1004-TODO
-REVISION       : 0.3.11
+REVISION       : 0.3.12
 STATUS         : Living tracker (non-normative; specs win on conflict)
 AUTHOR         : DevCode Core Engineering Group
 OWNS           : What is open, what is partial, what comes next
@@ -53,9 +53,11 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - ATSE-1006-FUTURE defines deferred work. This section covers current scope only.
 
+2027-01-01 · Audit findings 4-10: added `.only(` tests fail the gate (`tests/m32_gate_integrity.rs`), sockets and pipes stay out of snapshots (ARCH §6.4.5), audit log lock (`tests/m7_gate.rs`), Claude cache breakpoint (`tests/m34_prompt_efficiency.rs`), one compaction path (`tests/m9_discipline.rs`), completion gate in `src/agent/completion.rs`, and an unclear `<<` asks (ARCH §6.4.3, `tests/m8_approval.rs`). `fmt`, `clippy`, tests pass on macOS; Linux and Windows unchecked.
+
 2027-01-01 · Provider defaults and effort: retired default models replaced, Claude 4.6+ gets `output_config.effort` (`tests/m20_anthropic.rs`), GPT-6 Luna tools run without reasoning (`tests/m39_adapter_adaptation.rs`), configured test command gets 600 s (PRD FR-4.3). Open: live check of each default model; GPT-6 reasoning with tools needs the Responses API.
 
-2027-01-01 · Module split (`src/approval/lexical/`, `src/credentials/`, `src/session/`, `src/tui/app/`, agent loop helpers), duplicate removal, and audit bug fixes with their review follow-ups. `fmt`, `clippy`, 857 tests pass on macOS. Open: completion gate still inline in `run_loop`; shell-guard quoting bypasses.
+2027-01-01 · Module split (`src/approval/lexical/`, `src/credentials/`, `src/session/`, `src/tui/app/`, agent loop helpers), duplicate removal, and audit bug fixes with their review follow-ups. `fmt`, `clippy`, 857 tests pass on macOS.
 
 2026-12-28 · Open low-severity fixes (config-dir shell access, `.git` writes, required tasks, nested shell scripts, keyring OAuth order, installer rollback copy, `/rollback` argument, modal overflow, `/export` redaction) and `cargo update` (ARCH §6.4; `tests/m2_guard.rs`, `m8_approval`, `m31_tasks`, `m42_sessions`). `fmt`, `clippy`, tests pass on macOS.
 

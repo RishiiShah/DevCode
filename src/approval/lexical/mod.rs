@@ -51,9 +51,7 @@ fn check_script(
     let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
     let mut unclear = false;
-    let Some((mut stripped, mut nested)) = split_heredocs(cmd, &mut unclear) else {
-        return CommandCheck::Ask("too many heredocs without an end to check".into());
-    };
+    let (mut stripped, mut nested) = split_heredocs(cmd, &mut unclear);
     // After the `)` of a subshell `#` starts a comment, but not after the one of `$(...)`. Check both.
     if cmd.contains(")#") {
         nested.push(cmd.replace(")#", ") #"));
@@ -70,7 +68,7 @@ fn check_script(
     }
     nested.extend(command_substitutions(&stripped, false, &mut unclear));
     if unclear {
-        verdict = CommandCheck::Ask("shells can read a `<<` in this command in two ways".into());
+        verdict = CommandCheck::Ask("the `<<` in this command is not clear enough to check".into());
     }
     for body in nested {
         match check_nested(&body) {

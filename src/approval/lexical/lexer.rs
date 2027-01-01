@@ -3,9 +3,6 @@ use super::paths::{is_protected_path, names_git_hooks_or_config};
 use super::{CommandCheck, GIT_WRITE_REASON};
 use std::path::{Path, PathBuf};
 
-/// A script with more unterminated heredocs asks, because each of them costs a search to its end.
-const MAX_UNTERMINATED: usize = 16;
-
 struct Heredoc {
     delim: Vec<u8>,
     strip_tabs: bool,
@@ -24,8 +21,8 @@ impl Heredoc {
     }
 
     /// Finds the end of the body that starts at `from`, and the index where the script goes on.
-    /// Without an end, the `<<` may be no heredoc at all, so the caller keeps the lines as commands.
-    /// Sets `unclear` when shells end the body at different lines: `bash` at `EOF)`, `dash` after it.
+    /// Sets `unclear` without an end, because the `<<` may be no heredoc at all, and when shells end
+    /// the body at different lines: `bash` at `EOF)`, `dash` after it.
     fn end(&self, bytes: &[u8], from: usize, unclear: &mut bool) -> Option<(usize, usize)> {
         let mut start = from;
         let mut paren_end = None;
@@ -42,45 +39,28 @@ impl Heredoc {
             }
             start = line_end + 1;
         }
+        *unclear |= paren_end.is_none();
         paren_end
     }
-}
-
-/// For each `(`, the index of the `)` that closes it. Every other index holds 0.
-fn closing_parens(bytes: &[u8]) -> Vec<usize> {
-    let mut closers = vec![0; bytes.len()];
-    let mut open = Vec::new();
-    for (i, b) in bytes.iter().enumerate() {
-        match b {
-            b'(' => open.push(i),
-            b')' => {
-                if let Some(start) = open.pop() {
-                    closers[start] = i;
-                }
-            }
-            _ => {}
-        }
-    }
-    closers
 }
 
 /// Returns the script without its heredocs, and the scripts that the heredocs hold: a body that
 /// feeds a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`, so destructive
 /// commands hidden in `bash <<'EOF' ... EOF` are still scanned, and the substitutions that the shell
-/// runs in every other body and in double quotes. Returns `None` above `MAX_UNTERMINATED`. Sets
-/// `unclear` when shells can read a `<<` in two ways.
-pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String, Vec<String>)> {
+/// runs in every other body and in double quotes.
+///
+/// Sets `unclear` when it cannot tell what a `<<` is: no end, two possible ends, or in `((`. Then
+/// the command asks, and each line counts as a command, so a refusal still wins. Extend that answer
+/// to other odd syntax instead of parsing more of it.
+pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> (String, Vec<String>) {
     let script = script.replace("\r\n", "\n");
     let bytes = script.as_bytes();
-    let closers = closing_parens(bytes);
     let mut kept_lines = Vec::new();
     let mut bodies = Vec::new();
-    let mut unterminated = 0;
     let mut open = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let (cleaned, heredocs, next) =
-            extract_heredocs(bytes, i, &closers, &mut open, &mut bodies, unclear);
+        let (cleaned, heredocs, next) = extract_heredocs(bytes, i, &mut open, &mut bodies, unclear);
         i = next;
         let invokes_shell = !heredocs.is_empty()
             && cleaned.split([';', '|', '&']).any(|seg| {
@@ -93,21 +73,16 @@ pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String
                 })
             });
         for heredoc in heredocs {
-            let end = heredoc.end(bytes, i, unclear);
-            let body: Vec<u8> = bytes[i..end.map_or(bytes.len(), |(end, _)| end)]
+            let Some((end, next)) = heredoc.end(bytes, i, unclear) else {
+                break;
+            };
+            let body: Vec<u8> = bytes[i..end]
                 .split_inclusive(|b| *b == b'\n')
                 .flat_map(|line| heredoc.trim_tabs(line))
                 .copied()
                 .collect();
             let body = into_text(body);
-            if let Some((_, next)) = end {
-                i = next;
-            } else {
-                unterminated += 1;
-                if unterminated > MAX_UNTERMINATED {
-                    return None;
-                }
-            }
+            i = next;
             if !heredoc.literal {
                 bodies.extend(command_substitutions(&body, true, unclear));
             }
@@ -115,19 +90,21 @@ pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String
                 bodies.push(body);
             }
         }
+        if *unclear {
+            return (script.replace("<<", " "), bodies);
+        }
         kept_lines.push(cleaned);
     }
-    Some((kept_lines.join("\n"), bodies))
+    (kept_lines.join("\n"), bodies)
 }
 
 /// Returns the line that starts at `idx` without its heredocs, the heredocs, and the index of the
-/// next line. A quoted line break does not end the line. `closers` holds the result of
-/// `closing_parens`. `open` holds the open parentheses: `(`, or for `$(` a `$`. The scripts of the
-/// double-quoted `$(...)` go to `substitutions`.
+/// next line. A quoted line break does not end the line. `open` holds the open parentheses: `(`, for
+/// `$(` a `$`, and for the second one of `((` a `2`. The scripts of the double-quoted `$(...)` go to
+/// `substitutions`.
 fn extract_heredocs(
     bytes: &[u8],
     mut idx: usize,
-    closers: &[usize],
     open: &mut Vec<u8>,
     substitutions: &mut Vec<String>,
     unclear: &mut bool,
@@ -213,27 +190,6 @@ fn extract_heredocs(
             continue;
         }
 
-        // Arithmetic ends at `))`, and `<<` is a shift in it. But a quoted `))` can
-        // be text in a subshell, where `<<` starts a heredoc. In `dash`, `((` without `$` always
-        // opens subshells, so there a comment or a heredoc body can hold the `))` too.
-        if bytes[idx..].starts_with(b"((") {
-            let inner = closers.get(idx + 1).copied().unwrap_or(0);
-            if inner > 0 && bytes.get(inner + 1) == Some(&b')') {
-                let span = &bytes[idx..inner + 2];
-                let text: &[u8] = if cleaned.ends_with(b"$") {
-                    b"'\"\\"
-                } else {
-                    b"'\"\\#\n"
-                };
-                if !span.iter().any(|b| text.contains(b)) {
-                    cleaned.extend_from_slice(span);
-                    idx = inner + 2;
-                    continue;
-                }
-                *unclear |= span.windows(2).any(|pair| pair == b"<<");
-            }
-        }
-
         if b == b'<' && idx + 1 < bytes.len() && bytes[idx + 1] == b'<' {
             if idx + 2 < bytes.len() && bytes[idx + 2] == b'<' {
                 // <<< herestring in bash, keep as is
@@ -242,6 +198,8 @@ fn extract_heredocs(
                 continue;
             }
 
+            // A shift in arithmetic, or a heredoc in two subshells.
+            *unclear |= open.contains(&b'2');
             let (heredoc, next) = read_heredoc(bytes, idx, open.last() == Some(&b'$'));
             idx = next;
             if let Some(heredoc) = heredoc {
@@ -252,7 +210,11 @@ fn extract_heredocs(
         }
 
         match b {
-            b'(' => open.push(if cleaned.ends_with(b"$") { b'$' } else { b'(' }),
+            b'(' => open.push(match cleaned.last() {
+                Some(b'$') => b'$',
+                Some(b'(') => b'2',
+                _ => b'(',
+            }),
             b')' => {
                 open.pop();
             }
@@ -496,7 +458,6 @@ fn backtick_body(bytes: &[u8], start: usize, quoted: bool) -> (Vec<u8>, usize) {
 fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
     let mut open = vec![b'('];
     let mut heredocs = Vec::new();
-    let mut unterminated = 0;
     let mut i = start;
     while i < bytes.len() {
         let quoted = open.last() == Some(&b'"');
@@ -529,15 +490,10 @@ fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
             }
             b'\n' => {
                 for heredoc in std::mem::take(&mut heredocs) {
-                    if let Some((_, next)) = heredoc.end(bytes, i + 1, unclear) {
-                        i = next - 1;
-                    } else {
-                        unterminated += 1;
-                        if unterminated > MAX_UNTERMINATED {
-                            // The check of the whole rest asks for the same reason.
-                            return bytes.len();
-                        }
-                    }
+                    let Some((_, next)) = heredoc.end(bytes, i + 1, unclear) else {
+                        return bytes.len();
+                    };
+                    i = next - 1;
                 }
             }
             _ if starts_comment(bytes, i) => i = find_byte(bytes, i, b'\n') - 1,

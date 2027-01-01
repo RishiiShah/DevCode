@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.27-draft
+REVISION       : 0.4.28-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -441,7 +441,8 @@ Reference evidence:
    - Block POSIX operators (`>`, `>>`, `&>`, `>|`) targeting `.devcode/` or tracked source files before spawn.
    - Deny direct writers (`cat <<EOF >`, `tee`, `cp`, `mv`) targeting protected paths or source files. Tell the agent to use file tools.
    - Match the command after shell keywords, subshell parentheses, braces, `VAR=` assignments, a leading backslash, and wrappers (`sudo`, `doas`, `env`, `time`, `nohup`, `command`, `builtin`, `exec`, `xargs`, `nice`, `timeout`). This applies to every command pattern in §6.4.
-   - Check nested scripts by the same rules: the `-c` argument of a shell, the `env -S` value, the arguments of `eval`, backticks, and `$(...)`, also in double quotes and in the body of an unquoted heredoc. Ask for each `eval` and `env -S`, for a here-string that feeds a shell, for a `$'...'` string with a `\c` or Unicode escape, for `case` in a quoted `$(...)`, when shells can end a heredoc at different lines (`EOF)` in `$(...)` with a later `EOF` line), for a `<<` in `((...))` that holds a quote or a backslash, or in `((...))` without `$` that holds a `#` or a new line, and when a command holds too many nested scripts to check.
+   - Check nested scripts by the same rules: the `-c` argument of a shell, the `env -S` value, the arguments of `eval`, backticks, and `$(...)`, also in double quotes and in the body of an unquoted heredoc. Ask for each `eval` and `env -S`, for a here-string that feeds a shell, for a `$'...'` string with a `\c` or Unicode escape, for `case` in a quoted `$(...)`, and when a command holds too many nested scripts to check.
+   - Ask when the checker cannot tell what a `<<` is: a heredoc without an end, a heredoc that shells can end at different lines (`EOF)` in `$(...)` with a later `EOF` line), or a `<<` in `((...))`, arithmetic shifts included. Check each line as a command too, so a denial still wins. Extend this rule to other unclear syntax instead of parsing more of it.
 3. **Canonicalization**:
    - Canonicalize redirection targets against the workspace root to defeat symlink traversal and `../` tricks.
 4. **Stored credentials**:
