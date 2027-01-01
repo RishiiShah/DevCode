@@ -1425,7 +1425,10 @@ fn parse_subcommand(
         let is_amp_redirection = b == b'&' && idx + 1 < bytes.len() && bytes[idx + 1] == b'>';
         let is_gt_redirection = b == b'>';
 
-        if (is_amp_redirection || is_gt_redirection) && (current_word.is_empty() || is_digit_fd) {
+        if is_amp_redirection || is_gt_redirection {
+            if !is_digit_fd {
+                words.push(into_text(std::mem::take(&mut current_word)));
+            }
             current_word.clear();
 
             if is_amp_redirection {
@@ -1499,8 +1502,8 @@ fn parse_subcommand(
             continue;
         }
 
-        // Another redirection is a word of its own, so its file stays apart from an argument.
-        if b == b'<' || b == b'>' {
+        // An input redirection is a word of its own, so its file stays apart from an argument.
+        if b == b'<' {
             if !current_word.is_empty() {
                 words.push(into_text(std::mem::take(&mut current_word)));
             }

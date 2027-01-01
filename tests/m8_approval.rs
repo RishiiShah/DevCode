@@ -1802,3 +1802,27 @@ fn lines_after_a_shift_or_an_unterminated_heredoc_are_checked() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn a_redirection_without_spaces_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[PathBuf::from("src/main.rs")]);
+    for cmd in [
+        "echo hi>src/main.rs",
+        "echo hi>>src/main.rs",
+        "echo hi>|src/main.rs",
+        "echo hi&>src/main.rs",
+        "echo \"hi\">src/main.rs",
+        "echo hi>out>src/main.rs",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Denied(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    assert!(matches!(check("rm>out src/x"), CommandCheck::Ask(_)));
+    for cmd in ["echo hi>out", "ls 2>&1", "echo hi>&2", "cat<src/main.rs"] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
