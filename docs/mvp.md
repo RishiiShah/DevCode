@@ -51,7 +51,7 @@ Answer: a minimal, verified, reversible change at low token cost, runnable on a 
   - `gate/` M7
   - `approval/` M8
   - `discipline/` M9
-  - `credentials.rs` + `guard/tty.rs` M12–M13
+  - `credentials/` + `guard/tty.rs` M12–M13
 - One test file per task in `tests/`.
 
 Starting dependency list (edition 2021, stable Rust):
