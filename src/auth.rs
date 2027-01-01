@@ -303,6 +303,14 @@ pub fn authorize_url_for(client: &OAuthClient, pkce: &Pkce, redirect_uri: &str) 
     format!("{}?{query}", client.authorize_url)
 }
 
+/// Limits the whole request, so that a silent login server cannot hang DevCode.
+fn http_client() -> ureq::Agent {
+    let seconds = if cfg!(test) { 1 } else { 30 };
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(seconds))
+        .build()
+}
+
 pub fn exchange_code_for_client(
     token_url: &str,
     client_id: &str,
@@ -321,7 +329,8 @@ pub fn exchange_code_for_client(
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = ureq::post(token_url)
+    let response = http_client()
+        .post(token_url)
         .set("Accept", "application/json")
         .send_form(&form);
     parse_token_response(response)
@@ -341,7 +350,8 @@ pub fn refresh_access_token_for_client(
     if let Some(secret) = client_secret {
         form.push(("client_secret", secret));
     }
-    let response = ureq::post(token_url)
+    let response = http_client()
+        .post(token_url)
         .set("Accept", "application/json")
         .send_form(&form);
     parse_token_response(response)
@@ -678,7 +688,8 @@ fn request_openai_device_code(
     client_id: &str,
 ) -> Result<DeviceCodePrompt, String> {
     let origin = url_origin(device_auth_url)?;
-    let response = ureq::post(device_auth_url)
+    let response = http_client()
+        .post(device_auth_url)
         .set("Accept", "application/json")
         .send_json(serde_json::json!({ "client_id": client_id }));
     let label = "device authorization response";
@@ -720,7 +731,8 @@ fn poll_openai_device_token(
             }
             std::thread::sleep(initial_interval.min(remaining));
         }
-        let response = ureq::post(&poll_url)
+        let response = http_client()
+            .post(&poll_url)
             .set("Accept", "application/json")
             .send_json(serde_json::json!({
                 "device_auth_id": prompt.device_code,
@@ -763,7 +775,8 @@ pub fn request_device_code(
     if !scope.is_empty() {
         form.push(("scope", scope.as_str()));
     }
-    let response = ureq::post(device_auth_url)
+    let response = http_client()
+        .post(device_auth_url)
         .set("Accept", "application/json")
         .send_form(&form);
     let label = "device authorization response";
@@ -814,7 +827,8 @@ pub fn poll_device_token(
         if let Some(secret) = client_secret {
             form.push(("client_secret", secret));
         }
-        match ureq::post(token_url)
+        match http_client()
+            .post(token_url)
             .set("Accept", "application/json")
             .send_form(&form)
         {
@@ -1134,5 +1148,64 @@ mod relogin_refresh_tests {
         let stored = load_oauth_for(dir.path(), "gemini").unwrap().unwrap();
         assert_eq!(stored.access_token, "A2");
         assert_eq!(stored.refresh_token.as_deref(), Some("R1"));
+    }
+}
+
+#[cfg(test)]
+mod silent_server_tests {
+    use super::*;
+
+    #[test]
+    fn every_login_request_gives_up_on_a_silent_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // The listener accepts connections in its backlog and never answers.
+        let url = format!("http://{}/usercode", listener.local_addr().unwrap());
+        let (done, results) = std::sync::mpsc::channel();
+        for call in 0..6 {
+            let (done, url) = (done.clone(), url.clone());
+            std::thread::spawn(move || {
+                let pkce = Pkce {
+                    verifier: "v".into(),
+                    challenge: String::new(),
+                    state: String::new(),
+                };
+                let second = Duration::from_secs(1);
+                let failed = match call {
+                    0 => exchange_code_for_client(&url, "id", None, "code", &pkce, "r").is_err(),
+                    1 => refresh_access_token_for_client(&url, "id", None, "refresh").is_err(),
+                    2 => request_openai_device_code(&url, "id").is_err(),
+                    3 => {
+                        let client = OAuthClient {
+                            authorize_url: String::new(),
+                            token_url: url.clone(),
+                            device_auth_url: Some(url.clone()),
+                            client_id: "id".into(),
+                            client_secret: None,
+                            redirect_uri: String::new(),
+                            scopes: vec![],
+                        };
+                        let prompt = DeviceCodePrompt {
+                            device_code: "d".into(),
+                            user_code: "u".into(),
+                            verification_uri: String::new(),
+                            verification_uri_complete: None,
+                            expires_in: 1,
+                            interval: 0,
+                        };
+                        poll_openai_device_token(&url, &prompt, &client, Duration::ZERO, second)
+                            .is_err()
+                    }
+                    4 => request_device_code(&url, "id", &[]).is_err(),
+                    _ => poll_device_token(&url, "id", None, "d", Duration::ZERO, second).is_err(),
+                };
+                let _ = done.send((call, failed));
+            });
+        }
+        for _ in 0..6 {
+            let (call, failed) = results
+                .recv_timeout(Duration::from_secs(20))
+                .expect("a login request is still waiting");
+            assert!(failed, "call {call}");
+        }
     }
 }
