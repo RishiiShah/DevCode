@@ -2004,7 +2004,7 @@ fn only_the_exact_delimiter_ends_a_heredoc() {
             "{cmd}: {verdict:?}"
         );
     }
-    for cmd in ["cat <<E\r\nrm it's\r\nE\r\nls"] {
+    for cmd in ["cat <<E\r\nrm it's\r\nE\r\nls", "cat <<E\nrm it's\nE"] {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
@@ -2013,7 +2013,10 @@ fn only_the_exact_delimiter_ends_a_heredoc() {
 fn a_delimiter_with_a_parenthesis_and_a_later_delimiter_asks() {
     let dir = tempfile::tempdir().unwrap();
     let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
-    for cmd in ["x=$(cat <<E\nE)\ncat <<E\nE\nrm -rf .devcode"] {
+    for cmd in [
+        "x=$(cat <<E\nE)\ncat <<E\nE\nrm -rf .devcode",
+        "x=$(cat <<E\nE)\nrm -rf .devcode\nE",
+    ] {
         let verdict = check(cmd);
         assert!(
             matches!(verdict, CommandCheck::Denied(_)),
