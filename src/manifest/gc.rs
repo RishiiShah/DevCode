@@ -253,7 +253,8 @@ fn gc_dir_with_mode(
             }
         }
         let sessions = seen_sessions.iter().map(|name| manifests_dir.join(name));
-        for dir in sessions.chain(read_dirs(&recovery_dir)?) {
+        let recovery = read_dirs(&recovery_dir)?;
+        for dir in sessions.chain(recovery).chain([state_dir.join("managed")]) {
             // A crash between write and rename leaves the temporary file behind.
             for path in read_entries(&dir)?.iter().map(fs::DirEntry::path) {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
