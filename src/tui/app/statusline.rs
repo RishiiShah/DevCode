@@ -158,14 +158,7 @@ fn git_branch_at(cwd: &std::path::Path) -> Option<String> {
         .ancestors()
         .map(|d| d.join(".git"))
         .find(|p| p.exists())?;
-    // Worktrees and submodules point to the real git dir from a `.git` file.
-    let git_dir = if dot_git.is_file() {
-        let text = std::fs::read_to_string(&dot_git).ok()?;
-        let dir = text.trim().strip_prefix("gitdir:")?.trim().to_string();
-        dot_git.parent()?.join(dir)
-    } else {
-        dot_git
-    };
+    let git_dir = crate::guard::path::resolve_git_dir(dot_git)?;
     let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let head = head.trim();
     Some(match head.strip_prefix("ref: refs/heads/") {

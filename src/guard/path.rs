@@ -118,6 +118,16 @@ pub(crate) fn enters_git_dir(rel: &Path) -> bool {
         .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
 }
 
+/// Git directory behind `dot_git`: worktrees and submodules have a `.git` file that points to it.
+pub(crate) fn resolve_git_dir(dot_git: PathBuf) -> Option<PathBuf> {
+    if dot_git.is_dir() {
+        return Some(dot_git);
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let dir = text.trim().strip_prefix("gitdir:")?.trim();
+    Some(dot_git.parent()?.join(dir))
+}
+
 /// Checks that `path` is within `root` and not inside `.devcode/` or `.git`.
 pub fn check_write_path(root: &Path, path: &Path) -> Result<PathBuf, GuardError> {
     let canonical = canonicalize(root, path)?;

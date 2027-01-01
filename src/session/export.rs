@@ -2,21 +2,8 @@ use super::Session;
 use crate::{agent, conversation, credentials, state, DevCodeError};
 
 fn git_metadata_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let dot_git = root.join(".git");
-    let git_dir = if dot_git.is_dir() {
-        std::fs::canonicalize(dot_git).ok()
-    } else {
-        std::fs::read_to_string(dot_git).ok().and_then(|text| {
-            let value = text.trim().strip_prefix("gitdir:")?.trim();
-            let path = std::path::PathBuf::from(value);
-            std::fs::canonicalize(if path.is_absolute() {
-                path
-            } else {
-                root.join(path)
-            })
-            .ok()
-        })
-    };
+    let git_dir = crate::guard::path::resolve_git_dir(root.join(".git"))
+        .and_then(|dir| std::fs::canonicalize(dir).ok());
     let Some(git_dir) = git_dir else {
         return Vec::new();
     };
