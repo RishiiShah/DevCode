@@ -25,21 +25,24 @@ impl Heredoc {
 
     /// Finds the end of the body that starts at `from`, and the index where the script goes on.
     /// Without an end, the `<<` may be no heredoc at all, so the caller keeps the lines as commands.
-    fn end(&self, bytes: &[u8], from: usize) -> Option<(usize, usize)> {
+    /// Sets `unclear` when shells end the body at different lines: `bash` at `EOF)`, `dash` after it.
+    fn end(&self, bytes: &[u8], from: usize, unclear: &mut bool) -> Option<(usize, usize)> {
         let mut start = from;
+        let mut paren_end = None;
         while start < bytes.len() {
             let line_end = find_byte(bytes, start, b'\n');
             let line = self.trim_tabs(&bytes[start..line_end]);
             if line == self.delim {
-                return Some((start, (line_end + 1).min(bytes.len())));
+                *unclear |= paren_end.is_some();
+                return paren_end.or(Some((start, (line_end + 1).min(bytes.len()))));
             }
             let rest = line.strip_prefix(&self.delim[..]);
             if let Some(rest) = rest.filter(|r| self.in_substitution && r.starts_with(b")")) {
-                return Some((start, line_end - rest.len()));
+                paren_end = paren_end.or(Some((start, line_end - rest.len())));
             }
             start = line_end + 1;
         }
-        None
+        paren_end
     }
 }
 
@@ -64,8 +67,9 @@ fn closing_parens(bytes: &[u8]) -> Vec<usize> {
 /// Returns the script without its heredocs, and the scripts that the heredocs hold: a body that
 /// feeds a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`, so destructive
 /// commands hidden in `bash <<'EOF' ... EOF` are still scanned, and the substitutions that the shell
-/// runs in every other body. Returns `None` above `MAX_UNTERMINATED`.
-pub(super) fn split_heredocs(script: &str) -> Option<(String, Vec<String>)> {
+/// runs in every other body. Returns `None` above `MAX_UNTERMINATED`. For `unclear` see
+/// `Heredoc::end`.
+pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String, Vec<String>)> {
     let script = script.replace("\r\n", "\n");
     let bytes = script.as_bytes();
     let closers = closing_parens(bytes);
@@ -88,7 +92,7 @@ pub(super) fn split_heredocs(script: &str) -> Option<(String, Vec<String>)> {
                 })
             });
         for heredoc in heredocs {
-            let end = heredoc.end(bytes, i);
+            let end = heredoc.end(bytes, i, unclear);
             let body: Vec<u8> = bytes[i..end.map_or(bytes.len(), |(end, _)| end)]
                 .split_inclusive(|b| *b == b'\n')
                 .flat_map(|line| heredoc.trim_tabs(line))
@@ -104,7 +108,7 @@ pub(super) fn split_heredocs(script: &str) -> Option<(String, Vec<String>)> {
                 }
             }
             if !heredoc.literal {
-                bodies.extend(command_substitutions(&body, true));
+                bodies.extend(command_substitutions(&body, true, unclear));
             }
             if invokes_shell && !body.trim().is_empty() {
                 bodies.push(body);
@@ -390,7 +394,12 @@ fn ansi_c_text(bytes: &[u8], mut i: usize) -> Option<(Vec<u8>, usize)> {
 
 /// Returns the commands in backticks and in double-quoted `$(...)`. `split_groups` covers the
 /// unquoted `$(...)`. The body of a heredoc is quoted as a whole, and its quotes are plain text.
-pub(super) fn command_substitutions(script: &str, heredoc: bool) -> Vec<String> {
+/// For `unclear` see `Heredoc::end`.
+pub(super) fn command_substitutions(
+    script: &str,
+    heredoc: bool,
+    unclear: &mut bool,
+) -> Vec<String> {
     let bytes = script.as_bytes();
     let mut bodies = Vec::new();
     let mut quoted = heredoc;
@@ -419,7 +428,7 @@ pub(super) fn command_substitutions(script: &str, heredoc: bool) -> Vec<String> 
                 bodies.push(into_text(body));
             }
             b'$' if quoted && bytes.get(i + 1) == Some(&b'(') => {
-                let end = substitution_end(bytes, i + 2);
+                let end = substitution_end(bytes, i + 2, unclear);
                 bodies.push(script[i + 2..end].to_string());
                 i = end;
             }
@@ -431,7 +440,7 @@ pub(super) fn command_substitutions(script: &str, heredoc: bool) -> Vec<String> 
 }
 
 /// Index of the `)` that closes the `$(` whose body starts at `start`, or the end of the text.
-fn substitution_end(bytes: &[u8], start: usize) -> usize {
+fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
     let mut open = vec![b'('];
     let mut heredocs = Vec::new();
     let mut line_end = start;
@@ -467,7 +476,7 @@ fn substitution_end(bytes: &[u8], start: usize) -> usize {
             }
             b'\n' => {
                 for heredoc in std::mem::take(&mut heredocs) {
-                    if let Some((_, next)) = heredoc.end(bytes, i + 1) {
+                    if let Some((_, next)) = heredoc.end(bytes, i + 1, unclear) {
                         i = next - 1;
                     } else {
                         unterminated += 1;

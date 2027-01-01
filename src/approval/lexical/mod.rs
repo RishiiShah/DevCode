@@ -50,7 +50,8 @@ fn check_script(
     let cmd = &cmd.replace("\\\r\n", "\\ \n");
     let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
-    let Some((mut stripped, mut nested)) = split_heredocs(cmd) else {
+    let mut unclear = false;
+    let Some((mut stripped, mut nested)) = split_heredocs(cmd, &mut unclear) else {
         return CommandCheck::Ask("too many heredocs without an end to check".into());
     };
     // After the `)` of a subshell `#` starts a comment, but not after the one of `$(...)`. Check both.
@@ -67,7 +68,10 @@ fn check_script(
             None => verdict = CommandCheck::Ask("$'...' holds text that is not checked".into()),
         }
     }
-    nested.extend(command_substitutions(&stripped, false));
+    nested.extend(command_substitutions(&stripped, false, &mut unclear));
+    if unclear {
+        verdict = CommandCheck::Ask("shells can read a `<<` in this command in two ways".into());
+    }
     for body in nested {
         match check_nested(&body) {
             denied @ CommandCheck::Denied(_) => return denied,

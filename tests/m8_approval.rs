@@ -2004,3 +2004,34 @@ fn only_the_exact_delimiter_ends_a_heredoc() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn a_delimiter_with_a_parenthesis_and_a_later_delimiter_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in ["x=$(cat <<E\nE)\ncat <<E\nE\nrm -rf .devcode"] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Denied(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in [
+        "x=$(cat <<E\na\nE) '\nE\n)\nrm -rf .devcode\n#'",
+        "x=\"$(cat <<E\na\nE) \nE\nrm -rf .devcode)\"",
+        "cat <<X\n$(cat <<E\na\nE) \nE\nrm -rf .devcode)\nX",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Ask(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in [
+        "x=$(cat <<E\nrm a\nE)\nls",
+        "x=$(cat <<E\nrm a\nE\n)\ny=$(cat <<E\nrm b\nE\n)",
+        "git commit -m \"$(cat <<'EOF'\nrm it\nEOF\n)\"",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
