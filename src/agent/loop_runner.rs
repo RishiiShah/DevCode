@@ -264,7 +264,6 @@ pub struct LoopLimits {
     pub pricing: Option<crate::model_catalog::ModelPricing>,
     /// Prior cumulative usage carried into this run (for session-wide budgets).
     pub initial_usage: UsageTotals,
-    pub tool_timeout: Option<Duration>,
     pub initial_images: Vec<crate::agent::ImageAttachment>,
     pub turn_boundaries: Option<TurnBoundaryRecorder>,
 }
@@ -335,7 +334,6 @@ impl Default for LoopLimits {
             budget: Default::default(),
             pricing: None,
             initial_usage: Default::default(),
-            tool_timeout: None,
             initial_images: Vec::new(),
             turn_boundaries: None,
         }
@@ -1267,31 +1265,19 @@ fn run_loop(
                 if !is_read_only_call {
                     tools.take_diff();
                 }
-                let exec_start = Instant::now();
-                let res = tools.execute_classified(call);
-                let dur = exec_start.elapsed();
-                match limits.tool_timeout.filter(|t| dur > *t) {
-                    Some(t) => {
+                match tools.execute_classified(call) {
+                    Ok(output) => output,
+                    Err(err) => {
                         tool_ok = false;
-                        format!(
-                            "Error executing tool '{}': timed out after {:?}",
-                            call.name, t
-                        )
-                    }
-                    None => match res {
-                        Ok(output) => output,
-                        Err(err) => {
-                            tool_ok = false;
-                            if let (crate::tools::ToolError::ScopeRequired, Some(path)) =
-                                (&err, &edit_path)
-                            {
-                                scope_retries.insert(path.clone());
-                            } else {
-                                policy_rejected |= err.is_policy_denied();
-                            }
-                            format!("Error executing tool '{}': {}", call.name, err)
+                        if let (crate::tools::ToolError::ScopeRequired, Some(path)) =
+                            (&err, &edit_path)
+                        {
+                            scope_retries.insert(path.clone());
+                        } else {
+                            policy_rejected |= err.is_policy_denied();
                         }
-                    },
+                        format!("Error executing tool '{}': {}", call.name, err)
+                    }
                 }
             };
 
@@ -1647,15 +1633,7 @@ fn execute_read_batch(
                 if idx >= batch.len() {
                     break;
                 }
-                let call_start = Instant::now();
-                let mut res = tools.execute_classified(&batch[idx]);
-                let dur = call_start.elapsed();
-                if let Some(t) = limits.tool_timeout.filter(|t| dur > *t) {
-                    res = Err(crate::tools::ToolError::Execution(format!(
-                        "timed out after {:?}",
-                        t
-                    )));
-                }
+                let res = tools.execute_classified(&batch[idx]);
                 if let Ok(mut guard) = slots[idx].lock() {
                     *guard = Some(res);
                 }
