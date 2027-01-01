@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.26-draft
+REVISION       : 0.4.27-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -282,7 +282,7 @@ Stages, in order:
    - Strip variables starting with `AWS_` or `SSH_`.
    - Strip names equal to or ending in `_` plus `API_KEY`, `TOKEN`, `SECRET`, `PASSWORD`, or `PRIVATE_KEY`.
    - Dedicated process tree.
-   - Wall-clock watchdog, default 30 s.
+   - Wall-clock watchdog, default 30 s, or 600 s for `verification.test_command`. An explicit `sandbox.timeout_seconds` applies to both.
    - Abort kills the whole tree (SIGKILL or Job Object).
 
 ### 6.1 Honest Security Claims
@@ -472,7 +472,7 @@ Windows 11 native (x86_64) rules:
    - Report partial recovery per FR-3.5 if the file stays locked.
 4. **Process tree eradication**:
    - Win32 Job Objects with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
-   - When the 30 s watchdog trips or a command aborts, closing the handle kills all descendants without POSIX signals.
+   - When the watchdog trips or a command aborts, closing the handle kills all descendants without POSIX signals.
 
 #### 5. Pre-Command Workspace Snapshot & Post-Command Reconciliation
 
@@ -597,7 +597,7 @@ Rules:
     "strict_mode": false
   },
   "sandbox": {
-    "timeout_seconds": 30,
+    "timeout_seconds": 600,
     "linux_unshare_network": false
   }
 }

@@ -53,6 +53,8 @@ Handoff rules:
 - No live LLM runs (cost) unless the user says so.
 - ATSE-1006-FUTURE defines deferred work. This section covers current scope only.
 
+2027-01-01 · Provider defaults and effort: retired default models replaced, Claude 4.6+ gets `output_config.effort` (`tests/m20_anthropic.rs`), GPT-6 Luna tools run without reasoning (`tests/m39_adapter_adaptation.rs`), configured test command gets 600 s (PRD FR-4.3). Open: live check of each default model; GPT-6 reasoning with tools needs the Responses API.
+
 2027-01-01 · Module split (`src/approval/lexical/`, `src/credentials/`, `src/session/`, `src/tui/app/`, agent loop helpers), duplicate removal, and audit bug fixes with their review follow-ups. `fmt`, `clippy`, 857 tests pass on macOS. Open: completion gate still inline in `run_loop`; shell-guard quoting bypasses.
 
 2026-12-28 · Open low-severity fixes (config-dir shell access, `.git` writes, required tasks, nested shell scripts, keyring OAuth order, installer rollback copy, `/rollback` argument, modal overflow, `/export` redaction) and `cargo update` (ARCH §6.4; `tests/m2_guard.rs`, `m8_approval`, `m31_tasks`, `m42_sessions`). `fmt`, `clippy`, tests pass on macOS.

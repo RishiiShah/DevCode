@@ -20,6 +20,8 @@ pub struct MutationContext {
     pub(crate) prompt: ApprovalPrompt<Box<dyn BufRead + Send>, Box<dyn Write + Send>>,
     pub(crate) log: ToolLog,
     pub(crate) sandbox: crate::SandboxConfig,
+    /// The configured test command, which gets a longer default time limit.
+    pub(crate) test_command: Option<String>,
     pub(crate) processes: super::managed::ManagedProcesses,
     scope: ScopeContract,
     pub(crate) tasks: TaskTracker,
@@ -53,6 +55,7 @@ impl MutationContext {
             },
             log: ToolLog::new(),
             sandbox: Default::default(),
+            test_command: None,
             processes: Default::default(),
             last_diff: None,
             scope: ScopeContract::new(),
@@ -181,6 +184,7 @@ impl Tool for MutationTool {
             log,
             scope,
             sandbox,
+            test_command,
             last_diff,
             ..
         } = &mut *ctx;
@@ -189,12 +193,18 @@ impl Tool for MutationTool {
             Kind::Command => {
                 let args: CommandArgs = serde_json::from_str(arguments)
                     .map_err(|e| ToolError::Execution(format!("invalid arguments: {e}")))?;
+                let is_test_command = test_command.as_deref() == Some(args.command.as_str());
+                let timeout = sandbox.command_timeout_seconds(is_test_command);
+                let sandbox = crate::SandboxConfig {
+                    timeout_seconds: Some(timeout),
+                    ..sandbox.clone()
+                };
                 let result = execute_configured_command(
                     root,
                     &args.command,
                     session,
                     *step,
-                    sandbox,
+                    &sandbox,
                     prompt,
                     log,
                     Some(&self.cancel),
@@ -211,7 +221,7 @@ impl Tool for MutationTool {
                 );
                 if result.timed_out {
                     Err(ToolError::Execution(format!(
-                        "{output}\nCommand timed out and its process group was stopped. Start long-running servers in a separate terminal."
+                        "{output}\nTimed out after {timeout} s. The user can raise `sandbox.timeout_seconds` in .devcode.json. The process group was stopped. Start long-running servers in a separate terminal."
                     )))
                 } else if result.exit_code != Some(0) {
                     Err(ToolError::Execution(output))

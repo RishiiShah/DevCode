@@ -112,7 +112,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - CLI: `devcode [-C DIR] [--profile ask|plan|build] [PROMPT]`, `devcode rollback [--step N]`, `--version`, `--help`. Unimplemented bodies return "not implemented", exit 1.
 - `-C DIR` / `--cd DIR` selects the project directory before setup.
 - `PROMPT` `-` reads one UTF-8 prompt from stdin (1 MiB max; empty input exits 2).
-- `.devcode.json` loader: `verification.test_command`, `verification.test_globs`, `sandbox.timeout_seconds` (default 30). Unknown fields are an error naming the field; missing file gives defaults.
+- `.devcode.json` loader: `verification.test_command`, `verification.test_globs`, `sandbox.timeout_seconds` (default: PRD FR-4.3). Unknown fields are an error naming the field; missing file gives defaults.
 - Acceptance: `--version` exits 0; unknown flag exits 2; config tests for valid, missing, unknown field, wrong type.
 
 ### M2. Runtime guard (POSIX)

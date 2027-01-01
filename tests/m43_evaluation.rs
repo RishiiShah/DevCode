@@ -165,7 +165,7 @@ fn scripted_evaluation_suite() {
 fn failure_case(name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::default();
-    config.sandbox.timeout_seconds = 1;
+    config.sandbox.timeout_seconds = Some(1);
     let mut limits = LoopLimits::default();
     let action = match name {
         "command_timeout" => command("sleep 3"),

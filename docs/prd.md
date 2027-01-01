@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1001-PRD
-REVISION       : 0.4.7-draft
+REVISION       : 0.4.8-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Product Architecture Group
 OWNS           : Requirements (what): FR-1..6, NFR-1..9, Gates 1..8.
@@ -148,7 +148,7 @@ Answer: a CLI harness whose gate, not its chat, is the product.
   - Linux: `bwrap --unshare-net` is configurable.
   - macOS and Windows: children have standard socket access.
 - **FR-4.3 (Process Lifecycle)**:
-  - Run tool processes in an isolated process tree. POSIX uses a process group; Windows uses a Job Object. Apply a configurable watchdog timeout (default 30 s).
+  - Run tool processes in an isolated process tree. POSIX uses a process group; Windows uses a Job Object. Apply a configurable watchdog timeout (default 30 s; 600 s for the configured test command).
   - Abort terminates all children (`SIGKILL` on POSIX, job termination on Windows).
 
 ### FR-5: Orchestrated Security Auditing

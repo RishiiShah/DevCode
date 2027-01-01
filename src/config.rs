@@ -118,6 +118,8 @@ pub fn detect_test_command(root: &Path) -> Option<&'static str> {
 }
 
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
+/// A test suite, often with a cold build before it, needs longer than other commands.
+pub const DEFAULT_TEST_TIMEOUT_SECONDS: u64 = 600;
 
 pub fn default_test_globs() -> Vec<String> {
     vec![
@@ -126,10 +128,6 @@ pub fn default_test_globs() -> Vec<String> {
         "**/*.spec.*".to_string(),
         "**/test_*.*".to_string(),
     ]
-}
-
-fn default_timeout_seconds() -> u64 {
-    DEFAULT_TIMEOUT_SECONDS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -277,24 +275,26 @@ impl Default for VerificationConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxConfig {
-    #[serde(default = "default_timeout_seconds")]
-    pub timeout_seconds: u64,
+    /// Limit for every command. Unset: see `command_timeout_seconds`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
     #[serde(default)]
     pub workspace_write: bool,
     #[serde(default)]
     pub linux_unshare_network: bool,
 }
 
-impl Default for SandboxConfig {
-    fn default() -> Self {
-        Self {
-            timeout_seconds: default_timeout_seconds(),
-            workspace_write: false,
-            linux_unshare_network: false,
-        }
+impl SandboxConfig {
+    /// The configured limit, else a default that gives the configured test command more time.
+    pub fn command_timeout_seconds(&self, is_test_command: bool) -> u64 {
+        self.timeout_seconds.unwrap_or(if is_test_command {
+            DEFAULT_TEST_TIMEOUT_SECONDS
+        } else {
+            DEFAULT_TIMEOUT_SECONDS
+        })
     }
 }
 

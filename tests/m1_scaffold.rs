@@ -96,7 +96,12 @@ fn test_config_valid_file() {
     let cfg = load_config(dir.path()).expect("valid config should parse");
     assert_eq!(cfg.verification.test_command.as_deref(), Some("cargo test"));
     assert_eq!(cfg.verification.test_globs, vec!["custom_tests/**/*.rs"]);
-    assert_eq!(cfg.sandbox.timeout_seconds, 60);
+    // An explicit limit holds for the test command too.
+    assert_eq!(cfg.sandbox.command_timeout_seconds(false), 60);
+    assert_eq!(cfg.sandbox.command_timeout_seconds(true), 60);
+    let unset = Config::default().sandbox;
+    assert_eq!(unset.command_timeout_seconds(false), 30);
+    assert_eq!(unset.command_timeout_seconds(true), 600);
 }
 
 #[test]

@@ -59,12 +59,12 @@ Rollback does not cover gitignored files or very large files.
 Add to `.devcode.json` and start a new session:
 
 ```json
-{"sandbox": {"workspace_write": true, "timeout_seconds": 30}}
+{"sandbox": {"workspace_write": true, "timeout_seconds": 600}}
 ```
 
 This limits where shell commands can write. macOS uses `sandbox-exec`; Linux needs `bwrap`. On Linux `"linux_unshare_network": true` also cuts off the network. The workspace stays writable and host files stay readable. This does not contain untrusted code.
 
-Shell commands time out after 30 s by default. Long-running servers run as managed processes. To approve one exact server command for good, add it to user `settings.json`:
+Shell commands time out after 30 s by default, and the configured test command after 600 s. `timeout_seconds` sets one limit for both. Long-running servers run as managed processes. To approve one exact server command for good, add it to user `settings.json`:
 
 ```json
 {"approved_processes": {"/absolute/project/path": ["npm run dev"]}}

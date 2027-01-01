@@ -470,10 +470,11 @@ pub fn run_agent_with_config(
     config: &crate::config::Config,
 ) -> Result<LoopResult, ModelError> {
     if let Some(context) = &tools.context {
-        context
+        let mut context = context
             .lock()
-            .map_err(|err| ModelError::Other(err.to_string()))?
-            .sandbox = config.sandbox.clone();
+            .map_err(|err| ModelError::Other(err.to_string()))?;
+        context.sandbox = config.sandbox.clone();
+        context.test_command = config.verification.test_command.clone();
     }
     run_loop(
         profile,

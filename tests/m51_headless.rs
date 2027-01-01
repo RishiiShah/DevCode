@@ -718,6 +718,7 @@ fn session_honors_project_shell_timeout() {
     server.join().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("timed out: true"), "{stdout}");
+    assert!(stdout.contains("sandbox.timeout_seconds"), "{stdout}");
 }
 
 #[test]

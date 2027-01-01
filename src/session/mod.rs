@@ -571,7 +571,11 @@ impl Session {
             return Err("shell commands require build mode".into());
         }
         let context = self.tools.context.as_ref().ok_or("shell unavailable")?;
-        context.lock().map_err(|e| e.to_string())?.sandbox = self.config.sandbox.clone();
+        {
+            let mut context = context.lock().map_err(|e| e.to_string())?;
+            context.sandbox = self.config.sandbox.clone();
+            context.test_command = self.config.verification.test_command.clone();
+        }
         let clean = |text: String| {
             self.model()
                 .redact_sensitive(&text)
@@ -868,7 +872,7 @@ mod stream_enabled_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_path_buf();
         let mut config = Config::default();
-        config.sandbox.timeout_seconds = 1;
+        config.sandbox.timeout_seconds = Some(1);
         let prompt = approval::ApprovalPrompt::new(std::io::empty(), Vec::new(), false, true);
         let tools = tools::registry_with_context(tools::MutationContext::new(
             root.clone(),

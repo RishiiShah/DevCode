@@ -183,7 +183,7 @@ pub fn execute_guarded_command<R: BufRead, W: Write>(
     tool_log: &mut ToolLog,
 ) -> Result<CommandOutput, ExecutionError> {
     let sandbox = crate::SandboxConfig {
-        timeout_seconds: timeout_secs,
+        timeout_seconds: Some(timeout_secs),
         ..Default::default()
     };
     execute_configured_command(
@@ -229,7 +229,7 @@ pub(crate) fn execute_configured_command<R: BufRead, W: Write>(
 
     let mut command = sandbox.command(root, "sh").map_err(ExecutionError::Io)?;
     command.args(["-c", cmd_str]);
-    let timeout = Duration::from_secs(sandbox.timeout_seconds);
+    let timeout = Duration::from_secs(sandbox.command_timeout_seconds(false));
     if is_strictly_read_only_command(cmd_str) {
         let res = run_command(command, timeout, DEFAULT_OUT_CAP, cancel)
             .map_err(ExecutionError::Process)?;

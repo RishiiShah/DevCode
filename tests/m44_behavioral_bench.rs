@@ -547,7 +547,7 @@ fn h7i_behavioral_benchmark_80_scenarios() {
         );
         let timeout_cfg = Config {
             sandbox: devcode::config::SandboxConfig {
-                timeout_seconds: 1,
+                timeout_seconds: Some(1),
                 ..Default::default()
             },
             ..Default::default()
