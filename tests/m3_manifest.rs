@@ -726,3 +726,31 @@ fn a_rollback_to_a_step_does_not_block_the_next_rollback() {
     assert!(report.restored_paths.is_empty(), "{report:?}");
     assert_eq!(fs::read_to_string(root.join("other.txt")).unwrap(), "after");
 }
+
+#[test]
+fn a_repeated_rollback_to_a_step_stays_in_its_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let edit = |session: &str, step: usize, timestamp: u64| {
+        let name = format!("{session}.txt");
+        capture(root, session, step, &[Path::new(&name)]).unwrap();
+        fs::write(root.join(&name), format!("{step}")).unwrap();
+        let mut manifest = record_post(root, session, step).unwrap();
+        manifest.timestamp = timestamp;
+        devcode::manifest::record::save_manifest(root, &manifest).unwrap();
+    };
+    let start = 1_765_000_000_000;
+    edit("a", 1, start);
+    edit("b", 1, start + 1);
+    edit("b", 2, start + 2);
+    edit("a", 2, start + 3);
+    let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+
+    for _ in 0..2 {
+        devcode::manifest::rollback_latest(root, Some(2)).unwrap();
+        assert_eq!((read("a.txt"), read("b.txt")), ("1".into(), "2".into()));
+    }
+    devcode::manifest::rollback_latest(root, None).unwrap();
+    assert!(!root.join("a.txt").exists());
+    assert_eq!(read("b.txt"), "2");
+}

@@ -616,22 +616,20 @@ pub fn rollback_latest(
     let report = rollback_locked(root, latest_session, target_step)?;
     // The record of an undone step would conflict with every later rollback.
     prune_manifests_from(root, latest_session, target_step.unwrap_or(0))?;
-    if step_files(&manifests_dir.join(latest_session))?.is_empty() {
-        // An empty record keeps this session the latest one. Without it, a repeated rollback would
-        // undo the session before.
-        save_manifest(
-            root,
-            &StepManifest {
-                session_id: latest_session.clone(),
-                step_id: 0,
-                timestamp: *timestamp,
-                pre_state: Vec::new(),
-                post_state: Some(Vec::new()),
-                rollback: None,
-                unprotected: Vec::new(),
-            },
-        )?;
-    }
+    // An empty record keeps the time of the undone steps, so this session stays the latest one. Without
+    // it, a repeated rollback could undo another session.
+    save_manifest(
+        root,
+        &StepManifest {
+            session_id: latest_session.clone(),
+            step_id: target_step.unwrap_or(0),
+            timestamp: *timestamp,
+            pre_state: Vec::new(),
+            post_state: Some(Vec::new()),
+            rollback: None,
+            unprotected: Vec::new(),
+        },
+    )?;
     Ok(report)
 }
 
