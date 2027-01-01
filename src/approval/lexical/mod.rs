@@ -349,6 +349,15 @@ fn check_script(
                             "git checkout: can discard uncommitted work".to_string(),
                         );
                     }
+                    Some("switch")
+                        if words.iter().any(|w| {
+                            matches!(w.as_str(), "-f" | "--force" | "--discard-changes")
+                        }) =>
+                    {
+                        return CommandCheck::Ask(
+                            "git switch: can discard uncommitted work".to_string(),
+                        );
+                    }
                     Some("config") if git_config_writes(&words) => {
                         return CommandCheck::Ask(
                             "git config: can set commands that run later".to_string(),

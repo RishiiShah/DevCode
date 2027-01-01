@@ -480,7 +480,7 @@ Windows 11 native (x86_64) rules:
 **Command classes** (argv-parsed, then lexical analysis for shell strings):
 1. **Read-only allowlist** (`ls`, `cat`, `rg`, `git status`, `git diff`, `git log`): no snapshot. Any redirection, unknown flag, or pipe into a non-allowlisted command moves it to class 2.
 2. **Mutation-capable** (everything else, including build and test): snapshot before, reconcile after.
-3. **Destructive patterns** (`rm`, `mv`, `sed -i`, `git clean`) always route to the Policy Engine as ASK. So do `git checkout` of a path or with `--force`, `git restore`, `git reset --hard`, and `git stash`. This holds whatever the profile or prior approvals. The prompt states whether the target set lies inside the guard set.
+3. **Destructive patterns** (`rm`, `mv`, `sed -i`, `git clean`) always route to the Policy Engine as ASK. So do `git checkout` of a path or with `--force`, `git switch` with `--force` or `--discard-changes`, `git restore`, `git reset --hard`, and `git stash`. This holds whatever the profile or prior approvals. The prompt states whether the target set lies inside the guard set.
 
 **Guard set**:
 - Every non-ignored file in the workspace root, tracked or untracked, excluding `.devcode/`.

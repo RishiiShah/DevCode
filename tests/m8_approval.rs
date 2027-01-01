@@ -1228,6 +1228,9 @@ fn git_checkout_of_paths_needs_approval() {
         "git checkout '*.rs'",
         "git checkout :/",
         "git checkout -f main",
+        "git switch -f main",
+        "git switch --force main",
+        "git switch --discard-changes main",
     ] {
         assert!(matches!(check(cmd), CommandCheck::Ask(_)), "{cmd}");
     }
@@ -1237,6 +1240,7 @@ fn git_checkout_of_paths_needs_approval() {
         "git checkout v1.2.3",
         "git checkout -",
         "git switch main",
+        "git switch -c fix",
     ] {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
