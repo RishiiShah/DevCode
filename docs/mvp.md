@@ -192,7 +192,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 #### M4.1 Network resilience (DC-013)
 
 - **ID:** DC-013. **Priority:** P2. **Dependencies:** DC-012.
-- **Where:** `src/agent/{model,sse,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/config.rs`; frontend diagnostics in `src/{lib,main}.rs` and `src/tui/app.rs`.
+- **Where:** `src/agent/{model,sse,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/config.rs`; frontend diagnostics in `src/session/mod.rs`, `src/main.rs` and `src/tui/app.rs`.
 - **Change:** ARCH §7.5, reusing pooled `ureq::Agent`, existing backoff, and cancellation channels.
 - **Acceptance:** return a typed 401 once; never retry 501. HTTP retry caps terminate; dates and extreme headers are safe; partial output cannot replay. Retry, pacing, and receive waits obey the run deadline without cancelling the parent. Fallback is opt-in and bounded. It preserves earlier mutation outcomes, respects candidate context/capabilities, and identifies its model without borrowing primary pricing.
 - **Evidence:** `tests/m40_network_resilience.rs`, `agent::sse::retry_after_regression`; command receipts and limitations in RES-016; status in TODO §2.5.
@@ -200,7 +200,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 #### M4.2 End-to-end streaming (DC-014)
 
 - **ID:** DC-014. **Priority:** P2. **Dependencies:** DC-012, DC-013.
-- **Where:** `src/{lib,main}.rs`, `src/agent/{model,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/guard/interrupt.rs`, TUI progress handling.
+- **Where:** `src/session/mod.rs`, `src/main.rs`, `src/agent/{model,loop_runner,openai_compat,anthropic,code_assist}.rs`, `src/guard/interrupt.rs`, TUI progress handling.
 - **Change:** ARCH §7.6; direct prompt `-` reads stdin; `-C DIR` selects the project. Reuse the existing runtime and provider parsers.
 - **Acceptance:** Direct CLI and plain REPL flush text before response completion; final text prints once. `DEVCODE_STREAM=0` remains non-streaming; SIGINT cancels a stalled stream with exit 130. Tool preparation never exposes argument values or executes partial calls. Missing completion markers fail safely. A 5,000-chunk burst preserves output with bounded progress snapshots; stream timing is optional and measurable. `-C DIR` selects the project; `-` reads a multiline UTF-8 prompt from stdin; empty stdin exits 2.
 - **Evidence:** `tests/m41_plain_stream.rs`, `tests/m24_{stream_loop,openai_stream,anthropic_stream}.rs`, `tests/m25_code_assist.rs`; receipts/limits in RES-017; status in TODO §2.5.
@@ -208,7 +208,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 #### M4.3 Headless Automation (DC-018)
 
 - **ID:** DC-018. **Priority:** P3. **Dependencies:** DC-005, DC-014.
-- **Where:** `src/{cli,main,lib}.rs`, typed loop result/tool dispatch in `src/agent/` and `src/tools/`.
+- **Where:** `src/{cli,main}.rs`, `src/session/mod.rs`, typed loop result/tool dispatch in `src/agent/` and `src/tools/`.
 - **Change:** ARCH §7.7; reuse the unified runtime, explicit approval policy, and gate evidence.
 - **Acceptance:** mocked direct prompts produce JSON-only stdout and exactly one final record. Actual verification, unverified edits, policy rejection, ordinary failures, limits and cancellation have distinct tested outcomes. Setup failures remain structured. A missing resume ID cannot prompt. Destructive commands stay denied under `--yes`; unknown usage remains unknown.
 - **Evidence:** `tests/m51_headless.rs`; receipts/limitations in RES-018; status in TODO §2.5.
@@ -286,7 +286,7 @@ Tests: `tests/mN_*.rs`. Each task lists only what is not obvious from the spec o
 - Probe terminal background via OSC 11 (falling back to `COLORFGBG`) at TUI startup. Select `light` when appropriate and switch `syntect` to a light palette (`InspiredGitHub`). Emit sanitized OSC 8 hyperlinks for visible transcript links/URLs when no modal covers them. Support `DEVCODE_NOTIFY` (`bell`, `osc9`, `osc777`, `auto`) alerts on completion, failure, shell exit, and approval prompts.
 - Platform clipboard helpers run in a private process group. A deadline kills the group, including descendants that hold stdout open. Attachment encoding uses padded standard base64.
 - Only idle Build accepts `!COMMAND`. Execute with M2.1 and M8 protections, never send command or result to the model. Do not turn a busy shell request into steering input.
-- Evidence in RES-018, `src/tui/{osc,syntax,theme,view/mod,app,mod}.rs` and `src/lib.rs`.
+- Evidence in RES-018, `src/tui/{osc,syntax,theme,view/mod,app,mod}.rs` and `src/session/mod.rs`.
 
 ### M10–M11. Live-run fixes and test reporting
 

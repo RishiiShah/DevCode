@@ -1,6 +1,7 @@
 pub mod anthropic;
 pub(crate) mod capabilities;
 pub mod code_assist;
+pub(crate) mod factory;
 pub mod loop_runner;
 pub mod model;
 pub mod openai_compat;
