@@ -423,6 +423,13 @@ pub fn builtin_entry(id: &str) -> Option<ModelEntry> {
             max_output,
             caps(reasoning, SupportState::Supported),
         )
+    } else if id.contains("gpt-6") {
+        // The input limit: the 1,050,000-token window also holds the 128,000-token answer.
+        (
+            922_000,
+            128_000,
+            caps(SupportState::Supported, SupportState::Supported),
+        )
     } else if id.contains("gpt-5") {
         (
             400_000,

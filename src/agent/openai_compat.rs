@@ -103,6 +103,17 @@ impl OpenAiCompat {
         if self.config.model.starts_with("deepseek-reasoner") {
             extra.remove("reasoning_effort");
         }
+        // On Chat Completions these models take function tools only without reasoning, and their
+        // default effort is medium.
+        if body.get("tools").is_some()
+            && ["gpt-6-luna", "gpt-6-sol"]
+                .iter()
+                .any(|id| self.config.model.starts_with(id))
+        {
+            extra
+                .entry("reasoning_effort")
+                .or_insert_with(|| json!("none"));
+        }
         if let Some(object) = body.as_object_mut() {
             object.extend(extra);
         }

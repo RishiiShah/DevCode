@@ -508,21 +508,21 @@ pub const PRESETS: [Preset; 5] = [
         kind: ProviderKind::OpenaiCompat,
         base_url: "https://api.openai.com/v1",
         api_key_env: "OPENAI_API_KEY",
-        default_model: "gpt-4o",
+        default_model: "gpt-6-luna",
     },
     Preset {
         name: "anthropic",
         kind: ProviderKind::Anthropic,
         base_url: "https://api.anthropic.com",
         api_key_env: "ANTHROPIC_API_KEY",
-        default_model: "claude-sonnet-4-20250514",
+        default_model: "claude-sonnet-5-5",
     },
     Preset {
         name: "openrouter",
         kind: ProviderKind::OpenaiCompat,
         base_url: "https://openrouter.ai/api/v1",
         api_key_env: "OPENROUTER_API_KEY",
-        default_model: "anthropic/claude-sonnet-4",
+        default_model: "anthropic/claude-sonnet-5.5",
     },
 ];
 

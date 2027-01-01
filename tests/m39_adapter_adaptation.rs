@@ -252,6 +252,30 @@ fn deepseek_reasoner_preserves_reasoning_content_and_strips_unsupported_params()
 }
 
 #[test]
+fn default_openai_model_can_call_tools() {
+    let model = devcode::config::preset("openai").unwrap().default_model;
+    let body = |model: &str, req: &Request| {
+        OpenAiCompat::new(base_provider(
+            ProviderKind::OpenaiCompat,
+            "http://localhost".into(),
+            model,
+        ))
+        .unwrap()
+        .request_body(req)
+    };
+    // GPT-6 Luna answers a request with function tools only when reasoning is off.
+    assert_eq!(
+        body(model, &read_tool_request())["reasoning_effort"],
+        "none"
+    );
+    let mut no_tools = read_tool_request();
+    no_tools.tools.clear();
+    assert!(body(model, &no_tools).get("reasoning_effort").is_none());
+    let routed = body("openai/gpt-6-luna", &read_tool_request());
+    assert!(routed.get("reasoning_effort").is_none(), "{routed}");
+}
+
+#[test]
 fn anthropic_omits_incompatible_sampling_and_thinking_on_switch() {
     let mut cfg = base_provider(
         ProviderKind::Anthropic,
