@@ -293,9 +293,14 @@ fn rollback_locked(
                 {
                     replaced_by_folder.insert(&post.path);
                 } else if meta_opt.is_some() {
+                    let reason = if meta_opt.is_some_and(|meta| meta.is_dir()) {
+                        "a folder is in its place, and rollback cannot remove all of it"
+                    } else {
+                        "path was created externally since step completion"
+                    };
                     return Err(ManifestError::Conflict {
                         path: post.path.clone(),
-                        reason: "path was created externally since step completion".to_string(),
+                        reason: reason.to_string(),
                     });
                 }
             } else {

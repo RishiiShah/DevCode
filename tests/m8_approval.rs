@@ -2189,7 +2189,9 @@ fn a_replacing_folder_that_cannot_be_emptied_is_a_conflict_before_any_change() {
     chmod(0o755);
     let error = result.unwrap_err();
     assert!(
-        matches!(error, devcode::manifest::ManifestError::Conflict { .. }),
+        error
+            .to_string()
+            .contains("rollback cannot remove all of it"),
         "{error}"
     );
     for kept in ["foo/x", "foo/sub/y", "saved"] {
