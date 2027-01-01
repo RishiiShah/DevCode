@@ -2076,4 +2076,35 @@ fn a_quoted_parenthesis_does_not_end_arithmetic() {
     ] {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_script_named_like_a_reader_gets_a_snapshot() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("notes"), "before").unwrap();
+    let script = root.join("cat");
+    fs::write(&script, "#!/bin/sh\nprintf after > notes\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut step = 0;
+    let mut reconciled = |cmd: &str| {
+        step += 1;
+        let mut prompt = ApprovalPrompt::new(Cursor::new(b"yes\n"), Vec::new(), true, true);
+        let mut log = ToolLog::new();
+        execute_guarded_command(root, cmd, "reader", step, 10, &mut prompt, &mut log)
+            .unwrap()
+            .reconciled
+    };
+    assert!(reconciled("cat notes").is_none());
+    for cmd in [
+        "rg --hostname-bin=./cat after notes",
+        "rg --hostname-bin ./cat after notes",
+    ] {
+        assert!(reconciled(cmd).is_some(), "{cmd}");
+    }
+    assert!(reconciled("./cat notes").is_some());
+    assert_eq!(fs::read_to_string(root.join("notes")).unwrap(), "after");
+    devcode::manifest::rollback(root, "reader", None).unwrap();
+    assert_eq!(fs::read_to_string(root.join("notes")).unwrap(), "before");
 }

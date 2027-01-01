@@ -76,18 +76,16 @@ fn is_strictly_read_only_command(cmd: &str) -> bool {
         return false;
     }
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
-    let Some((first_raw, rest)) = parts.split_first() else {
+    let Some((first, rest)) = parts.split_first() else {
         return true;
     };
-    let first = Path::new(first_raw)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(first_raw);
-    match first {
+    // The whole word: a path such as `./cat` can name a workspace script.
+    match *first {
         "ls" | "cat" | "grep" | "head" | "tail" | "wc" | "pwd" | "echo" => true,
+        // These options run a program.
         "rg" => !rest
             .iter()
-            .any(|w| *w == "--pre" || w.starts_with("--pre=")),
+            .any(|w| matches!(w.split('=').next(), Some("--pre" | "--hostname-bin"))),
         "find" => !rest.iter().any(|w| {
             matches!(
                 *w,
