@@ -1,5 +1,5 @@
 use crate::manifest::blob::{hash_bytes, read_blob};
-use crate::manifest::record::{load_manifest, save_manifest, FileType, StepManifest};
+use crate::manifest::record::{load_manifest, save_manifest, FileType, PathRecord, StepManifest};
 use crate::manifest::ManifestError;
 use crate::platform::{set_mode, symlink};
 use std::collections::{BTreeSet, HashSet};
@@ -256,7 +256,10 @@ fn rollback_locked(
         }
     }
     let mut expected = std::collections::HashMap::new();
+    let mut created = HashSet::new();
+    let mut replaced_by_folder = HashSet::new();
     for m in &manifests {
+        created.extend(m.pre_state.iter().filter(|r| !r.exists).map(|r| &r.path));
         let post_records = match &m.post_state {
             Some(records) => records,
             None => return Err(ManifestError::IncompleteStepRecord { step_id: m.step_id }),
@@ -281,7 +284,15 @@ fn rollback_locked(
             let meta_opt = fs::symlink_metadata(&full_path).ok();
 
             if !post.exists {
-                if meta_opt.is_some() {
+                let was_file = |r: &PathRecord| {
+                    r.path == post.path && r.exists && r.file_type != Some(FileType::Dir)
+                };
+                if meta_opt.as_ref().is_some_and(|meta| meta.is_dir())
+                    && m.pre_state.iter().any(was_file)
+                    && holds_only(&full_path, &post.path, &created)
+                {
+                    replaced_by_folder.insert(&post.path);
+                } else if meta_opt.is_some() {
                     return Err(ManifestError::Conflict {
                         path: post.path.clone(),
                         reason: "path was created externally since step completion".to_string(),
@@ -351,11 +362,13 @@ fn rollback_locked(
                 &pre.path,
                 "invalid rollback path",
             )?;
-            if pre
-                .path
-                .ancestors()
-                .skip(1)
-                .any(|p| !p.as_os_str().is_empty() && non_dir_pre_paths.contains(p))
+            // A path that did not exist can be inside a folder that replaced a file.
+            if pre.exists
+                && pre
+                    .path
+                    .ancestors()
+                    .skip(1)
+                    .any(|p| !p.as_os_str().is_empty() && non_dir_pre_paths.contains(p))
             {
                 return Err(ManifestError::Conflict {
                     path: pre.path.clone(),
@@ -402,6 +415,15 @@ fn rollback_locked(
                     removed_paths.push(pre.path.clone());
                 }
             } else {
+                if replaced_by_folder.remove(&pre.path) {
+                    if let Err(source) = remove_empty_folders(&full_path) {
+                        return Err(ManifestError::PartialRecovery {
+                            restored: restored_paths,
+                            failed_path: pre.path.clone(),
+                            source,
+                        });
+                    }
+                }
                 if pre.file_type != Some(FileType::File) {
                     if let Some(parent) = full_path.parent() {
                         fs::create_dir_all(parent).map_err(ManifestError::Io)?;
@@ -520,6 +542,31 @@ fn rollback_locked(
         removed_paths,
         unprotected_paths: unprotected.into_iter().collect(),
     })
+}
+
+/// True when the folder at `dir` holds only files from `created` and the folders that lead to them.
+fn holds_only(dir: &Path, relative: &Path, created: &HashSet<&PathBuf>) -> bool {
+    let known = |entry: std::io::Result<fs::DirEntry>| -> std::io::Result<bool> {
+        let entry = entry?;
+        let path = relative.join(entry.file_name());
+        if !entry.file_type()?.is_dir() {
+            return Ok(created.contains(&path));
+        }
+        Ok(created.iter().any(|file| file.starts_with(&path))
+            && holds_only(&entry.path(), &path, created))
+    };
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|entry| known(entry).unwrap_or(false)))
+}
+
+/// Removes a folder tree without files. `remove_dir` refuses a folder that holds anything.
+fn remove_empty_folders(dir: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            remove_empty_folders(&entry.path())?;
+        }
+    }
+    fs::remove_dir(dir)
 }
 
 /// Finds the latest active session in the project's state manifests and rolls it back.

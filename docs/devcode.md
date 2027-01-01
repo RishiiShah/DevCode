@@ -124,6 +124,7 @@ Rollback triggers: `devcode rollback`, or gate failure rejection.
 2. **Created files**:
    - Remove only if absent before the step and still matching the recorded agent-created state.
    - Existing untracked files count as modified, not created.
+   - When a step replaced a file with a folder, remove the folder only if it holds nothing but files that the undone steps created. Otherwise report a conflict before any change.
 3. **Modified and deleted files**:
    - Restore exact pre-step bytes, file type, symlink target, and permissions from persisted records.
    - Never restore from `HEAD` or the staged index.

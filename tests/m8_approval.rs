@@ -2108,3 +2108,40 @@ fn a_workspace_script_named_like_a_reader_gets_a_snapshot() {
     devcode::manifest::rollback(root, "reader", None).unwrap();
     assert_eq!(fs::read_to_string(root.join("notes")).unwrap(), "before");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_replaced_a_file_is_rolled_back_only_when_the_step_made_all_of_it() {
+    let replace = |session: &str| {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("foo"), "original").unwrap();
+        fs::write(temp.path().join(".gitignore"), "*.log\n").unwrap();
+        let mut prompt = ApprovalPrompt::new(Cursor::new(b"yes\n"), Vec::new(), true, true);
+        let mut log = ToolLog::new();
+        let cmd = "mv foo saved && mkdir -p foo/sub && echo x > foo/x && echo y > foo/sub/y";
+        execute_guarded_command(temp.path(), cmd, session, 1, 10, &mut prompt, &mut log).unwrap();
+        assert!(temp.path().join("foo/sub/y").is_file());
+        temp
+    };
+
+    let temp = replace("folder");
+    devcode::manifest::rollback(temp.path(), "folder", None).unwrap();
+    assert_eq!(fs::read(temp.path().join("foo")).unwrap(), b"original");
+    assert!(!temp.path().join("saved").exists());
+
+    // Nothing may change when the folder holds something that the step did not record.
+    for extra in ["foo/mine", "foo/sub/debug.log", "foo/empty/"] {
+        let temp = replace("extra");
+        let path = temp.path().join(extra);
+        if extra.ends_with('/') {
+            fs::create_dir(&path).unwrap();
+        } else {
+            fs::write(&path, "keep").unwrap();
+        }
+        let error = devcode::manifest::rollback(temp.path(), "extra", None).unwrap_err();
+        assert!(error.to_string().contains("foo"), "{extra}: {error}");
+        for kept in [extra, "foo/x", "foo/sub/y", "saved"] {
+            assert!(temp.path().join(kept).exists(), "{extra}: {kept}");
+        }
+    }
+}
