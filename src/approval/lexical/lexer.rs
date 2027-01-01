@@ -617,7 +617,10 @@ pub(super) fn split_subcommands(script: &str) -> Vec<(String, bool)> {
     let bytes = script.as_bytes();
     let mut idx = 0;
     let mut quote_state: Option<u8> = None;
-    let mut escape_end = 0;
+    let mut escape_end = usize::MAX;
+    // `#` is no comment in `${...}`. After `)` it can be one, so the line is not joined.
+    let mut expansions = 0usize;
+    let mut maybe_comment = false;
 
     while idx < bytes.len() {
         let b = bytes[idx];
@@ -634,7 +637,14 @@ pub(super) fn split_subcommands(script: &str) -> Vec<(String, bool)> {
             continue;
         }
 
-        if b == b'\\' {
+        if expansions == 0 && escape_end != idx && starts_comment(bytes, idx) {
+            let end = find_byte(bytes, idx, b'\n');
+            current.extend_from_slice(&bytes[idx..end]);
+            idx = end;
+            continue;
+        }
+
+        if b == b'\\' && !(maybe_comment && bytes.get(idx + 1) == Some(&b'\n')) {
             current.extend(bytes[idx..].iter().take(2));
             idx += 2;
             escape_end = idx;
@@ -651,6 +661,7 @@ pub(super) fn split_subcommands(script: &str) -> Vec<(String, bool)> {
         let after_gt = current.ends_with(b">") && escape_end != idx;
 
         if b == b';' || b == b'\n' {
+            maybe_comment &= b != b'\n';
             if !current.trim_ascii().is_empty() {
                 subcmds.push((into_text(std::mem::take(&mut current)), false));
             }
@@ -703,6 +714,12 @@ pub(super) fn split_subcommands(script: &str) -> Vec<(String, bool)> {
             continue;
         }
 
+        match b {
+            b'{' if current.ends_with(b"$") && escape_end != idx => expansions += 1,
+            b'}' => expansions = expansions.saturating_sub(1),
+            b'#' if current.ends_with(b")") => maybe_comment = true,
+            _ => {}
+        }
         current.push(b);
         idx += 1;
     }

@@ -1826,3 +1826,27 @@ fn a_redirection_without_spaces_is_checked() {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
 }
+
+#[test]
+fn a_comment_does_not_hide_the_next_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "# note \\\nmv a b",
+        "ls # it's\nmv a b",
+        "(ls)# note \\\nmv a b",
+        "echo ${v# #}; mv a b",
+        "echo \\${ # it's\nmv a b",
+        "echo a\\ #; mv a b",
+        "echo \\\r\nmv a b",
+    ] {
+        assert!(
+            matches!(check(cmd), CommandCheck::Ask(_)),
+            "{cmd}: {:?}",
+            check(cmd)
+        );
+    }
+    let write = check("# note \\\necho x > .devcode/x");
+    assert!(matches!(write, CommandCheck::Denied(_)), "{write:?}");
+    assert_eq!(check("ls # it's; \"fine\"\nls"), CommandCheck::Allowed);
+}

@@ -46,6 +46,8 @@ fn check_script(
         return CommandCheck::Ask("too many nested scripts to check".into());
     }
     budget.set(budget.get() - 1);
+    // `sh` reads `\` before a CRLF as an escaped CR, so the next line is a command of its own.
+    let cmd = &cmd.replace("\\\r\n", "\\ \n");
     let check_nested = |script: &str| check_script(script, root, guard_set, budget);
     let mut verdict = CommandCheck::Allowed;
     let mut stripped = strip_heredocs(cmd);
