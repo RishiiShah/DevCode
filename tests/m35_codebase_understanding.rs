@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -11,7 +10,7 @@ use devcode::agent::{
 use devcode::approval::ApprovalPrompt;
 use devcode::config::Config;
 use devcode::profile::Profile;
-use devcode::tools::grep::{discover_dependencies, grep_search, grep_symbols};
+use devcode::tools::grep::grep_search;
 use devcode::tools::{registry_with_context, GrepTool, MutationContext, TOOL_OUTPUT_CAP};
 
 struct InspectModel {
@@ -94,14 +93,21 @@ fn symbol_lookup_and_dependency_discovery_find_defs_and_importers() {
     )
     .unwrap();
 
-    let sym = grep_symbols(root, "Invoice", None, Some(10)).unwrap();
+    let tool = GrepTool {
+        root: root.to_path_buf(),
+    };
+    let sym = tool
+        .execute(r#"{"pattern":"Invoice","mode":"symbol","max_results":10}"#)
+        .unwrap();
     let first_line = sym.lines().next().unwrap_or("");
     assert!(
         first_line.contains("src/billing.rs:3:") && first_line.contains("pub struct Invoice"),
         "symbol lookup must rank definition first:\n{sym}"
     );
 
-    let deps = discover_dependencies(root, Path::new("src/billing.rs"), None).unwrap();
+    let deps = tool
+        .execute(r#"{"pattern":"","path":"src/billing.rs","mode":"deps"}"#)
+        .unwrap();
     assert!(
         deps.contains("src/tax.rs") || deps.contains("crate::tax::calc_tax"),
         "{deps}"
@@ -116,15 +122,14 @@ fn symbol_lookup_and_dependency_discovery_find_defs_and_importers() {
     );
 
     fs::write(root.join("src/lib.rs"), "pub mod billing;\n").unwrap();
-    let deps = discover_dependencies(root, Path::new("src/billing.rs"), None).unwrap();
+    let deps = tool
+        .execute(r#"{"pattern":"","path":"src/billing.rs","mode":"deps"}"#)
+        .unwrap();
     assert!(
         deps.contains("src/lib.rs:1: pub mod billing;"),
         "public module declaration missing:\n{deps}"
     );
 
-    let tool = GrepTool {
-        root: root.to_path_buf(),
-    };
     let tool_sym = tool
         .execute(r#"{"pattern":"Invoice","mode":"symbol"}"#)
         .unwrap();

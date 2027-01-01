@@ -329,15 +329,6 @@ fn search_text(
 }
 
 /// Lightweight JIT symbol-aware lookup prioritizing definitions before call sites/references.
-pub fn grep_symbols(
-    root: &Path,
-    symbol: &str,
-    subpath: Option<&Path>,
-    max_results: Option<usize>,
-) -> Result<String, ToolError> {
-    search_symbols(root, symbol, subpath, 0, max_results, None)
-}
-
 fn search_symbols(
     root: &Path,
     symbol: &str,
@@ -700,15 +691,7 @@ fn with_skipped(output: String, skipped: usize) -> String {
 }
 
 /// Discovers direct forward imports/modules of `target` and reverse dependents in the workspace.
-pub fn discover_dependencies(
-    root: &Path,
-    target: &Path,
-    pattern_hint: Option<&str>,
-) -> Result<String, ToolError> {
-    discover_dependencies_cancellable(root, target, pattern_hint, None)
-}
-
-fn discover_dependencies_cancellable(
+fn discover_dependencies(
     root: &Path,
     target: &Path,
     pattern_hint: Option<&str>,
@@ -958,7 +941,7 @@ impl Tool for GrepTool {
             ),
             "deps" => {
                 let target = sub.unwrap_or_else(|| Path::new(&args.pattern));
-                discover_dependencies_cancellable(&self.root, target, Some(&args.pattern), cancel)
+                discover_dependencies(&self.root, target, Some(&args.pattern), cancel)
             }
             _ => search_text(
                 &self.root,

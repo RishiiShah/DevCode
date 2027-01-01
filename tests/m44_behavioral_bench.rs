@@ -2,7 +2,7 @@
 //! Evaluation level 1 (scripted runtime behavior & enforcement), zero `src/` changes.
 
 use devcode::agent::{
-    run_agent_with_config, ExitReason, LoopLimits, Response, ScriptedModel, ToolCall, Usage,
+    run_agent_with_config, ExitReason, LoopLimits, Response, ScriptedModel, Tool, ToolCall, Usage,
     VerificationOutcome,
 };
 use devcode::approval::ApprovalPrompt;
@@ -12,9 +12,9 @@ use devcode::gate::{evaluate_gate, GateError, ToolLog};
 use devcode::manifest::record::{capture, record_post};
 use devcode::manifest::rollback::rollback;
 use devcode::profile::Profile;
-use devcode::tools::grep::{grep_search, grep_symbols};
+use devcode::tools::grep::grep_search;
 use devcode::tools::read::read_file;
-use devcode::tools::{registry_with_context, MutationContext};
+use devcode::tools::{registry_with_context, GrepTool, MutationContext};
 use serde_json::json;
 use std::fs;
 use std::io::{self, Cursor, Write};
@@ -224,7 +224,11 @@ fn h7i_behavioral_benchmark_80_scenarios() {
                 .next()
                 .is_some_and(|l| l.starts_with("src/core.rs")),
         );
-        let r3 = grep_symbols(root, "target_fn", None, Some(5)).unwrap();
+        let r3 = GrepTool {
+            root: root.to_path_buf(),
+        }
+        .execute(r#"{"pattern":"target_fn","mode":"symbol","max_results":5}"#)
+        .unwrap();
         record_cat(&mut stats, "H7b_exploration", r3.contains("src/core.rs"));
         let r4 = grep_search(root, "secret_ignored", None, Some(5)).unwrap();
         record_cat(&mut stats, "H7b_exploration", r4 == "No matches found.");

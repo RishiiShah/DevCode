@@ -1,3 +1,4 @@
+use devcode::agent::Tool;
 use devcode::discipline::compaction::estimate_tokens;
 use devcode::tools::grep::grep_search;
 use serde_json::json;
@@ -548,9 +549,11 @@ fn h6c_path_and_multitoken_challenge_regressions() {
     assert!(bad.is_err(), "non-matching invalid regex must error");
 
     // Symbol mode must not fall back to path matching.
-    let sym =
-        devcode::tools::grep::grep_symbols(root, "packages/worker/src/handler", None, Some(5))
-            .unwrap();
+    let sym = devcode::tools::GrepTool {
+        root: root.to_path_buf(),
+    }
+    .execute(r#"{"pattern":"packages/worker/src/handler","mode":"symbol","max_results":5}"#)
+    .unwrap();
     assert_eq!(sym, "No matches found.");
 }
 

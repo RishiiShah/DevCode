@@ -3,8 +3,10 @@
 //! Default test runs 1K and 10K. Run the ignored 50K/100K test explicitly with:
 //! `cargo test --release --test m46_scaling_bench -- --ignored --nocapture`
 
+use devcode::agent::Tool;
 use devcode::manifest::snapshot::snapshot_guard_set;
-use devcode::tools::grep::{grep_search, grep_symbols};
+use devcode::tools::grep::grep_search;
+use devcode::tools::GrepTool;
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -91,11 +93,11 @@ fn run_tier(file_count: usize, trials: usize, include_snapshot: bool) -> serde_j
             .unwrap()
             .len()
     });
-    let sym = measure_search(trials, || {
-        grep_symbols(dir.path(), &symbol, None, Some(10))
-            .unwrap()
-            .len()
-    });
+    let grep = GrepTool {
+        root: dir.path().to_path_buf(),
+    };
+    let symbol_args = json!({"pattern": symbol, "mode": "symbol", "max_results": 10}).to_string();
+    let sym = measure_search(trials, || grep.execute(&symbol_args).unwrap().len());
     let path_res = measure_search(trials, || {
         grep_search(dir.path(), &path_query, None, Some(10))
             .unwrap()
