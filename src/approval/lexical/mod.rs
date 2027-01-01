@@ -351,7 +351,12 @@ fn check_script(
                     }
                     Some("switch")
                         if words.iter().any(|w| {
-                            matches!(w.as_str(), "-f" | "--force" | "--discard-changes")
+                            // The text after `c` or `C` in a cluster is a branch name.
+                            let flags = w.split(['c', 'C']).next().unwrap_or_default();
+                            matches!(w.as_str(), "--force" | "--discard-changes")
+                                || flags.starts_with('-')
+                                    && !flags.starts_with("--")
+                                    && flags.contains('f')
                         }) =>
                     {
                         return CommandCheck::Ask(

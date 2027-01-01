@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1001-PRD
-REVISION       : 0.4.6-draft
+REVISION       : 0.4.7-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Product Architecture Group
 OWNS           : Requirements (what): FR-1..6, NFR-1..9, Gates 1..8.
@@ -111,7 +111,7 @@ Answer: a CLI harness whose gate, not its chat, is the product.
     - Afterwards record created, modified, and deleted paths.
     - Rollback restores shell-changed guard-set paths under the FR-3.4 preflight (ARCH §6.4.5).
   - Destructive patterns always require user approval: `rm`, `mv`, `sed -i`, `git clean`.
-    - The list also covers `git checkout` of a path or with `--force`, `git restore`, `git reset --hard`, `git stash`.
+    - The list also covers `git checkout` of a path or with `--force`, `git switch` with `--force` or `--discard-changes`, `git restore`, `git reset --hard`, `git stash`.
   - If the guard set exceeds its budget or a file is unreadable, block the command.
     - Only explicit user approval may run it without rollback protection.
     - Record `OVERRIDE_NO_SNAPSHOT` with the unprotected paths in the audit log.
