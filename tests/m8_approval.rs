@@ -2146,3 +2146,24 @@ fn a_folder_that_replaced_a_file_is_rolled_back_only_when_the_step_made_all_of_i
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_brace_expansion_that_can_hide_an_option_gets_a_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("victim"), "original").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b"yes\n"), Vec::new(), true, true);
+    let output = execute_guarded_command(
+        temp.path(),
+        "find . -name victim -{delete,print}",
+        "brace",
+        1,
+        10,
+        &mut prompt,
+        &mut ToolLog::new(),
+    )
+    .unwrap();
+    assert!(output.reconciled.is_some());
+    devcode::manifest::rollback(temp.path(), "brace", None).unwrap();
+    assert_eq!(fs::read(temp.path().join("victim")).unwrap(), b"original");
+}

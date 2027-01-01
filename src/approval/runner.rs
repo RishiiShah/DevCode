@@ -71,10 +71,24 @@ fn is_strictly_read_only_command(cmd: &str) -> bool {
     if trimmed.chars().any(|c| {
         matches!(
             c,
-            ';' | '&' | '|' | '`' | '$' | '(' | ')' | '>' | '<' | '\n' | '\r' | '\'' | '"' | '\\'
+            ';' | '&'
+                | '|'
+                | '`'
+                | '$'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | '>'
+                | '<'
+                | '\n'
+                | '\r'
+                | '\''
+                | '"'
+                | '\\'
         )
     }) {
-        // Quotes and backslashes can hide mutating flags from the whitespace tokenizer.
+        // Quotes, backslashes and braces can hide mutating flags from the whitespace tokenizer.
         return false;
     }
     let parts: Vec<&str> = trimmed.split_whitespace().collect();
