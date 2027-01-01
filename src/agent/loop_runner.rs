@@ -1,5 +1,6 @@
 pub use super::request::retry_backoff;
 
+use super::completion::{CompletionGate, CompletionStep};
 use super::observation::{age_tool_outputs, record_tool_observation, state_hash, ActiveRead};
 use super::progress::{ProgressOutcome, ProgressTracker};
 use super::request::{
@@ -190,20 +191,6 @@ fn compact_history(
     )
     .map_err(ModelError::Other)?;
     Ok(())
-}
-
-fn compute_diff_sha(changes: &[(std::path::PathBuf, String, String)]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    for (path, old, new) in changes {
-        hasher.update(path.to_string_lossy().as_bytes());
-        hasher.update([0]);
-        hasher.update(old.as_bytes());
-        hasher.update([0]);
-        hasher.update(new.as_bytes());
-        hasher.update([0]);
-    }
-    format!("{:x}", hasher.finalize())
 }
 
 /// Cloneable callback wrapper so `LoopLimits` keeps `Debug` and `Clone`.
@@ -494,18 +481,12 @@ fn run_loop(
     limits: &LoopLimits,
     context: Option<(&std::path::Path, &crate::config::Config)>,
 ) -> Result<LoopResult, ModelError> {
-    let mut verification = None;
     if let Some((root, _)) = context {
         if let Err(err) = crate::gate::verify_audit_chain(root) {
             return Err(ModelError::Other(err.to_string()));
         }
     }
-    let mut verification_outcome = if matches!(profile, Profile::Ask | Profile::Plan) {
-        VerificationOutcome::NotApplicable
-    } else {
-        VerificationOutcome::Unverified
-    };
-    let mut policy_rejected = false;
+    let mut gate = CompletionGate::new(profile);
     let mut scope_retries = std::collections::HashSet::new();
     let mut retried_scope = false;
     let mut no_progress = None;
@@ -533,10 +514,6 @@ fn run_loop(
     let mut consecutive_format_errors = 0;
     let mut total_format_errors = 0usize;
     let max_total_format_errors = limits.max_consecutive_format_errors.saturating_mul(3);
-    let mut task_nudges = 0usize;
-    let mut gate_nudges = 0usize;
-    let mut completion_nudges = 0usize;
-    let mut declared_scope = false;
     let start_time = Instant::now();
     let mut last_compaction_step: Option<usize> = None;
     // As the provider counted them, which can be more than the estimate.
@@ -603,7 +580,7 @@ fn run_loop(
             );
             limits.emit(ProgressEvent::Assistant { text: text.clone() });
             messages.push(Message::assistant(text, vec![]));
-            verification_outcome = VerificationOutcome::NotApplicable;
+            gate.outcome = VerificationOutcome::NotApplicable;
             break ExitReason::Completed;
         }
         if budget_exceeded(&effective_budget, &limits.initial_usage, &run_usage) {
@@ -927,185 +904,14 @@ fn run_loop(
                 continue 'agent;
             }
             if profile == Profile::Build {
-                let task_list = tools
-                    .task_tracker()
-                    .map(|t| t.snapshot())
-                    .unwrap_or_default();
-                let unfinished = task_list.unfinished_required();
-                if !unfinished.is_empty() {
-                    let details = unfinished
-                        .iter()
-                        .map(|t| format!("- {} ({}): {}", t.id, t.status.as_str(), t.title))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if task_nudges < 2 {
-                        task_nudges += 1;
-                        verification = Some(format!(
-                            "Verification Summary: UNVERIFIED. Unfinished required tasks:\n{details}"
-                        ));
-                        let msg = Message::nudge(format!(
-                            "Unfinished required tasks remain:\n{details}\nComplete them or update task status before finishing."
-                        ));
+                match gate.check(tools, limits, context)? {
+                    CompletionStep::Nudge(text) => {
+                        let msg = Message::nudge(text);
                         full_messages.push(msg.clone());
                         messages.push(msg);
                         continue;
                     }
-                    verification = Some(format!(
-                        "Verification Summary: UNVERIFIED. Unfinished required tasks:\n{details}"
-                    ));
-                    break ExitReason::VerificationFailed;
-                }
-                if let Some((root, config)) = context {
-                    let process_changes = tools.check_process_dependencies();
-                    let mut state = crate::agent::session::session_state(tools)?;
-                    for change in process_changes.iter().flatten() {
-                        if !state.changes.iter().any(|(path, ..)| *path == change.0) {
-                            state.changes.push(change.clone());
-                        }
-                    }
-                    if let Some((task, cmd)) =
-                        task_list
-                            .required_verifications()
-                            .into_iter()
-                            .find(|(_, cmd)| {
-                                state.log.check_status_for_command(cmd)
-                                    != crate::gate::CheckStatus::Fresh
-                                    && !(limits.skip_tests
-                                        && config.verification.test_command.as_deref() == Some(cmd))
-                            })
-                    {
-                        let reason = format!(
-                            "Task '{}' requires fresh verification command '{}'. Run it before finishing.",
-                            task.id, cmd
-                        );
-                        verification = Some(format!("Verification Summary: UNVERIFIED. {reason}"));
-                        if task_nudges < 2 {
-                            task_nudges += 1;
-                            let msg = Message::nudge(format!("Verification blocked: {reason}"));
-                            full_messages.push(msg.clone());
-                            messages.push(msg);
-                            continue;
-                        }
-                        break ExitReason::VerificationFailed;
-                    }
-                    if !policy_rejected
-                        && declared_scope
-                        && !has_meaningful_changes(root, &state.changes)
-                        && !state.missing_snapshot
-                    {
-                        let reason = "Scope was declared, but no files changed. Apply the requested edit before finishing.";
-                        verification = Some(format!("Verification Summary: INCOMPLETE. {reason}"));
-                        if completion_nudges < 2 {
-                            completion_nudges += 1;
-                            let msg = Message::nudge(format!("Completion blocked: {reason}"));
-                            full_messages.push(msg.clone());
-                            messages.push(msg);
-                            continue;
-                        }
-                        break ExitReason::Incomplete;
-                    }
-                    let mut tests_bypassed = false;
-                    if let Some(hash) = &state.log.test_workspace_hash {
-                        if config
-                            .verification
-                            .test_command
-                            .as_deref()
-                            .is_some_and(|cmd| {
-                                state.log.check_status_for_command(cmd)
-                                    == crate::gate::CheckStatus::Fresh
-                            })
-                            && *hash != crate::agent::session::workspace_hash(root)?
-                        {
-                            if !limits.skip_tests {
-                                let reason = format!(
-                                    "Workspace changed since the test command ran. Run `{}` again.",
-                                    config.verification.test_command.as_deref().unwrap()
-                                );
-                                verification = Some(format!("Verification Summary: {}", reason));
-                                if gate_nudges < 2 {
-                                    gate_nudges += 1;
-                                    let msg = Message::nudge(&reason);
-                                    full_messages.push(msg.clone());
-                                    messages.push(msg);
-                                    continue;
-                                }
-                                break ExitReason::VerificationFailed;
-                            }
-                            tests_bypassed = true;
-                        }
-                    }
-                    let diff_sha = compute_diff_sha(&state.changes);
-                    let evaluate = |skip_tests| {
-                        if let Err(reason) = &process_changes {
-                            return Err(crate::gate::GateError::Io(std::io::Error::other(
-                                reason.clone(),
-                            )));
-                        }
-                        crate::gate::evaluate_gate(
-                            root,
-                            config,
-                            &state.log,
-                            &state.changes,
-                            skip_tests,
-                            None,
-                            &diff_sha,
-                        )
-                    };
-                    let mut gate = evaluate(tests_bypassed);
-                    // The bypass covers only test evidence; other refusals occur again.
-                    if gate.is_err() && limits.skip_tests && !tests_bypassed {
-                        tests_bypassed = true;
-                        gate = evaluate(true);
-                    }
-                    match gate {
-                        Ok(summary) => {
-                            let has_meaningful_changes =
-                                has_meaningful_changes(root, &state.changes);
-                            verification_outcome = if !has_meaningful_changes {
-                                VerificationOutcome::NotApplicable
-                            } else if tests_bypassed {
-                                VerificationOutcome::Unverified
-                            } else {
-                                VerificationOutcome::Verified
-                            };
-                            verification = Some(if tests_bypassed && has_meaningful_changes {
-                                format!("Verification Summary: UNVERIFIED. Tests bypassed by --skip-tests (recorded in the audit log).\n{summary}")
-                            } else {
-                                summary.to_string()
-                            });
-                        }
-                        // No test command configured: the model cannot satisfy the gate, so
-                        // finish honestly as unverified instead of looping until the step limit.
-                        Err(e @ crate::gate::GateError::TestCommandNotRun)
-                            if config.verification.test_command.is_none() =>
-                        {
-                            verification = Some(format!(
-                                "Verification Summary: UNVERIFIED. {}",
-                                e.guidance(root, None)
-                            ));
-                        }
-                        Err(e) => {
-                            if matches!(
-                                &e,
-                                crate::gate::GateError::SuspiciousTestChange(_)
-                                    | crate::gate::GateError::PolicyTampering(_)
-                                    | crate::gate::GateError::UnapprovedDependency(_)
-                            ) {
-                                policy_rejected = true;
-                            }
-                            let reason =
-                                e.guidance(root, config.verification.test_command.as_deref());
-                            verification = Some(format!("Verification Summary: {reason}"));
-                            if gate_nudges < 2 {
-                                gate_nudges += 1;
-                                let msg = Message::nudge(format!("Verification blocked: {reason}"));
-                                full_messages.push(msg.clone());
-                                messages.push(msg);
-                                continue;
-                            }
-                            break ExitReason::VerificationFailed;
-                        }
-                    }
+                    CompletionStep::Exit(reason) => break reason,
                 }
             }
             break ExitReason::Completed;
@@ -1165,7 +971,7 @@ fn run_loop(
                         let (tool_ok, observation) = match res {
                             Ok(output) => (true, output),
                             Err(err) => {
-                                policy_rejected |= err.is_policy_denied();
+                                gate.policy_rejected |= err.is_policy_denied();
                                 (
                                     false,
                                     format!("Error executing tool '{}': {}", call.name, err),
@@ -1253,7 +1059,7 @@ fn run_loop(
             let mut tool_ok = true;
             let observation = if !profile.is_tool_allowed(&call.name) {
                 tool_ok = false;
-                policy_rejected = true;
+                gate.policy_rejected = true;
                 format!(
                     "tool '{}' is disabled in '{}' profile",
                     call.name,
@@ -1278,7 +1084,7 @@ fn run_loop(
                         {
                             scope_retries.insert(path.clone());
                         } else {
-                            policy_rejected |= err.is_policy_denied();
+                            gate.policy_rejected |= err.is_policy_denied();
                         }
                         format!("Error executing tool '{}': {}", call.name, err)
                     }
@@ -1287,7 +1093,7 @@ fn run_loop(
 
             let observation = model.redact_sensitive(&observation);
             if tool_ok && call.name == "declare_scope" {
-                declared_scope = true;
+                gate.declared_scope = true;
             }
             let diff = if is_read_only_call {
                 None
@@ -1344,7 +1150,7 @@ fn run_loop(
                             .skip(edits_before)
                             .any(|e| e.kind == crate::gate::ToolKind::FileEdit)
                         {
-                            if tool_ok && declared_scope {
+                            if tool_ok && gate.declared_scope {
                                 retried_scope |= scope_retries.remove(&path);
                             }
                             if let Some(hash) = before {
@@ -1478,24 +1284,14 @@ fn run_loop(
         messages,
         full_messages: (compacted_in_run || tool_output_bounded).then_some(full_messages),
         summary: Some(summary),
-        verification,
-        verification_outcome,
-        policy_rejected: policy_rejected
+        verification: gate.verification,
+        verification_outcome: gate.outcome,
+        policy_rejected: gate.policy_rejected
             || !scope_retries.is_empty()
-            || (retried_scope && verification_outcome != VerificationOutcome::Verified),
+            || (retried_scope && gate.outcome != VerificationOutcome::Verified),
         no_progress,
         fallback_models: used_fallback_models,
     })
-}
-
-fn has_meaningful_changes(
-    root: &std::path::Path,
-    changes: &[(std::path::PathBuf, String, String)],
-) -> bool {
-    let artifacts = crate::gate::ArtifactFilter::new(root);
-    changes
-        .iter()
-        .any(|(path, _, _)| !artifacts.is_artifact(path))
 }
 
 fn estimate_response_output_tokens(response: &crate::agent::model::Response) -> u64 {
@@ -1622,32 +1418,5 @@ pub(crate) fn close_dangling_tool_calls(messages: &mut Vec<Message>) {
         .collect();
     for id in missing {
         messages.push(Message::tool("Error: not run (the turn stopped)", id));
-    }
-}
-
-#[cfg(test)]
-mod verification_outcome_tests {
-    use super::has_meaningful_changes;
-    use std::path::PathBuf;
-
-    #[test]
-    fn generated_artifacts_do_not_count_as_verified_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!has_meaningful_changes(
-            dir.path(),
-            &[(
-                PathBuf::from("__pycache__/module.pyc"),
-                String::new(),
-                "compiled".into(),
-            )]
-        ));
-        assert!(has_meaningful_changes(
-            dir.path(),
-            &[(
-                PathBuf::from("src/main.rs"),
-                String::new(),
-                "fn main() {}".into(),
-            )]
-        ));
     }
 }
