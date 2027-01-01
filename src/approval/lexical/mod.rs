@@ -53,6 +53,10 @@ fn check_script(
     let Some((mut stripped, mut nested)) = split_heredocs(cmd) else {
         return CommandCheck::Ask("too many heredocs without an end to check".into());
     };
+    // After the `)` of a subshell `#` starts a comment, but not after the one of `$(...)`. Check both.
+    if cmd.contains(")#") {
+        nested.push(cmd.replace(")#", ") #"));
+    }
     if stripped.contains("$'") {
         // A shell without `$'...'`, such as `dash`, ends the string at `\'`. Check that reading too.
         if stripped.contains("\\'") {

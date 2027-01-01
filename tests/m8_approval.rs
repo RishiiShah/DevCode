@@ -1937,3 +1937,27 @@ fn a_joined_line_after_a_heredoc_operator_is_not_its_body() {
         );
     }
 }
+
+#[test]
+fn a_comment_right_after_a_parenthesis_does_not_hide_the_next_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "(ls)# it's\nrm -rf .devcode\necho \"don't\"",
+        "(ls)# <<E\nrm -rf .devcode\nE",
+        "echo $(ls)#'a\n'; rm -rf .devcode",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Denied(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in [
+        "echo $(ls)#1 \"(a)#b\"",
+        "(ls)# it's fine\nls",
+        "sed 's/(a)#/b/' f",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
+}
