@@ -2076,6 +2076,7 @@ fn a_quoted_parenthesis_does_not_end_arithmetic() {
     ] {
         assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
     }
+}
 
 #[cfg(unix)]
 #[test]
