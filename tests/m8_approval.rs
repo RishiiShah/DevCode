@@ -1868,6 +1868,7 @@ fn odd_heredoc_and_parenthesis_input_is_checked_in_bounded_time() {
         ("(".repeat(100_000), false),
         ("(( ".repeat(30_000), false),
         ("\"$((".repeat(20_000), true),
+        ("\"$(<<a ".repeat(2_000), true),
         (heredocs("cat <<aN\n"), true),
         (heredocs("bash <<aN\n"), true),
         (heredocs("cat <<aN; "), true),
@@ -2199,4 +2200,38 @@ fn a_replacing_folder_that_cannot_be_emptied_is_a_conflict_before_any_change() {
     }
     devcode::manifest::rollback(root, "locked", None).unwrap();
     assert_eq!(fs::read(root.join("foo")).unwrap(), b"original");
+}
+
+#[test]
+fn a_quote_over_several_lines_does_not_hide_a_heredoc() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |cmd: &str| check_shell_command(cmd, dir.path(), &[]);
+    for cmd in [
+        "echo \"a\nb\"; cat <<E\nit's\nE\nrm -rf .devcode\necho \"don't\"",
+        "echo 'a\nb'; cat <<E\nit's\nE\nrm -rf .devcode\necho \"don't\"",
+        "echo 'a\n<<E'\nrm -rf .devcode\n'E\n'",
+        "cat <<E \"a\nb\"\nit's\nE\nrm -rf .devcode\necho \"don't\"",
+        "x=\"$(cat <<'E'\n\"\nE\n)\"\nrm -rf .devcode\n#\"",
+        "x=\"$(echo '\"')\"\nrm -rf .devcode\n#\"'",
+        "x=\"$(\ncat <<'E'\n\"\nE\n)\"\nrm -rf .devcode\n#\"",
+        "x=\"$(\ncat <<'E'\n\"\nE\n)\"; cat <<F\nit's\nF\nrm -rf .devcode\necho \"don't\"",
+        "echo \"$(ls\necho 'x\"y')\"; cat <<E\nit's\nE\nrm -rf .devcode\necho \"don't\"",
+        "echo \"$$(\"\nrm -rf .devcode\n#\"",
+    ] {
+        let verdict = check(cmd);
+        assert!(
+            matches!(verdict, CommandCheck::Denied(_)),
+            "{cmd}: {verdict:?}"
+        );
+    }
+    for cmd in [
+        "git commit -m \"$(\ncat <<'EOF'\nuse 5\" pipe; rm x\nEOF\n)\"",
+        "git commit -m \"$(cat <<'EOF'\nuse 5\" pipe; rm x\nEOF\n)\"",
+        "git commit -m \"fix\n\nit's (a) <<E thing\" && git push",
+        "python3 -c \"\nx = 'a'\nprint(1 << 2)\n\"\nls",
+        "git commit -m \"$(\ncat <<'EOF'\nit's; rm x\nEOF\n)\"",
+        "git commit -m \"a\nb\" && cat > f <<'EOF'\nrm it's\nEOF\nls",
+    ] {
+        assert_eq!(check(cmd), CommandCheck::Allowed, "{cmd}");
+    }
 }

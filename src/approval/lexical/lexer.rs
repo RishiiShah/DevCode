@@ -67,7 +67,7 @@ fn closing_parens(bytes: &[u8]) -> Vec<usize> {
 /// Returns the script without its heredocs, and the scripts that the heredocs hold: a body that
 /// feeds a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`, so destructive
 /// commands hidden in `bash <<'EOF' ... EOF` are still scanned, and the substitutions that the shell
-/// runs in every other body. Returns `None` above `MAX_UNTERMINATED`. Sets `unclear` when
+/// runs in every other body and in double quotes. Returns `None` above `MAX_UNTERMINATED`. Sets `unclear` when
 /// shells can read a `<<` in two ways.
 pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String, Vec<String>)> {
     let script = script.replace("\r\n", "\n");
@@ -79,7 +79,8 @@ pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String
     let mut open = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
-        let (cleaned, heredocs, next) = extract_heredocs(bytes, i, &closers, &mut open, unclear);
+        let (cleaned, heredocs, next) =
+            extract_heredocs(bytes, i, &closers, &mut open, &mut bodies, unclear);
         i = next;
         let invokes_shell = !heredocs.is_empty()
             && cleaned.split([';', '|', '&']).any(|seg| {
@@ -120,13 +121,15 @@ pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String
 }
 
 /// Returns the line that starts at `idx` without its heredocs, the heredocs, and the index of the
-/// next line. `closers` holds the result of `closing_parens`. `open` holds the open parentheses:
-/// `(`, or for `$(` a `$`, or a `"` when it is in double quotes.
+/// next line. A quoted line break does not end the line. `closers` holds the result of
+/// `closing_parens`. `open` holds the open parentheses: `(`, or for `$(` a `$`. The scripts of the
+/// double-quoted `$(...)` go to `substitutions`.
 fn extract_heredocs(
     bytes: &[u8],
     mut idx: usize,
     closers: &[usize],
     open: &mut Vec<u8>,
+    substitutions: &mut Vec<String>,
     unclear: &mut bool,
 ) -> (String, Vec<Heredoc>, usize) {
     let mut cleaned = Vec::new();
@@ -138,25 +141,34 @@ fn extract_heredocs(
 
     while idx < bytes.len() {
         let b = bytes[idx];
-        if b == b'\n' {
-            idx += 1;
-            break;
-        }
         let escapes = b == b'\\' && idx + 1 < bytes.len();
         if let Some(q) = quote_state {
+            if q == b'"' && bytes[idx..].starts_with(b"$(") {
+                // Its quotes are apart from the outer ones, so the outer text keeps none of them.
+                let end = substitution_end(bytes, idx + 2, unclear);
+                let body = &bytes[idx + 2..end];
+                substitutions.push(into_text(body.to_vec()));
+                cleaned.extend_from_slice(b"$(");
+                cleaned.extend(body.iter().filter(|b| !b"\"\\`".contains(b)));
+                idx = end;
+                continue;
+            }
             cleaned.push(b);
-            if escapes && (q == b'"' || ansi_c) {
+            // `$$` is the process ID, so a `(` after it is text.
+            let pid = q == b'"' && bytes[idx..].starts_with(b"$$");
+            if pid || escapes && (q == b'"' || ansi_c) {
                 idx += 1;
                 cleaned.push(bytes[idx]);
             } else if b == q {
                 quote_state = None;
-            } else if q == b'"' && b == b'(' && cleaned.ends_with(b"$(") {
-                open.push(b'"');
-            } else if q == b'"' && b == b')' && open.last() == Some(&b'"') {
-                open.pop();
             }
             idx += 1;
             continue;
+        }
+
+        if b == b'\n' {
+            idx += 1;
+            break;
         }
 
         if escapes {
@@ -219,63 +231,10 @@ fn extract_heredocs(
                 continue;
             }
 
-            idx += 2;
-            let mut strip_tabs = false;
-            if idx < bytes.len() && bytes[idx] == b'-' {
-                strip_tabs = true;
-                idx += 1;
-            }
-
-            while idx < bytes.len() && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
-                idx += 1;
-            }
-
-            let mut delim = Vec::new();
-            // A quote or a backslash in the delimiter makes the body literal text.
-            let mut literal = false;
-            if idx < bytes.len() && (bytes[idx] == b'\'' || bytes[idx] == b'"') {
-                literal = true;
-                let delim_quote = bytes[idx];
-                idx += 1;
-                while idx < bytes.len() && bytes[idx] != b'\n' && bytes[idx] != delim_quote {
-                    delim.push(bytes[idx]);
-                    idx += 1;
-                }
-                if idx < bytes.len() {
-                    idx += 1;
-                }
-            } else {
-                while idx < bytes.len() {
-                    let mut c = bytes[idx];
-                    if b" \t\n;|&><)(".contains(&c) {
-                        break;
-                    }
-                    if bytes[idx..].starts_with(b"\\\n") {
-                        idx += 2;
-                        continue;
-                    }
-                    let escaped = c == b'\\' && idx + 1 < bytes.len();
-                    if escaped {
-                        idx += 1;
-                        c = bytes[idx];
-                    }
-                    if escaped || matches!(c, b'\'' | b'"') {
-                        literal = true;
-                    }
-                    if escaped || !matches!(c, b'\'' | b'"') {
-                        delim.push(c);
-                    }
-                    idx += 1;
-                }
-            }
-
-            if !delim.is_empty() {
-                heredocs.push(Heredoc {
-                    delim,
-                    strip_tabs,
-                    literal,
-                    in_substitution: matches!(open.last(), Some(b'$' | b'"')),
-                });
+            let (heredoc, next) = read_heredoc(bytes, idx, open.last() == Some(&b'$'));
+            idx = next;
+            if let Some(heredoc) = heredoc {
+                heredocs.push(heredoc);
                 cleaned.push(b' ');
             }
             continue;
@@ -295,6 +254,68 @@ fn extract_heredocs(
     }
 
     (into_text(cleaned), heredocs, idx)
+}
+
+/// Reads the `<<` or `<<-` at `idx` and its delimiter. Returns the index after them, and no heredoc
+/// for an empty delimiter.
+fn read_heredoc(bytes: &[u8], mut idx: usize, in_substitution: bool) -> (Option<Heredoc>, usize) {
+    idx += 2;
+    let mut strip_tabs = false;
+    if idx < bytes.len() && bytes[idx] == b'-' {
+        strip_tabs = true;
+        idx += 1;
+    }
+
+    while idx < bytes.len() && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
+        idx += 1;
+    }
+
+    let mut delim = Vec::new();
+    // A quote or a backslash in the delimiter makes the body literal text.
+    let mut literal = false;
+    if idx < bytes.len() && (bytes[idx] == b'\'' || bytes[idx] == b'"') {
+        literal = true;
+        let delim_quote = bytes[idx];
+        idx += 1;
+        while idx < bytes.len() && bytes[idx] != b'\n' && bytes[idx] != delim_quote {
+            delim.push(bytes[idx]);
+            idx += 1;
+        }
+        if idx < bytes.len() {
+            idx += 1;
+        }
+    } else {
+        while idx < bytes.len() {
+            let mut c = bytes[idx];
+            if b" \t\n;|&><)(".contains(&c) {
+                break;
+            }
+            if bytes[idx..].starts_with(b"\\\n") {
+                idx += 2;
+                continue;
+            }
+            let escaped = c == b'\\' && idx + 1 < bytes.len();
+            if escaped {
+                idx += 1;
+                c = bytes[idx];
+            }
+            if escaped || matches!(c, b'\'' | b'"') {
+                literal = true;
+            }
+            if escaped || !matches!(c, b'\'' | b'"') {
+                delim.push(c);
+            }
+            idx += 1;
+        }
+    }
+
+    let heredoc = (!delim.is_empty()).then_some(Heredoc {
+        delim,
+        strip_tabs,
+        literal,
+        in_substitution,
+    });
+    (heredoc, idx)
 }
 
 /// The lexers split only at ASCII bytes, so each piece of a valid command is valid UTF-8.
@@ -404,8 +425,8 @@ fn ansi_c_text(bytes: &[u8], mut i: usize) -> Option<(Vec<u8>, usize)> {
     }
 }
 
-/// Returns the commands in backticks and in double-quoted `$(...)`. `split_groups` covers the
-/// unquoted `$(...)`. The body of a heredoc is quoted as a whole, and its quotes are plain text.
+/// Returns the commands in backticks, and in the `$(...)` of a heredoc. `split_heredocs` covers the
+/// double-quoted `$(...)`, and `split_groups` the unquoted ones. The body of a heredoc is quoted as a whole, and its quotes are plain text.
 /// For `unclear` see `Heredoc::end`.
 pub(super) fn command_substitutions(
     script: &str,
@@ -439,7 +460,7 @@ pub(super) fn command_substitutions(
                 }
                 bodies.push(into_text(body));
             }
-            b'$' if quoted && bytes.get(i + 1) == Some(&b'(') => {
+            b'$' if heredoc && bytes.get(i + 1) == Some(&b'(') => {
                 let end = substitution_end(bytes, i + 2, unclear);
                 bodies.push(script[i + 2..end].to_string());
                 i = end;
@@ -455,7 +476,6 @@ pub(super) fn command_substitutions(
 fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
     let mut open = vec![b'('];
     let mut heredocs = Vec::new();
-    let mut line_end = start;
     let mut unterminated = 0;
     let mut i = start;
     while i < bytes.len() {
@@ -466,6 +486,7 @@ fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
                 open.pop();
             }
             b'"' => open.push(b'"'),
+            b'$' if quoted && bytes.get(i + 1) == Some(&b'$') => i += 1,
             b'$' if quoted && bytes.get(i + 1) == Some(&b'(') => {
                 open.push(b'(');
                 i += 1;
@@ -481,11 +502,9 @@ fn substitution_end(bytes: &[u8], start: usize, unclear: &mut bool) -> usize {
             }
             b'<' if bytes[i..].starts_with(b"<<<") => i += 2,
             b'<' if bytes[i..].starts_with(b"<<") => {
-                if i >= line_end {
-                    (_, heredocs, line_end) =
-                        extract_heredocs(bytes, i, &[], &mut vec![b'$'], unclear);
-                }
-                i += 1;
+                let (heredoc, next) = read_heredoc(bytes, i, true);
+                heredocs.extend(heredoc);
+                i = next - 1;
             }
             b'\n' => {
                 for heredoc in std::mem::take(&mut heredocs) {
