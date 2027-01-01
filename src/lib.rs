@@ -464,7 +464,12 @@ impl Session {
                 }
                 // The run's own messages are lost with the error; keep the request and the
                 // failure so the next turn ("continue") still knows what was asked.
-                let user_msg = agent::Message::user_with_images(prompt, images.clone());
+                // Its images stay out: a rejected image would fail every later request too.
+                let user_msg = agent::Message::user(if prompt.trim().is_empty() {
+                    "[image omitted: the request failed]"
+                } else {
+                    prompt
+                });
                 let err_msg = agent::Message::assistant(
                     format!(
                         "(This turn stopped early: {e}. Changes made before the stop are still on disk.)"
@@ -2272,6 +2277,47 @@ mod stream_enabled_tests {
             .to_string();
         assert!(err.contains("does not support image attachments"), "{err}");
         assert!(session.full_history().is_empty());
+    }
+
+    #[test]
+    fn a_failed_request_keeps_its_text_and_drops_its_images() {
+        use crate::*;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let prompt = approval::ApprovalPrompt::new(std::io::empty(), Vec::new(), false, true);
+        let tools = tools::registry_with_context(tools::MutationContext::new(
+            root.clone(),
+            tools::new_session_id(),
+            prompt,
+        ));
+        let rejected = || {
+            Err(agent::ModelError::Http {
+                status: 400,
+                message: "invalid image".into(),
+            })
+        };
+        let model = agent::ScriptedModel::new(vec![rejected(), rejected()]);
+        let mut session = Session::new(
+            root,
+            Config::default(),
+            Profile::Ask,
+            Box::new(model),
+            tools,
+        );
+        for text in ["describe", ""] {
+            let image = agent::ImageAttachment {
+                media_type: "image/png".into(),
+                data: "AQID".into(),
+                label: None,
+            };
+            session.prompt_with_images(text, vec![image]).unwrap_err();
+        }
+        for history in [&session.history, &session.full_history] {
+            assert!(history.iter().all(|m| m.images.is_empty()));
+            assert_eq!(history[0].content, "describe");
+            // Providers reject a message without content.
+            assert!(!history[2].content.is_empty());
+        }
     }
 
     use super::stream_enabled;
