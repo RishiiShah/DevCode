@@ -33,7 +33,7 @@ Without a test command, changes stay unverified. For a code change, add or updat
 
 ## in the terminal UI
 
-- `@` mentions a file. `Ctrl-V` attaches a clipboard image. `Ctrl-G` opens your `$EDITOR`.
+- `@` mentions a file; `Esc` in its list keeps the plain text. `Ctrl-V` attaches a clipboard image. `Ctrl-G` opens your `$EDITOR`.
 - `!COMMAND` runs a command yourself (build mode, idle). Its output is not sent to the model.
 - `/tree` browses chat branches. `Esc Esc` or `/rewind` goes back to an earlier prompt. `/fork ID` copies a chat.
 - `/theme` changes colors ([custom themes](themes.md)). `/vim` turns on Vim keys. `/tools` shows available programs.

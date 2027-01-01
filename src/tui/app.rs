@@ -643,6 +643,7 @@ impl App {
             kind,
             items,
             loading,
+            filter,
             ..
         }) = &mut self.modal
         else {
@@ -652,7 +653,11 @@ impl App {
             return;
         }
         if new_items.is_empty() {
+            let filter = std::mem::take(filter);
             self.modal = None;
+            if wanted == PickKind::FileMention {
+                self.insert_mention(&filter);
+            }
             self.items.push(Item::Info(empty.into()));
         } else {
             *items = new_items;
@@ -2116,6 +2121,9 @@ impl App {
                         if kind == PickKind::Provider {
                             self.pending_connect = None;
                         }
+                        if kind == PickKind::FileMention {
+                            self.insert_mention(&filter);
+                        }
                         return Vec::new();
                     }
                     KeyCode::Char(' ') if kind == PickKind::Statusline => {
@@ -2221,10 +2229,7 @@ impl App {
                                 Vec::new()
                             }
                             PickKind::FileMention => {
-                                let mention = format!("@{value}");
-                                let at = self.byte_at(self.cursor);
-                                self.input.insert_str(at, &mention);
-                                self.cursor += mention.chars().count();
+                                self.insert_mention(&value);
                                 Vec::new()
                             }
                             PickKind::Statusline => {
@@ -2323,6 +2328,12 @@ impl App {
         let at = self.byte_at(self.cursor);
         self.input.insert(at, c);
         self.cursor += 1;
+    }
+
+    fn insert_mention(&mut self, text: &str) {
+        let at = self.byte_at(self.cursor);
+        self.input.insert_str(at, &format!("@{text}"));
+        self.cursor += 1 + text.chars().count();
     }
 
     fn insert_newline(&mut self) {
@@ -5173,6 +5184,23 @@ mod tests {
         type_str(&mut a, "main");
         a.on_key(key(KeyCode::Enter));
         assert_eq!(a.input, "inspect @src/main.rs");
+    }
+
+    #[test]
+    fn esc_in_the_file_picker_keeps_the_typed_text() {
+        let mut a = app();
+        a.input = "mail  now".into();
+        a.cursor = 5;
+        a.on_key(key(KeyCode::Char('@')));
+        type_str(&mut a, "bob");
+        a.on_key(key(KeyCode::Esc));
+        assert_eq!(a.input, "mail @bob now");
+        assert_eq!(a.cursor, 9);
+        assert!(a.modal.is_none());
+
+        a.on_key(key(KeyCode::Char('@')));
+        a.on_event(Ev::FileMentions(Vec::new()));
+        assert_eq!(a.input, "mail @bob@ now");
     }
 
     #[test]
