@@ -1,7 +1,7 @@
 use crate::manifest::blob::{hash_bytes, read_blob};
 use crate::manifest::record::{load_manifest, save_manifest, FileType, PathRecord, StepManifest};
 use crate::manifest::ManifestError;
-use crate::platform::{set_mode, symlink};
+use crate::platform::{can_change_entries, set_mode, symlink};
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -289,7 +289,7 @@ fn rollback_locked(
                 };
                 if meta_opt.as_ref().is_some_and(|meta| meta.is_dir())
                     && m.pre_state.iter().any(was_file)
-                    && holds_only(&full_path, &post.path, &created)
+                    && can_remove(&full_path, &post.path, &created)
                 {
                     replaced_by_folder.insert(&post.path);
                 } else if meta_opt.is_some() {
@@ -544,8 +544,9 @@ fn rollback_locked(
     })
 }
 
-/// True when the folder at `dir` holds only files from `created` and the folders that lead to them.
-fn holds_only(dir: &Path, relative: &Path, created: &HashSet<&PathBuf>) -> bool {
+/// True when the folder at `dir` can be emptied, and holds only files from `created` and the folders
+/// that lead to them.
+fn can_remove(dir: &Path, relative: &Path, created: &HashSet<&PathBuf>) -> bool {
     let known = |entry: std::io::Result<fs::DirEntry>| -> std::io::Result<bool> {
         let entry = entry?;
         let path = relative.join(entry.file_name());
@@ -553,9 +554,11 @@ fn holds_only(dir: &Path, relative: &Path, created: &HashSet<&PathBuf>) -> bool 
             return Ok(created.contains(&path));
         }
         Ok(created.iter().any(|file| file.starts_with(&path))
-            && holds_only(&entry.path(), &path, created))
+            && can_remove(&entry.path(), &path, created))
     };
-    fs::read_dir(dir).is_ok_and(|mut entries| entries.all(|entry| known(entry).unwrap_or(false)))
+    can_change_entries(dir)
+        && fs::read_dir(dir)
+            .is_ok_and(|mut entries| entries.all(|entry| known(entry).unwrap_or(false)))
 }
 
 /// Removes a folder tree without files. `remove_dir` refuses a folder that holds anything.

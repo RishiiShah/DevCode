@@ -2167,3 +2167,34 @@ fn a_brace_expansion_that_can_hide_an_option_gets_a_snapshot() {
     devcode::manifest::rollback(temp.path(), "brace", None).unwrap();
     assert_eq!(fs::read(temp.path().join("victim")).unwrap(), b"original");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_replacing_folder_that_cannot_be_emptied_is_a_conflict_before_any_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("foo"), "original").unwrap();
+    let mut prompt = ApprovalPrompt::new(Cursor::new(b"yes\n"), Vec::new(), true, true);
+    let cmd = "mv foo saved && mkdir -p foo/sub && echo x > foo/x && echo y > foo/sub/y";
+    execute_guarded_command(root, cmd, "locked", 1, 10, &mut prompt, &mut ToolLog::new()).unwrap();
+    let sub = root.join("foo/sub");
+    let chmod = |mode| fs::set_permissions(&sub, fs::Permissions::from_mode(mode)).unwrap();
+    chmod(0o555);
+    // Root can write to any folder.
+    if fs::write(sub.join("probe"), "").is_ok() {
+        return;
+    }
+    let result = devcode::manifest::rollback(root, "locked", None);
+    chmod(0o755);
+    let error = result.unwrap_err();
+    assert!(
+        matches!(error, devcode::manifest::ManifestError::Conflict { .. }),
+        "{error}"
+    );
+    for kept in ["foo/x", "foo/sub/y", "saved"] {
+        assert!(root.join(kept).exists(), "{kept}");
+    }
+    devcode::manifest::rollback(root, "locked", None).unwrap();
+    assert_eq!(fs::read(root.join("foo")).unwrap(), b"original");
+}

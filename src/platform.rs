@@ -37,6 +37,25 @@ pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     }
 }
 
+/// True when this process can add and remove entries of the folder. Windows does not apply the
+/// read-only flag to the entries of a folder.
+pub fn can_change_entries(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: `path` is a valid C string.
+        unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        true
+    }
+}
+
 /// True when group and other have no access. Windows files inherit the owner-only ACL of the
 /// user profile directory, so there is no mode to check.
 pub fn is_private(meta: &Metadata) -> bool {
