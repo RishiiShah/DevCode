@@ -67,8 +67,8 @@ fn closing_parens(bytes: &[u8]) -> Vec<usize> {
 /// Returns the script without its heredocs, and the scripts that the heredocs hold: a body that
 /// feeds a shell interpreter (`sh`, `bash`, `dash`, `zsh`, `ksh`) or `env -S`, so destructive
 /// commands hidden in `bash <<'EOF' ... EOF` are still scanned, and the substitutions that the shell
-/// runs in every other body and in double quotes. Returns `None` above `MAX_UNTERMINATED`. Sets `unclear` when
-/// shells can read a `<<` in two ways.
+/// runs in every other body and in double quotes. Returns `None` above `MAX_UNTERMINATED`. Sets
+/// `unclear` when shells can read a `<<` in two ways.
 pub(super) fn split_heredocs(script: &str, unclear: &mut bool) -> Option<(String, Vec<String>)> {
     let script = script.replace("\r\n", "\n");
     let bytes = script.as_bytes();
@@ -426,7 +426,8 @@ fn ansi_c_text(bytes: &[u8], mut i: usize) -> Option<(Vec<u8>, usize)> {
 }
 
 /// Returns the commands in backticks, and in the `$(...)` of a heredoc. `split_heredocs` covers the
-/// double-quoted `$(...)`, and `split_groups` the unquoted ones. The body of a heredoc is quoted as a whole, and its quotes are plain text.
+/// double-quoted `$(...)`, and `split_groups` the unquoted ones. The body of a heredoc is quoted as
+/// a whole, and its quotes are plain text.
 /// For `unclear` see `Heredoc::end`.
 pub(super) fn command_substitutions(
     script: &str,
