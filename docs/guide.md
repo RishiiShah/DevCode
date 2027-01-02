@@ -78,5 +78,7 @@ Shell commands time out after 30 s by default, and the configured test command a
 
 - **command not found**: add `$HOME/.cargo/bin` to your `PATH`.
 - **no model connected**: `/connections` lists, `/connect` adds, `/provider` switches.
-- **uninstall**: `cargo uninstall devcode`. Settings and chats stay.
+- **uninstall**: `curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh -s -- --uninstall`, or `cargo uninstall devcode` if you built from source. Settings and chats stay.
+- **go back to the version before an upgrade**: `curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh -s -- --rollback`.
+- **two copies**: `which -a devcode` lists them. The first one on your `PATH` runs, so remove the one you do not want.
 - **old beta installed with `--root`**: `cargo uninstall --root "$HOME/.local/share/devcode-beta" devcode`, then remove its `PATH` line.

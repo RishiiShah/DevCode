@@ -20,10 +20,10 @@ jobs:
 
       - name: Install Linux keyring headers and sandbox
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config bubblewrap minisign dbus-daemon gnome-keyring libsecret-tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config bubblewrap dbus-daemon gnome-keyring libsecret-tools
 
-      - name: Verify signed installer with disposable keys
-        if: runner.os == 'Linux'
+      - name: Verify installer
+        if: runner.os != 'Windows'
         run: sh packaging/test-installer.sh
 
       - name: Install Rust toolchain

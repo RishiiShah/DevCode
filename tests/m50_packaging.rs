@@ -25,66 +25,35 @@ fn packaging_shell_scripts_pass_syntax_check() {
 }
 
 #[test]
-fn prepare_release_generates_checksums_and_pins_public_key_and_rejects_bad_inputs() {
+fn prepare_release_pins_the_checksums_and_rejects_bad_inputs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let prepare = |key: &str, dir: &Path| {
-        let pub_file = dir.join("test.pub");
-        fs::write(
-            &pub_file,
-            format!("untrusted comment: minisign public key\n{key}\n"),
-        )
-        .unwrap();
-        Command::new("sh")
-            .arg(root.join("packaging/prepare-release.sh"))
-            .arg(&pub_file)
-            .arg("v0.1.0-beta.6")
-            .env(
-                "DEVCODE_RELEASE_KEY_SHA256",
-                format!("{:x}", Sha256::digest(key.as_bytes())),
-            )
-            .current_dir(dir)
-            .output()
-            .unwrap()
-    };
     let temp = tempfile::tempdir().unwrap();
     let work = temp.path();
-    let key = "RWR0ZXN0cHVibGlja2V5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2";
-    assert!(!prepare(key, work).status.success());
-
+    let prepare = |tag: &str| {
+        Command::new("sh")
+            .arg(root.join("packaging/prepare-release.sh"))
+            .arg(tag)
+            .current_dir(work)
+            .status()
+            .unwrap()
+            .success()
+    };
+    let tag = concat!("v", env!("CARGO_PKG_VERSION"));
+    assert!(!prepare(tag), "archives are missing");
+    assert!(!work.join("install.sh").exists());
     for target in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
-        fs::write(work.join(format!("devcode-{target}.tar.gz")), b"archive").unwrap();
+        fs::write(work.join(format!("devcode-{target}.tar.gz")), target).unwrap();
     }
-    assert!(!prepare("RWshort", work).status.success());
-    let invalid_tag = Command::new("sh")
-        .arg(root.join("packaging/prepare-release.sh"))
-        .arg(work.join("test.pub"))
-        .arg("../v0.1.0-beta.6")
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(!invalid_tag.status.success());
-    let wrong_version = Command::new("sh")
-        .arg(root.join("packaging/prepare-release.sh"))
-        .arg(work.join("test.pub"))
-        .arg("v0.1.0")
-        .current_dir(work)
-        .output()
-        .unwrap();
-    assert!(!wrong_version.status.success());
-    assert!(!work.join("SHA256SUMS").exists());
-    let ok = prepare(key, work);
-    assert!(
-        ok.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ok.stderr)
-    );
-    let sums = fs::read_to_string(work.join("SHA256SUMS")).unwrap();
-    assert_eq!(sums.lines().count(), 3, "{sums}");
-    assert_eq!(sums.lines().next(), Some("# devcode-release v0.1.0-beta.6"));
+    assert!(!prepare("v0.0.1"));
+    assert!(!work.join("install.sh").exists());
+    assert!(prepare(tag));
     let installer = fs::read_to_string(work.join("install.sh")).unwrap();
-    assert!(installer.contains(key));
-    assert!(!installer.contains("@MINISIGN_PUBLIC_KEY@"));
-    assert!(installer.contains("VERSION='v0.1.0-beta.6'"));
+    assert!(installer.contains(&format!("  VERSION='{tag}'\n")));
+    for target in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
+        let sum = format!("{:x}", Sha256::digest(target));
+        let line = format!("  sha256_{}='{sum}'\n", target.replace('-', "_"));
+        assert!(installer.contains(&line), "{line}");
+    }
 }
 
 #[cfg(unix)]
@@ -95,12 +64,8 @@ fn installer_rollback_checks_that_the_previous_binary_runs() {
     let dest = temp.path().join("bin");
     fs::create_dir(&dest).unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
-    let script = fs::read_to_string(source)
-        .unwrap()
-        .replace("@MINISIGN_PUBLIC_KEY@", "RWtest")
-        .replace("@DEVCODE_RELEASE_VERSION@", "v0.1.0");
     let installer = temp.path().join("install.sh");
-    fs::write(&installer, script).unwrap();
+    fs::copy(source, &installer).unwrap();
     let binary = |name: &str, body: &str| {
         let path = dest.join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();

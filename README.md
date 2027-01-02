@@ -2,9 +2,19 @@
 
 A coding agent for your terminal. It reads your repo, proposes edits, runs your tests, and can roll everything back.
 
-It is a beta. It runs on Apple Silicon macOS and ARM64 Linux (glibc), and you build it from source.
+It is a beta. It runs on Apple Silicon macOS and ARM64 Linux (glibc).
 
 ## install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh
+```
+
+This downloads the release binary, checks its SHA-256, and installs it to `~/.local/bin`. It never uses `sudo` and never edits your shell profile. Run it again to upgrade.
+
+On Linux it needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13) and `libdbus-1-3`. On an older system, build from source.
+
+### from source
 
 You need [Rust](https://www.rust-lang.org/tools/install) and Git. On macOS also run `xcode-select --install`. On Debian/Ubuntu also run `sudo apt install build-essential git pkg-config libdbus-1-dev`.
 

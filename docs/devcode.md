@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.28-draft
+REVISION       : 0.4.29-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -336,21 +336,16 @@ Open items:
 Answer: use a one-line installer as the primary channel. Defer Homebrew, winget, npm, and source build.
 
 ```sh
-curl -fsSL https://<install-host>/install.sh | sh        # macOS, Linux, WSL2
-irm https://<install-host>/install.ps1 | iex             # Windows (PowerShell)
+curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh   # macOS, Linux, WSL2
+irm https://<install-host>/install.ps1 | iex             # Windows (PowerShell), planned
 ```
 
 Hosting and release integrity:
 - **Beta (current decision)**:
-  - `<install-host>` is `<project>.pages.dev` on **Cloudflare Pages**.
-  - No purchased domain; no GitHub organization.
-  - Cloudflare over Vercel: Vercel Hobby restricts use to non-commercial personal use. Cloudflare Pages documents unlimited static requests and bandwidth on the free plan with a 20,000-file limit [vendor claim, checked 2026-11-24].
-  - The site serves only `install.sh`, `install.ps1`, and the public key fingerprint.
-  - Release archives, `SHA256SUMS`, and `SHA256SUMS.minisig` stay in GitHub Releases on the maintainer's personal account (`https://github.com/<github-user>/<repo>/releases/download/v<version>/...`).
-  - A `v*` tag matching the `Cargo.toml` version builds archives, wheels, and sdist.
-  - The workflow stages one draft release after all builds and checksum checks succeed.
-  - Keep the draft unpublished through offline signing; see `packaging/README.md`.
-  - Binaries are never hosted on the site [guess: keeps it within free-tier limits].
+  - GitHub serves `install.sh` from `main`, and the release archives from GitHub Releases, on the maintainer's personal account. No other host, purchased domain or GitHub organization.
+  - A `v*` tag matching the `Cargo.toml` version builds the archives.
+  - The workflow stages one draft release after all builds and checksum checks succeed. The draft includes an `install.sh` that pins the new checksums.
+  - After publication, commit that `install.sh` to `main`; see `packaging/README.md`.
 - **Subdomain names are first come**:
   - As of 2026-11-23, `devcode.pages.dev`, `devcode.vercel.app`, `assay.pages.dev`, and `assay.vercel.app` were in use.
   - Create a project before claiming a name. Reserve the subdomain before documenting it.
@@ -359,10 +354,10 @@ Hosting and release integrity:
   - Never document a live `curl | sh` URL for a host DevCode does not control.
   - As of 2026-11-23, `devcode.tools` had no DNS answer; GitHub organizations `devcode` and `devcode-ai` belong to unrelated accounts.
 - **Account risk**:
-  - Whoever controls the site controls the installer script and any embedded key.
-  - The pinned minisign key protects against a tampered release mirror, not site or account compromise.
-  - Beta mitigations: hardware-key 2FA on both accounts; signed tags; minisign secret key kept off CI runners. Serve the script only from a repository-built deploy (no dashboard edits). Publish the key fingerprint in the README and in a second place.
-- **Signing standard**: PRD FR-6.4. Embed the pinned key in `install.sh` and `install.ps1`.
+  - Whoever controls the GitHub account controls the installer script and its checksums.
+  - The pinned checksums protect against a tampered download, not account compromise.
+  - Beta mitigations: hardware-key 2FA on the account; provenance attestations; changes to the script only through commits.
+- **Integrity standard**: PRD FR-6.4.
 
 Requirements:
 1. **Rust, self-contained binary**:
@@ -376,14 +371,13 @@ Requirements:
    - Wrap the body in a function invoked on the last line. A truncated download then cannot execute a partial script.
 3. **Detection**:
    - Detect OS and CPU architecture.
-   - Linux release binaries require glibc; check `getconf GNU_LIBC_VERSION` and refuse others with a source-install message.
+   - Linux release binaries require glibc 2.39 or newer; check `getconf GNU_LIBC_VERSION` and refuse others with a source-install message.
    - On Darwin, `sysctl -n sysctl.proc_translated` = 1 maps Rosetta shells to `arm64`.
    - Windows-on-ARM shell detection remains future.
 4. **Integrity & verification**:
-   - Download the asset, `SHA256SUMS`, and `SHA256SUMS.minisig`.
-   - Verify checksum and signature with the embedded key before extraction.
+   - Download the asset. Verify it against the SHA-256 in the installer before extraction.
    - Abort and delete all artifacts on mismatch.
-   - Run the staged binary's `--version` before replacement; a pinned tag must match `devcode <version>`.
+   - Run the staged binary's `--version` before replacement; it must match `devcode <version>` of the pinned release.
 5. **No privilege**:
    - Install to a user-writable directory: default `~/.local/bin`; `%LOCALAPPDATA%\Programs\devcode` on Windows.
    - Never call `sudo`.
@@ -391,9 +385,8 @@ Requirements:
    - Re-running upgrades in place.
    - Stage the replacement beside the destination, then replace atomically after verification.
    - Failure leaves the existing binary untouched. Refuse a destination that is a directory.
-   - `--version <v>` pins a release and checks the reported version.
-   - `--no-modify-path` skips shell-profile edits.
-   - Otherwise append to the profile once, only when the directory is absent from `PATH`.
+   - Each installer installs the one release that it pins.
+   - Never edit a shell profile. Print the `PATH` line when the directory is absent from `PATH`.
    - `devcode uninstall` removes the binary and PATH edit; never touches `.devcode/` in any repository.
 7. **Hygiene**:
    - Remove temp files and the staging directory on exit or failure.

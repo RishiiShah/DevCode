@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the binary-only beta before offline signing or draft staging."""
+"""Verify the binary-only beta before draft staging."""
 import hashlib
 from pathlib import Path
 import re

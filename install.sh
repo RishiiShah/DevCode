@@ -1,31 +1,25 @@
 #!/bin/sh
-# Installs a DevCode release binary. Usage: sh install.sh [--version VERSION | --rollback | --uninstall]
-# Env: DEVCODE_INSTALL_DIR (default: $HOME/.local/bin), DEVCODE_REPO (default: RishiiShah/DevCode),
+# Installs the DevCode release binary named below. Usage: sh install.sh [--rollback | --uninstall]
+# Env: DEVCODE_INSTALL_DIR (default: $HOME/.local/bin),
 #      DEVCODE_BASE_URL (download directory URL, overrides the GitHub release location)
 main() {
   set -eu
-  public_key='@MINISIGN_PUBLIC_KEY@'
-  case "$public_key" in
-    RW*) ;;
-    *) echo "unprepared installer: pin a minisign public key with packaging/prepare-release.sh" >&2; exit 1 ;;
-  esac
-  REPO="${DEVCODE_REPO:-RishiiShah/DevCode}"
+  # packaging/prepare-release.sh fills in these three values.
+  VERSION='v0.1.0-beta.6'
+  sha256_aarch64_apple_darwin='fa856b4bd90e0d1a7cf1a976fd637ba373ef650181c8bce76aa220a9525243b4'
+  sha256_aarch64_unknown_linux_gnu='d5314400ed0e15b5421221432736d5e4b50fafde40f98ffbd6ce9e0498949aa9'
   DEST="${DEVCODE_INSTALL_DIR:-$HOME/.local/bin}"
-  VERSION='@DEVCODE_RELEASE_VERSION@'
   action=install
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --version) shift; VERSION=${1:?missing version} ;;
       --rollback|--uninstall)
         test "$action" = install || { echo 'choose one lifecycle action' >&2; exit 1; }
         action=${1#--} ;;
       --no-modify-path) ;; # This installer never edits shell startup files.
-      -*) echo "unknown option: $1" >&2; exit 1 ;;
-      *) VERSION=$1 ;;
+      *) echo "unknown option: $1" >&2; exit 1 ;;
     esac
     shift
   done
-  case "$VERSION" in ""|*[!a-zA-Z0-9._+-]*) echo "invalid version" >&2; exit 1 ;; esac
 
   tmp=
   stage=
@@ -72,7 +66,7 @@ main() {
     fi
     exit 0
   fi
-  for dependency in minisign curl tar awk install mktemp; do
+  for dependency in curl tar install mktemp; do
     command -v "$dependency" >/dev/null 2>&1 || {
       echo "$dependency is required; install it and retry" >&2; exit 1;
     }
@@ -91,36 +85,16 @@ main() {
     exit 1
   fi
   case "$os-$arch" in
-    Darwin-arm64) target="aarch64-apple-darwin" ;;
-    Linux-aarch64 | Linux-arm64) target="aarch64-unknown-linux-gnu" ;;
-    *) echo "unsupported platform: $os $arch" >&2; exit 1 ;;
+    Darwin-arm64) target=aarch64-apple-darwin expected=$sha256_aarch64_apple_darwin ;;
+    Linux-aarch64 | Linux-arm64)
+      target=aarch64-unknown-linux-gnu expected=$sha256_aarch64_unknown_linux_gnu ;;
+    *) echo "unsupported platform: $os $arch; see README for source installation" >&2; exit 1 ;;
   esac
 
-  if [ -n "${DEVCODE_BASE_URL:-}" ]; then
-    base="$DEVCODE_BASE_URL"
-  elif [ "$VERSION" = "latest" ]; then
-    base="https://github.com/$REPO/releases/latest/download"
-  else
-    base="https://github.com/$REPO/releases/download/$VERSION"
-  fi
+  base="${DEVCODE_BASE_URL:-https://github.com/RishiiShah/DevCode/releases/download/$VERSION}"
   archive="devcode-$target.tar.gz"
 
   tmp=$(mktemp -d)
-  curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"
-  curl -fsSL "$base/SHA256SUMS.minisig" -o "$tmp/SHA256SUMS.minisig"
-  minisign -V -q -P "$public_key" -m "$tmp/SHA256SUMS"
-  signed_version=$(awk '
-    $1 == "#" && $2 == "devcode-release" { count++; version = $3; if (NF != 3) exit 1 }
-    END { if (count != 1 || version !~ /^v[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?$/) exit 1; print version }
-  ' "$tmp/SHA256SUMS") || { echo 'invalid signed release version' >&2; exit 1; }
-  if [ "$VERSION" != latest ] && [ "${VERSION#v}" != "${signed_version#v}" ]; then
-    echo "requested $VERSION, signed release is $signed_version" >&2
-    exit 1
-  fi
-  expected=$(awk -v archive="$archive" '
-    NF == 2 && $2 == archive { count++; hash = $1 }
-    END { if (count != 1 || length(hash) != 64 || hash ~ /[^0-9a-f]/) exit 1; print hash }
-  ' "$tmp/SHA256SUMS") || { echo "missing or invalid checksum for $archive" >&2; exit 1; }
   echo "downloading $archive"
   curl -fsSL "$base/$archive" -o "$tmp/$archive"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -141,11 +115,11 @@ main() {
   install -m 755 "$tmp/devcode" "$stage/devcode"
   install -m 644 "$tmp/devcode-THIRD-PARTY-NOTICES.txt" "$stage/NOTICES"
   if ! reported=$("$stage/devcode" --version); then
-    echo 'candidate cannot run; check platform compatibility and Linux glibc/libdbus-1.so.3' >&2
+    echo 'candidate cannot run; Linux needs glibc 2.39 or newer and libdbus-1.so.3' >&2
     exit 1
   fi
-  if [ "$reported" != "devcode ${signed_version#v}" ]; then
-    echo "expected $signed_version, received $reported" >&2
+  if [ "$reported" != "devcode ${VERSION#v}" ]; then
+    echo "expected $VERSION, received $reported" >&2
     exit 1
   fi
   # The same version or a broken binary must not replace the only copy of the version before it.

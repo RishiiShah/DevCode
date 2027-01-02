@@ -52,7 +52,7 @@ In current scope today:
 - JIT retrieval only (Tier 1); Tier 2 is future (F6).
 - Step Manifest rollback, gate classification, audit log, approvals, compaction, tasks, streaming.
 - Path allowlist, environment stripping, process-group kill; opt-in OS write restrictions per MVP §M2.1.
-- Prepared but unpublished installers; signed release channel is future (F4).
+- Published POSIX installer with pinned checksums; signed release channel is future (F4).
 - Direct-prompt JSONL automation and idle external-editor integration (ARCH §7.7–§7.8; TODO DC-018/DC-015).
 
 Not current scope, even when code exists:
@@ -71,7 +71,7 @@ Each deferred item cites its checklist and owner; promoted entries preserve thei
 | **F1** | Windows 11 native: Job Object lifecycle and path canonicalization. PowerShell/cmd write policy, `.ps1` installer, native scanner availability. | A1 | ARCH §6.2, §6.4.4 |
 | **F2** | `debug` and `security` profiles. `gitleaks`/`semgrep`/`osv-scanner` orchestration and remediation-diff application. | A2 | PRD FR-1.2, FR-5; CBU §5.0 |
 | **F3** | Audit-log truncation anchors (user state dir, `refs/devcode/audit-tail`). Full Class A/C classifier depth. | A3 | ARCH §5.1–5.2 |
-| **F4** | Signed release channel: published `install.sh`/`install.ps1` and checksums. Minisign, release host, custom domain. | A4 | ARCH §6.3; PRD FR-6 |
+| **F4** | Signed release channel: `install.ps1`, offline minisign signatures, release host, custom domain. | A4 | ARCH §6.3; PRD FR-6 |
 | **F5** | Product name and claim names: GitHub repo, crate name, Cloudflare Pages project, domain. Working title stays `DevCode`. | A5 | ARCH §6.3 |
 | **F6** | Tier 2 topological graph and Personalized PageRank, after CBU §4.4 evidence. | A7 | CBU §4.2–4.4 |
 | **F7** | Named agent-facing (ATE) and user-facing (ATSE) language packs. These extend beyond the current document standard. | A6 | ATSE-1000 series |

@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1001-PRD
-REVISION       : 0.4.8-draft
+REVISION       : 0.4.9-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Product Architecture Group
 OWNS           : Requirements (what): FR-1..6, NFR-1..9, Gates 1..8.
@@ -180,12 +180,12 @@ Answer: a CLI harness whose gate, not its chat, is the product.
   - FR-1 to FR-5 hold on every Tier 1 platform.
   - List any OS-specific limit in ARCH §6.2; never silently relax it.
 - **FR-6.2 (Primary Install)**:
-  - `curl -fsSL https://<install-host>/install.sh | sh` (macOS/Linux/WSL2).
-  - `irm https://<install-host>/install.ps1 | iex` (Windows).
-  - During beta: `<install-host>` is a free Cloudflare Pages subdomain with assets in GitHub Releases on a personal account.
+  - `curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh` (macOS/Linux/WSL2).
+  - `irm https://<install-host>/install.ps1 | iex` (Windows; planned).
+  - During beta, GitHub serves the script and the assets from a personal account.
   - Document a custom domain only once owned.
-  - Installer follows ARCH §6.3: POSIX `sh`, platform detection, checksum verification before extraction, no `sudo`, idempotent re-run, version pinning, `--no-modify-path`.
-  - Linux archives require glibc and `libdbus-1.so.3`; refuse non-glibc with a source-install message.
+  - Installer follows ARCH §6.3: POSIX `sh`, platform detection, checksum verification before extraction, no `sudo`, idempotent re-run, one pinned version per installer, no shell-profile edits.
+  - Linux archives require glibc 2.39 or newer and `libdbus-1.so.3`; refuse non-glibc with a source-install message.
   - Detect Darwin Rosetta shells as arm64.
   - Stage replacement beside the destination; verify `--version`; replace atomically.
 - **FR-6.3 (Implementation Language & Single Binary)**:
@@ -194,12 +194,12 @@ Answer: a CLI harness whose gate, not its chat, is the product.
   - No external runtime.
   - Rust alone does not meet NFR-1 or NFR-2. Benchmark both; both remain unmeasured.
 - **FR-6.4 (Release Integrity & Signing)**:
-  - Every release publishes `SHA256SUMS` signed via **minisign** (`SHA256SUMS.minisig`).
-  - Embed the pinned Ed25519 public key in the installers.
+  - Each installer pins its release version and the SHA-256 of each archive.
   - CI adds Sigstore/cosign provenance attestations.
-  - The tag workflow stages one draft release; publish only after offline signing and verification.
+  - The tag workflow stages one draft release; publish only after verification.
+  - An offline minisign signature is future (F4).
   - Claim no SLSA level until an audit passes.
-  - Validate checksums and signatures before extraction.
+  - Validate the checksum before extraction.
 
 ---
 

@@ -1,6 +1,6 @@
 name: release
 
-# Binary-only beta. A tag stages a draft for offline signing and owner approval.
+# Binary-only beta. A tag stages a draft for owner approval.
 on:
   push:
     # These betas ship as source only, without binary drafts.
@@ -83,4 +83,5 @@ jobs:
         run: |
           set -eu
           python3 -B packaging/verify-release.py dist "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" "$GITHUB_SHA"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --generate-notes dist/*.tar.gz dist/*.tar.gz.sha256
+          (cd dist && sh ../packaging/prepare-release.sh "$GITHUB_REF_NAME")
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease --generate-notes dist/*.tar.gz dist/*.tar.gz.sha256 dist/install.sh

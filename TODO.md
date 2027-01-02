@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1004-TODO
-REVISION       : 0.3.12
+REVISION       : 0.3.13
 STATUS         : Living tracker (non-normative; specs win on conflict)
 AUTHOR         : DevCode Core Engineering Group
 OWNS           : What is open, what is partial, what comes next
@@ -52,6 +52,8 @@ Handoff rules:
 - TDD: failing test first.
 - No live LLM runs (cost) unless the user says so.
 - ATSE-1006-FUTURE defines deferred work. This section covers current scope only.
+
+2027-01-02 · `curl | sh` install of `v0.1.0-beta.6` with pinned checksums instead of minisign (PRD FR-6.4, ARCH §6.3, `packaging/README.md`, `packaging/test-installer.sh`, `tests/m50_packaging.rs`). Open: x86_64 and Windows binaries; Linux needs glibc 2.39.
 
 2027-01-01 · Audit findings 4-10: added `.only(` tests fail the gate (`tests/m32_gate_integrity.rs`), sockets and pipes stay out of snapshots (ARCH §6.4.5), audit log lock (`tests/m7_gate.rs`), Claude cache breakpoint (`tests/m34_prompt_efficiency.rs`), one compaction path (`tests/m9_discipline.rs`), completion gate in `src/agent/completion.rs`, and an unclear `<<` asks (ARCH §6.4.3, `tests/m8_approval.rs`). `fmt`, `clippy`, tests pass on macOS; Linux and Windows unchecked.
 
@@ -463,7 +465,7 @@ Definition: ATSE-1006-FUTURE §1.0–§4.0. This checklist stays here; the futur
 - [ ] A1 Windows native: Job Object, path canonicalization, installer `.ps1` (ARCH §6.2, §6.4.4; FUTURE F1).
 - [ ] A2 `debug` and `security` profiles (I9); gitleaks/semgrep/osv-scanner orchestration (CBU §5; FUTURE F2).
 - [ ] A3 Audit-log truncation anchors (ARCH §5.2); full Class A/C classifier depth (FUTURE F3).
-- [ ] A4 Release hosting and Windows installer remain open. POSIX signed installer and local verification are complete (ARCH §6.3, I10; FUTURE F4).
+- [ ] A4 Windows installer and offline signatures remain open. The POSIX installer with pinned checksums is published (ARCH §6.3, PRD FR-6.4; FUTURE F4).
 - [ ] A5 Product name, then claim names (GitHub repo, crate, Cloudflare Pages project). Working title stays `DevCode` (FUTURE F5).
 - [ ] A6 Named agent-facing (ATE) and user-facing (ATSE) language packs (P1/P3/P4); doc suite now uses ATSE-1000 (FUTURE F7).
 - [ ] A7 Tier 2 PageRank, only after CBU §4.4 evidence (FUTURE F6).
