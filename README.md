@@ -21,7 +21,7 @@ On Windows, install [Git for Windows](https://git-scm.com/download/win) and run 
 You need [Rust](https://www.rust-lang.org/tools/install) and Git. On macOS also run `xcode-select --install`. On Debian/Ubuntu also run `sudo apt install build-essential git pkg-config libdbus-1-dev`.
 
 ```sh
-cargo install --locked --git https://github.com/RishiiShah/DevCode.git --tag v0.1.0-beta.6 devcode
+cargo install --locked --git https://github.com/RishiiShah/DevCode.git --tag v0.1.0-beta.7 devcode
 ```
 
 ## quick start

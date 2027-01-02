@@ -1,6 +1,6 @@
 # Packaging
 
-The sixth beta installs with `install.sh` or from source on macOS ARM64 and glibc Linux ARM64. Later tags also build x86_64 Linux and x86_64 Windows. The binary workflow excludes `v0.1.0-beta.1` and `v0.1.0-beta.2`.
+The seventh beta installs with `install.sh` or from source on macOS ARM64, glibc Linux (ARM64 and x86_64) and Windows x86_64. The binary workflow excludes `v0.1.0-beta.1` and `v0.1.0-beta.2`.
 Homebrew, PyPI wheels and source distributions are deferred.
 Windows is not Tier 1 yet (PRD Gate 7). macOS x86_64 has no binary.
 Project license: [Apache-2.0](../LICENSE).
@@ -14,8 +14,8 @@ No workflow publishes a release.
 To build and test the binaries without a release, run `gh workflow run release.yml --ref BRANCH`.
 
 1. After owner approval, create the release tag from the reviewed commit and allow the workflow to stage its draft.
-2. Download the four archives and their `.sha256` files into a fresh directory. From the tagged checkout, run `python3 -B packaging/verify-release.py DIST v0.1.0-beta.6 OWNER/REPO COMMIT_SHA`. Confirm the commit independently.
-3. In that directory, run `sh /path/to/DevCode/packaging/prepare-release.sh v0.1.0-beta.6`. Check that its `install.sh` equals the one in the draft.
+2. Download the four archives and their `.sha256` files into a fresh directory. From the tagged checkout, run `python3 -B packaging/verify-release.py DIST v0.1.0-beta.7 OWNER/REPO COMMIT_SHA`. Confirm the commit independently.
+3. In that directory, run `sh /path/to/DevCode/packaging/prepare-release.sh v0.1.0-beta.7`. Check that its `install.sh` equals the one in the draft.
 4. Publish the draft, then commit that `install.sh` to `main`. Publish first, because the installer on `main` downloads from the published release.
 
 ## Installation and recovery

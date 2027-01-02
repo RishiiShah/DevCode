@@ -12,12 +12,12 @@ pack() {
   cp devcode devcode.exe
   tar -czf devcode-x86_64-pc-windows-msvc.tar.gz devcode.exe devcode-THIRD-PARTY-NOTICES.txt
 }
-printf '#!/bin/sh\ntest "$1" = --version || exit 1\necho smoke > "$DEVCODE_INSTALL_DIR.smoke"\necho devcode 0.1.0-beta.6\n' > devcode
+printf '#!/bin/sh\ntest "$1" = --version || exit 1\necho smoke > "$DEVCODE_INSTALL_DIR.smoke"\necho devcode 0.1.0-beta.7\n' > devcode
 chmod 755 devcode
 echo 'Fixture notices' > devcode-THIRD-PARTY-NOTICES.txt
 pack
 if sh "$root/packaging/prepare-release.sh" v0.1.0; then exit 1; fi
-sh "$root/packaging/prepare-release.sh" v0.1.0-beta.6
+sh "$root/packaging/prepare-release.sh" v0.1.0-beta.7
 export DEVCODE_INSTALL_DIR="$temp/bin" DEVCODE_BASE_URL="file://$temp"
 # The fixture executable is a portable shell script. Simulate the beta CPU only.
 mkdir "$temp/platform"
@@ -35,7 +35,7 @@ reject() {
 }
 if PATH="$temp/missing-tools" /bin/sh install.sh 2> "$temp/dependency-error"; then exit 1; fi
 grep -q 'curl is required' "$temp/dependency-error"
-reject --version v0.1.0-beta.7
+reject --version v0.1.0-beta.8
 mkdir backup
 for file in *.tar.gz; do cp "$file" backup/; echo altered >> "$file"; done
 reject
@@ -95,54 +95,54 @@ test -f "$temp/bin/devcode"
 # Upgrade, rollback and uninstall affect only the two binary paths.
 mkdir -p "$temp/bin-data"
 echo settings > "$temp/bin-data/settings"
-sed 's/devcode 0.1.0-beta.6/devcode 0.1.0-beta.7/' devcode > next
+sed 's/devcode 0.1.0-beta.7/devcode 0.1.0-beta.8/' devcode > next
 mv next devcode
 chmod 755 devcode
 echo 'Fixture notices v2' > devcode-THIRD-PARTY-NOTICES.txt
 pack
 rm install.sh
-sh "$root/packaging/prepare-release.sh" v0.1.0-beta.6
+sh "$root/packaging/prepare-release.sh" v0.1.0-beta.7
 # An installer refuses a binary that reports another version.
 if sh install.sh; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.7'
 # Simulate the installer of the next release.
-sed "s/VERSION='v0.1.0-beta.6'/VERSION='v0.1.0-beta.7'/" install.sh > next-install
+sed "s/VERSION='v0.1.0-beta.7'/VERSION='v0.1.0-beta.8'/" install.sh > next-install
 mv next-install install.sh
 sh install.sh
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.7'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.8'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices v2'
-test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.7'
 # Reinstalling the current version keeps the rollback copy of the version before it.
 sh install.sh
-test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.7'
 test "$(cat bin/devcode.previous.NOTICES)" = 'Fixture notices'
 # A broken installed binary does not replace the rollback copy either.
 printf '#!/bin/sh\nexit 1\n' > bin/devcode
 sh install.sh
-test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode.previous --version)" = 'devcode 0.1.0-beta.7'
 # Rollback refuses a previous binary that cannot run.
 cp -p bin/devcode.previous bin/saved
 printf '#!/bin/sh\nexit 1\n' > bin/devcode.previous
 if sh install.sh --rollback; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.7'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.8'
 mv bin/saved bin/devcode.previous
 sh install.sh --rollback
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.7'
 test "$(cat bin/devcode.NOTICES)" = 'Fixture notices'
 
 # Failure before replacement preserves the installed binary.
 printf '#!/bin/sh\nexit 1\n' > "$stubs/install"
 chmod 755 "$stubs/install"
 if PATH="$stubs:$PATH" sh install.sh; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.7'
 test ! -e bin/.devcode-install-lock
 printf '#!/bin/sh\nprintf "#!/bin/sh\\nexit 1\\n" > "$4"\nchmod 755 "$4"\n' > "$stubs/install"
 if PATH="$stubs:$PATH" sh install.sh; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.7'
 test ! -e bin/.devcode-install-lock
 printf '#!/bin/sh\nkill -TERM "$PPID"\nexit 1\n' > "$stubs/install"
 if PATH="$stubs:$PATH" sh install.sh; then exit 1; fi
-test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.6'
+test "$(bin/devcode --version)" = 'devcode 0.1.0-beta.7'
 test ! -e bin/.devcode-install-lock
 mv bin/devcode.previous bin/saved
 ln -s "$temp/bin-data/settings" bin/devcode.previous
