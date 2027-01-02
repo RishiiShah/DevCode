@@ -5,11 +5,11 @@
 main() {
   set -eu
   # packaging/prepare-release.sh fills in these values.
-  VERSION='v0.1.0-beta.6'
-  sha256_aarch64_apple_darwin='fa856b4bd90e0d1a7cf1a976fd637ba373ef650181c8bce76aa220a9525243b4'
-  sha256_aarch64_unknown_linux_gnu='d5314400ed0e15b5421221432736d5e4b50fafde40f98ffbd6ce9e0498949aa9'
-  sha256_x86_64_unknown_linux_gnu=''
-  sha256_x86_64_pc_windows_msvc=''
+  VERSION='v0.1.0-beta.7'
+  sha256_aarch64_apple_darwin='1069a66183518ebc6f4a41c79c94d3e3d5288b037f8da0ece3274d6343ae5211'
+  sha256_aarch64_unknown_linux_gnu='a50e4e64b4e301dfbc8d6ab54974ad7185e9fea3400608cc1dc40c3e8b798776'
+  sha256_x86_64_unknown_linux_gnu='74973b28dcb707b9ba8d8a5692f12d460586997cedfd0d61ab67f48049469465'
+  sha256_x86_64_pc_windows_msvc='bc9cb1571982d580f1c7e19f4d55ba62f5b1e5fd3ab6bc9cb28e0dcd27a53058'
   DEST="${DEVCODE_INSTALL_DIR:-$HOME/.local/bin}"
   # Windows runs this script in Git Bash.
   case "$(uname -s)" in MINGW*|MSYS*) exe=.exe ;; *) exe= ;; esac
