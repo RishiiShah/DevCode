@@ -35,7 +35,7 @@ pub(crate) fn validate_session_id(session: &str) -> Result<(), ManifestError> {
 
 /// Coordinates blob publication with garbage collection across DevCode processes.
 pub(crate) struct StateLock {
-    _file: File,
+    file: File,
 }
 
 impl StateLock {
@@ -44,16 +44,24 @@ impl StateLock {
         fs::create_dir_all(&state_dir).map_err(ManifestError::Storage)?;
         let file = lock_file(&state_dir)?;
         file.lock_shared().map_err(ManifestError::Storage)?;
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 
     pub(crate) fn try_exclusive(state_dir: &Path) -> Result<Option<Self>, ManifestError> {
         let file = lock_file(state_dir)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
+            Ok(()) => Ok(Some(Self { file })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(None),
             Err(std::fs::TryLockError::Error(error)) => Err(ManifestError::Storage(error)),
         }
+    }
+}
+
+impl Drop for StateLock {
+    /// Closing the file is not enough: a child that another thread forks at this moment shares the
+    /// open file, and would hold the lock until it runs its program.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
 
@@ -164,5 +172,20 @@ impl std::error::Error for ManifestError {
             ManifestError::Serialization(err) => Some(err),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::StateLock;
+
+    #[test]
+    fn a_released_lock_is_free_while_a_forked_child_holds_the_file() {
+        let state = tempfile::tempdir().unwrap();
+        let lock = StateLock::try_exclusive(state.path()).unwrap().unwrap();
+        // A child that another thread forks shares the open file until it runs its program.
+        let _inherited = lock.file.try_clone().unwrap();
+        drop(lock);
+        assert!(StateLock::try_exclusive(state.path()).unwrap().is_some());
     }
 }

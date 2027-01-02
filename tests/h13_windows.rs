@@ -106,7 +106,8 @@ fn native_timeout_terminates_child_tree() {
             script,
         ],
         root.path(),
-        std::time::Duration::from_secs(3),
+        // PowerShell can need more than three seconds to start on a busy CI runner.
+        std::time::Duration::from_secs(15),
         4096,
     )
     .unwrap();
