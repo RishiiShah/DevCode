@@ -1,13 +1,18 @@
 name: release
 
-# Binary-only beta. A tag stages a draft for owner approval.
+# A tag stages a draft for owner approval. A manual run only builds and tests the binaries.
 on:
+  workflow_dispatch:
   push:
     # These betas ship as source only, without binary drafts.
     tags: ["v*", "!v0.1.0-beta.1", "!v0.1.0-beta.2"]
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   binaries:
@@ -19,17 +24,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin, host: Darwin-arm64 }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, host: Linux-aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, host: Darwin-arm64, format: arm64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, host: Linux-aarch64, format: aarch64 }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, host: Linux-x86_64, format: x86-64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, host: MINGW64_NT-x86_64, format: x86-64, exe: .exe }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - name: Require native runner and matching tag
         run: |
           set -eu
-          test "$(uname -s)-$(uname -m)" = '${{ matrix.host }}'
+          system=$(uname -s)
+          test "${system%%-*}-$(uname -m)" = '${{ matrix.host }}'
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-          test "$GITHUB_REF_NAME" = "v$version"
+          test "$GITHUB_REF_TYPE" != tag || test "$GITHUB_REF_NAME" = "v$version"
       # This job can sign attestations, so it runs no third-party action.
       - name: Install Rust toolchain
         run: |
@@ -39,23 +47,30 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          # A clean Windows has no Visual C++ runtime DLL, so link it into the binary.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
       - name: Package and smoke-test native binary
         run: |
           set -eu
           target='${{ matrix.target }}'
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-          binary="target/$target/release/devcode"
+          exe='${{ matrix.exe }}'
+          binary="target/$target/release/devcode$exe"
           test "$("$binary" --version)" = "devcode $version"
-          file "$binary" | grep -Eq 'arm64|aarch64'
+          file "$binary" | grep -q '${{ matrix.format }}'
+          if grep -aqi 'vcruntime140' "$binary"; then echo 'needs the Visual C++ runtime DLL' >&2; exit 1; fi
           name="devcode-$target.tar.gz"
-          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$name" -C "target/$target/release" devcode -C "$GITHUB_WORKSPACE" devcode-THIRD-PARTY-NOTICES.txt
-          if command -v sha256sum >/dev/null; then sha256sum "$name" > "$name.sha256"; else shasum -a 256 "$name" > "$name.sha256"; fi
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf "$name" -C "target/$target/release" "devcode$exe" -C "$PWD" devcode-THIRD-PARTY-NOTICES.txt
+          sum=$(if command -v sha256sum >/dev/null; then sha256sum "$name"; else shasum -a 256 "$name"; fi | cut -d ' ' -f 1)
+          printf '%s  %s\n' "$sum" "$name" > "$name.sha256"
           temp=$(mktemp -d)
           trap 'rm -rf "$temp"' EXIT
           tar -xzf "$name" -C "$temp"
-          test "$("$temp/devcode" --version)" = "devcode $version"
+          test "$("$temp/devcode$exe" --version)" = "devcode $version"
           cmp devcode-THIRD-PARTY-NOTICES.txt "$temp/devcode-THIRD-PARTY-NOTICES.txt"
       - name: Attest binary archive
+        if: github.ref_type == 'tag'
         uses: actions/attest@v4
         with:
           subject-path: devcode-${{ matrix.target }}.tar.gz
@@ -65,8 +80,40 @@ jobs:
           path: devcode-${{ matrix.target }}.tar.gz*
           if-no-files-found: error
 
-  draft:
+  install:
     needs: [binaries]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04-arm, ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Install, reinstall, roll back and uninstall the built binary
+        run: |
+          set -eu
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          cd dist
+          sh ../packaging/prepare-release.sh "v$version"
+          if [ "$RUNNER_OS" = Windows ]; then base="file:///$(pwd -W)" exe=.exe; else base="file://$PWD" exe=; fi
+          export DEVCODE_BASE_URL="$base" DEVCODE_INSTALL_DIR="$HOME/devcode-install-test"
+          binary="$DEVCODE_INSTALL_DIR/devcode$exe"
+          sh < install.sh
+          test "$("$binary" --version)" = "devcode $version"
+          sh install.sh
+          cp "$binary" "$DEVCODE_INSTALL_DIR/devcode.previous"
+          sh install.sh --rollback
+          test "$("$binary" --version)" = "devcode $version"
+          sh install.sh --uninstall
+          test ! -e "$binary"
+
+  draft:
+    needs: [binaries, install]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write

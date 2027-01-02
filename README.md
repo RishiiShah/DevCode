@@ -2,7 +2,7 @@
 
 A coding agent for your terminal. It reads your repo, proposes edits, runs your tests, and can roll everything back.
 
-It is a beta. It runs on Apple Silicon macOS and ARM64 Linux (glibc).
+It is a beta. It runs on Apple Silicon macOS, Linux (ARM64 and x86_64, glibc) and Windows (x86_64, early support).
 
 ## install
 
@@ -13,6 +13,8 @@ curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh 
 This downloads the release binary, checks its SHA-256, and installs it to `~/.local/bin`. It never uses `sudo` and never edits your shell profile. Run it again to upgrade.
 
 On Linux it needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13) and `libdbus-1-3`. On an older system, build from source.
+
+On Windows, install [Git for Windows](https://git-scm.com/download/win) and run both the command above and `devcode` in Git Bash, because DevCode runs commands through `sh`. Windows support is early: it passes the automated tests, but it has had no manual testing, and OS sandboxing is not available.
 
 ### from source
 

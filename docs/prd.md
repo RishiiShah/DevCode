@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1001-PRD
-REVISION       : 0.4.9-draft
+REVISION       : 0.4.10-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Product Architecture Group
 OWNS           : Requirements (what): FR-1..6, NFR-1..9, Gates 1..8.
@@ -180,8 +180,7 @@ Answer: a CLI harness whose gate, not its chat, is the product.
   - FR-1 to FR-5 hold on every Tier 1 platform.
   - List any OS-specific limit in ARCH §6.2; never silently relax it.
 - **FR-6.2 (Primary Install)**:
-  - `curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh` (macOS/Linux/WSL2).
-  - `irm https://<install-host>/install.ps1 | iex` (Windows; planned).
+  - `curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh` (macOS, Linux, WSL2, and Git Bash on Windows, because commands run through `sh`).
   - During beta, GitHub serves the script and the assets from a personal account.
   - Document a custom domain only once owned.
   - Installer follows ARCH §6.3: POSIX `sh`, platform detection, checksum verification before extraction, no `sudo`, idempotent re-run, one pinned version per installer, no shell-profile edits.

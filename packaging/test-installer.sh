@@ -5,12 +5,17 @@ root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
 cd "$temp"
+pack() {
+  for target in aarch64-apple-darwin aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu; do
+    tar -czf "devcode-$target.tar.gz" devcode devcode-THIRD-PARTY-NOTICES.txt
+  done
+  cp devcode devcode.exe
+  tar -czf devcode-x86_64-pc-windows-msvc.tar.gz devcode.exe devcode-THIRD-PARTY-NOTICES.txt
+}
 printf '#!/bin/sh\ntest "$1" = --version || exit 1\necho smoke > "$DEVCODE_INSTALL_DIR.smoke"\necho devcode 0.1.0-beta.6\n' > devcode
 chmod 755 devcode
 echo 'Fixture notices' > devcode-THIRD-PARTY-NOTICES.txt
-for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
-  tar -czf "devcode-$target.tar.gz" devcode devcode-THIRD-PARTY-NOTICES.txt
-done
+pack
 if sh "$root/packaging/prepare-release.sh" v0.1.0; then exit 1; fi
 sh "$root/packaging/prepare-release.sh" v0.1.0-beta.6
 export DEVCODE_INSTALL_DIR="$temp/bin" DEVCODE_BASE_URL="file://$temp"
@@ -60,9 +65,19 @@ printf '#!/bin/sh\nexit 1\n' > "$stubs/getconf"
 chmod 755 "$stubs/uname" "$stubs/getconf"
 expect_fail_msg "glibc"
 
-# A real x86_64 Linux installation must still be refused.
+# x86_64 Linux and Git Bash on Windows each get their own archive.
 printf '#!/bin/sh\necho "glibc 2.39"\n' > "$stubs/getconf"
-expect_fail_msg "unsupported platform: Linux x86_64"
+PATH="$stubs:$PATH" sh install.sh | grep -q 'downloading devcode-x86_64-unknown-linux-gnu.tar.gz'
+printf '#!/bin/sh\nif [ "$1" = -s ]; then echo MINGW64_NT-10.0-26100; else echo x86_64; fi\n' > "$stubs/uname"
+PATH="$stubs:$PATH" sh install.sh
+test -f bin/devcode.exe
+PATH="$stubs:$PATH" sh install.sh --uninstall
+test ! -e bin/devcode.exe
+# A release without a binary for this platform says so.
+cp install.sh pinned
+sed "s/^  sha256_x86_64_pc_windows_msvc='.*'/  sha256_x86_64_pc_windows_msvc=''/" pinned > install.sh
+expect_fail_msg "no binary for x86_64-pc-windows-msvc"
+mv pinned install.sh
 
 # Unsupported OS refused.
 printf '#!/bin/sh\nif [ "$1" = -s ]; then echo FreeBSD; else echo x86_64; fi\n' > "$stubs/uname"
@@ -84,9 +99,7 @@ sed 's/devcode 0.1.0-beta.6/devcode 0.1.0-beta.7/' devcode > next
 mv next devcode
 chmod 755 devcode
 echo 'Fixture notices v2' > devcode-THIRD-PARTY-NOTICES.txt
-for target in aarch64-apple-darwin aarch64-unknown-linux-gnu; do
-  tar -czf "devcode-$target.tar.gz" devcode devcode-THIRD-PARTY-NOTICES.txt
-done
+pack
 rm install.sh
 sh "$root/packaging/prepare-release.sh" v0.1.0-beta.6
 # An installer refuses a binary that reports another version.

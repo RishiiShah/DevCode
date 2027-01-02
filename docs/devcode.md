@@ -4,7 +4,7 @@
 ================================================================================
 STANDARD       : ATSE-1000 (Automated Technical Software Engineering Standard Series)
 DOCUMENT ID    : ATSE-1000-ARCH
-REVISION       : 0.4.29-draft
+REVISION       : 0.4.30-draft
 STATUS         : Working Draft (Engineering Specification)
 AUTHOR         : DevCode Architecture Group
 OWNS           : Design mechanisms (how). Requirements, NFRs, gates: ATSE-1001-PRD
@@ -336,8 +336,7 @@ Open items:
 Answer: use a one-line installer as the primary channel. Defer Homebrew, winget, npm, and source build.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh   # macOS, Linux, WSL2
-irm https://<install-host>/install.ps1 | iex             # Windows (PowerShell), planned
+curl -fsSL https://raw.githubusercontent.com/RishiiShah/DevCode/main/install.sh | sh   # macOS, Linux, WSL2, Git Bash on Windows
 ```
 
 Hosting and release integrity:
@@ -373,13 +372,14 @@ Requirements:
    - Detect OS and CPU architecture.
    - Linux release binaries require glibc 2.39 or newer; check `getconf GNU_LIBC_VERSION` and refuse others with a source-install message.
    - On Darwin, `sysctl -n sysctl.proc_translated` = 1 maps Rosetta shells to `arm64`.
+   - Git Bash reports `MINGW64_NT-*` or `MSYS_NT-*`; install `devcode.exe`, with the Visual C++ runtime linked in. A Windows PowerShell installer is out, because commands need the `sh` of Git Bash.
    - Windows-on-ARM shell detection remains future.
 4. **Integrity & verification**:
    - Download the asset. Verify it against the SHA-256 in the installer before extraction.
    - Abort and delete all artifacts on mismatch.
    - Run the staged binary's `--version` before replacement; it must match `devcode <version>` of the pinned release.
 5. **No privilege**:
-   - Install to a user-writable directory: default `~/.local/bin`; `%LOCALAPPDATA%\Programs\devcode` on Windows.
+   - Install to a user-writable directory: default `~/.local/bin`; the same path in Git Bash on Windows.
    - Never call `sudo`.
 6. **Idempotent and reversible**:
    - Re-running upgrades in place.
@@ -397,7 +397,7 @@ Requirements:
 
 Implementation status follows [packaging](../packaging/README.md).
 The current POSIX installer uses `--rollback` and `--uninstall`, leaves shell profiles unchanged and preserves project state.
-CLI upgrade/uninstall commands and the Windows installer remain planned.
+CLI upgrade/uninstall commands remain planned.
 
 Reference evidence:
 - codex ships `install.sh`/`install.ps1` with a `SHA256SUMS` check.

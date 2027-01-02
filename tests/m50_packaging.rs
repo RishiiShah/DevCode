@@ -38,10 +38,16 @@ fn prepare_release_pins_the_checksums_and_rejects_bad_inputs() {
             .unwrap()
             .success()
     };
+    let targets = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ];
     let tag = concat!("v", env!("CARGO_PKG_VERSION"));
     assert!(!prepare(tag), "archives are missing");
     assert!(!work.join("install.sh").exists());
-    for target in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
+    for target in targets {
         fs::write(work.join(format!("devcode-{target}.tar.gz")), target).unwrap();
     }
     assert!(!prepare("v0.0.1"));
@@ -49,7 +55,7 @@ fn prepare_release_pins_the_checksums_and_rejects_bad_inputs() {
     assert!(prepare(tag));
     let installer = fs::read_to_string(work.join("install.sh")).unwrap();
     assert!(installer.contains(&format!("  VERSION='{tag}'\n")));
-    for target in ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu"] {
+    for target in targets {
         let sum = format!("{:x}", Sha256::digest(target));
         let line = format!("  sha256_{}='{sum}'\n", target.replace('-', "_"));
         assert!(installer.contains(&line), "{line}");

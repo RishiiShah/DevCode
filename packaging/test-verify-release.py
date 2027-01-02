@@ -22,11 +22,13 @@ class ReleaseVerification(unittest.TestCase):
             dist.mkdir()
             notices = (ROOT / "devcode-THIRD-PARTY-NOTICES.txt").read_bytes()
             archives = []
-            for target in ("aarch64-apple-darwin", "aarch64-unknown-linux-gnu"):
+            for target in ("aarch64-apple-darwin", "aarch64-unknown-linux-gnu",
+                           "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"):
                 path = dist / f"devcode-{target}.tar.gz"
                 archives.append(path)
+                binary = "devcode.exe" if "windows" in target else "devcode"
                 with tarfile.open(path, "w:gz") as archive:
-                    for name, data, mode in (("devcode", b"binary", 0o755),
+                    for name, data, mode in ((binary, b"binary", 0o755),
                             ("devcode-THIRD-PARTY-NOTICES.txt", notices, 0o644)):
                         item = tarfile.TarInfo(name)
                         item.size, item.mode = len(data), mode
@@ -51,7 +53,7 @@ class ReleaseVerification(unittest.TestCase):
 
             self.assertEqual(run(), 0)
             calls = trace.read_text().splitlines()
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 4)
             self.assertTrue(all("--source-digest " + "a" * 40 in call for call in calls))
             self.assertNotEqual(run("v0.1.0"), 0)
             self.assertNotEqual(run(extra={"FAIL_GH": "1"}), 0)

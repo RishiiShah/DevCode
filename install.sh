@@ -4,11 +4,15 @@
 #      DEVCODE_BASE_URL (download directory URL, overrides the GitHub release location)
 main() {
   set -eu
-  # packaging/prepare-release.sh fills in these three values.
+  # packaging/prepare-release.sh fills in these values.
   VERSION='v0.1.0-beta.6'
   sha256_aarch64_apple_darwin='fa856b4bd90e0d1a7cf1a976fd637ba373ef650181c8bce76aa220a9525243b4'
   sha256_aarch64_unknown_linux_gnu='d5314400ed0e15b5421221432736d5e4b50fafde40f98ffbd6ce9e0498949aa9'
+  sha256_x86_64_unknown_linux_gnu=''
+  sha256_x86_64_pc_windows_msvc=''
   DEST="${DEVCODE_INSTALL_DIR:-$HOME/.local/bin}"
+  # Windows runs this script in Git Bash.
+  case "$(uname -s)" in MINGW*|MSYS*) exe=.exe ;; *) exe= ;; esac
   action=install
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -38,7 +42,7 @@ main() {
     mkdir "$candidate" 2>/dev/null || { echo "installation busy; inspect $candidate" >&2; exit 1; }
     lock=$candidate
     stage=$(mktemp -d "$DEST/.devcode.XXXXXXXX")
-    for file in "$DEST/devcode" "$DEST/devcode.previous" "$DEST/devcode.NOTICES" "$DEST/devcode.previous.NOTICES"; do
+    for file in "$DEST/devcode$exe" "$DEST/devcode.previous" "$DEST/devcode.NOTICES" "$DEST/devcode.previous.NOTICES"; do
       if [ -L "$file" ] || { [ -e "$file" ] && [ ! -f "$file" ]; }; then
         echo "unsafe destination: $file" >&2
         exit 1
@@ -50,18 +54,18 @@ main() {
     lock_destination
     if [ "$action" = rollback ]; then
       test -f "$DEST/devcode.previous" || { echo "previous version missing" >&2; exit 1; }
-      cp -p "$DEST/devcode.previous" "$stage/devcode"
-      "$stage/devcode" --version >/dev/null || {
-        echo "previous version cannot run; $DEST/devcode is unchanged" >&2; exit 1;
+      cp -p "$DEST/devcode.previous" "$stage/devcode$exe"
+      "$stage/devcode$exe" --version >/dev/null || {
+        echo "previous version cannot run; $DEST/devcode$exe is unchanged" >&2; exit 1;
       }
       if [ -f "$DEST/devcode.previous.NOTICES" ]; then
         cp -p "$DEST/devcode.previous.NOTICES" "$stage/NOTICES"
         mv -f "$stage/NOTICES" "$DEST/devcode.NOTICES"
       fi
-      mv -f "$stage/devcode" "$DEST/devcode"
-      echo "restored $DEST/devcode"
+      mv -f "$stage/devcode$exe" "$DEST/devcode$exe"
+      echo "restored $DEST/devcode$exe"
     else
-      rm -f "$DEST/devcode" "$DEST/devcode.previous" "$DEST/devcode.NOTICES" "$DEST/devcode.previous.NOTICES"
+      rm -f "$DEST/devcode$exe" "$DEST/devcode.previous" "$DEST/devcode.NOTICES" "$DEST/devcode.previous.NOTICES"
       echo "removed DevCode binaries from $DEST; user data preserved"
     fi
     exit 0
@@ -88,8 +92,12 @@ main() {
     Darwin-arm64) target=aarch64-apple-darwin expected=$sha256_aarch64_apple_darwin ;;
     Linux-aarch64 | Linux-arm64)
       target=aarch64-unknown-linux-gnu expected=$sha256_aarch64_unknown_linux_gnu ;;
+    Linux-x86_64) target=x86_64-unknown-linux-gnu expected=$sha256_x86_64_unknown_linux_gnu ;;
+    MINGW*-x86_64 | MSYS*-x86_64) target=x86_64-pc-windows-msvc expected=$sha256_x86_64_pc_windows_msvc ;;
     *) echo "unsupported platform: $os $arch; see README for source installation" >&2; exit 1 ;;
   esac
+
+  test -n "$expected" || { echo "$VERSION has no binary for $target; see README for source installation" >&2; exit 1; }
 
   base="${DEVCODE_BASE_URL:-https://github.com/RishiiShah/DevCode/releases/download/$VERSION}"
   archive="devcode-$target.tar.gz"
@@ -107,14 +115,14 @@ main() {
     exit 1
   fi
 
-  tar -xzf "$tmp/$archive" -C "$tmp" devcode devcode-THIRD-PARTY-NOTICES.txt
-  test -f "$tmp/devcode" && test ! -L "$tmp/devcode" || exit 1
+  tar -xzf "$tmp/$archive" -C "$tmp" "devcode$exe" devcode-THIRD-PARTY-NOTICES.txt
+  test -f "$tmp/devcode$exe" && test ! -L "$tmp/devcode$exe" || exit 1
   test -s "$tmp/devcode-THIRD-PARTY-NOTICES.txt" && test ! -L "$tmp/devcode-THIRD-PARTY-NOTICES.txt" || exit 1
   mkdir -p "$DEST"
   lock_destination
-  install -m 755 "$tmp/devcode" "$stage/devcode"
+  install -m 755 "$tmp/devcode$exe" "$stage/devcode$exe"
   install -m 644 "$tmp/devcode-THIRD-PARTY-NOTICES.txt" "$stage/NOTICES"
-  if ! reported=$("$stage/devcode" --version); then
+  if ! reported=$("$stage/devcode$exe" --version); then
     echo 'candidate cannot run; Linux needs glibc 2.39 or newer and libdbus-1.so.3' >&2
     exit 1
   fi
@@ -123,9 +131,9 @@ main() {
     exit 1
   fi
   # The same version or a broken binary must not replace the only copy of the version before it.
-  if [ -f "$DEST/devcode" ] && installed=$("$DEST/devcode" --version 2>/dev/null) &&
+  if [ -f "$DEST/devcode$exe" ] && installed=$("$DEST/devcode$exe" --version 2>/dev/null) &&
     [ "$installed" != "$reported" ]; then
-    cp -p "$DEST/devcode" "$stage/previous"
+    cp -p "$DEST/devcode$exe" "$stage/previous"
     if [ -f "$DEST/devcode.NOTICES" ]; then
       cp -p "$DEST/devcode.NOTICES" "$stage/previous-notices"
       mv -f "$stage/previous-notices" "$DEST/devcode.previous.NOTICES"
@@ -135,9 +143,9 @@ main() {
     mv -f "$stage/previous" "$DEST/devcode.previous"
   fi
   mv -f "$stage/NOTICES" "$DEST/devcode.NOTICES"
-  mv -f "$stage/devcode" "$DEST/devcode"
+  mv -f "$stage/devcode$exe" "$DEST/devcode$exe"
   echo "$reported"
-  echo "installed $DEST/devcode"
+  echo "installed $DEST/devcode$exe"
   case ":$PATH:" in
     *":$DEST:"*) ;;
     *) echo "add $DEST to PATH, for example: export PATH=\"$DEST:\$PATH\"" ;;

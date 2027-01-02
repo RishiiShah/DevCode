@@ -7,7 +7,8 @@ import subprocess
 import sys
 import tarfile
 
-TARGETS = ("aarch64-apple-darwin", "aarch64-unknown-linux-gnu")
+TARGETS = ("aarch64-apple-darwin", "aarch64-unknown-linux-gnu",
+           "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -39,13 +40,14 @@ def verify(directory, tag, repo, commit):
                 digest.update(chunk)
         if artifact.with_name(artifact.name + ".sha256").read_text() != f"{digest.hexdigest()}  {artifact.name}\n":
             raise ValueError(f"checksum mismatch: {artifact.name}")
+        binary = "devcode.exe" if "windows" in artifact.name else "devcode"
         with tarfile.open(artifact, "r:gz") as archive:
             members = archive.getmembers()
-            if (len(members) != 2 or {m.name for m in members} != {"devcode", "devcode-THIRD-PARTY-NOTICES.txt"}
+            if (len(members) != 2 or {m.name for m in members} != {binary, "devcode-THIRD-PARTY-NOTICES.txt"}
                     or not all(m.isfile() for m in members)
                     or any("xattr" in key.lower() for m in members for key in m.pax_headers)
-                    or not archive.getmember("devcode").mode & 0o111
-                    or archive.getmember("devcode").size > 256 * 1024 * 1024
+                    or not archive.getmember(binary).mode & 0o111
+                    or archive.getmember(binary).size > 256 * 1024 * 1024
                     or archive.getmember("devcode-THIRD-PARTY-NOTICES.txt").size != len(notices)):
                 raise ValueError(f"invalid binary archive: {artifact.name}")
             if archive.extractfile("devcode-THIRD-PARTY-NOTICES.txt").read() != notices:
